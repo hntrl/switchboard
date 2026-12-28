@@ -1,0 +1,13 @@
+[package]
+name = "switchboard-store"
+description = "The Postgres log: the single writer and insert path, the catalog, subscription keys and leases."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+

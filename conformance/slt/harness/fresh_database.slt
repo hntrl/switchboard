@@ -1,0 +1,12 @@
+# The harness runs each file on its own freshly created database.
+# Replaced by the spec's own examples once the dialect lands (M1).
+
+query T
+SELECT current_database()
+----
+swb_conformance_harness_fresh_database
+
+query I
+SELECT count(*) FROM pg_tables WHERE schemaname = 'public'
+----
+0
