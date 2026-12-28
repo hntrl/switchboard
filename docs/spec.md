@@ -1,0 +1,380 @@
+# Switchboard spec
+
+Status: normative
+
+Switchboard (the event layer) is a durable, append-only log of everything that happens in an agent's world. It sits outside any harness. Agents and people use it through one SQL interface, and everything in it is a named resource created with DDL.
+
+- **EVENT:** A named, versioned event type with a schema. Publishing is `INSERT`.
+- **MCP SERVER:** An attached MCP Events producer. Attaching it creates its events and listens to them.
+- **SUBSCRIPTION:** A durable, keyed queue over the log, delivered to a target.
+- **TARGET TYPE / TARGET:** A typed, stable delivery identity, such as a Codex setup for one repo or a LangGraph assistant.
+- **PROJECTION:** State that a projector folds from the log in order. You query it like a table, now or as of any earlier position.
+- **AGGREGATE:** A pure fold function, for projections the built-in aggregates can't express.
+
+> **Scope.** One instance holds one log, with no tenancy and no access control. Deletion and retention are out of scope. Agents create subscriptions and projections at runtime, and these are durable resources; they don't replace harness checkpoints. Recording the agent's own trace is optional. The SQL borrows from ksqlDB and Postgres but is implemented here.
+
+## Interfaces
+
+There are three, and each has one job.
+
+| interface | who uses it | what it does |
+| --- | --- | --- |
+| **`sql` tool** (MCP) | agents, people, workers' control loops | every statement below |
+| **Worker protocol** | worker processes, through the worker SDK | consume subscriptions by lease: take, ack, extend, release |
+| **MCP Events surface** | any MCP client | read-only: `events/list`, `events/poll`, `events/stream` over the log |
+
+| statement | does |
+| --- | --- |
+| `CREATE / ALTER / DROP EVENT` | define and version event types |
+| `INSERT INTO <event> [IN RESPONSE TO (ids)]` | publish |
+| `SELECT … [AS OF POSITION n] [WITH (MIN_POSITION = n)]` | read events, `log`, and projections |
+| `ATTACH / ALTER … REFRESH / DETACH MCP SERVER` | attach an MCP Events producer |
+| `CREATE / ALTER / DROP SUBSCRIPTION` | a keyed queue delivered to a target |
+| `RESUME KEY`, `SKIP EVENT` | recover a parked subscription key |
+| `CREATE TARGET TYPE`, `CREATE / ALTER / DROP TARGET` | typed delivery identities |
+| `CREATE / ALTER / DROP PROJECTION`, `CREATE AGGREGATE` | durable folded state |
+| `SHOW …`, `system.*` views | introspection |
+
+## The log and events
+
+### One log, ordered by position
+
+Every event gets a `_position`, one total order across the whole log. There are no streams. Anything a stream would give comes from elsewhere:
+
+| a stream usually gives | here it comes from |
+| --- | --- |
+| per-subject ordering | `_position`, so every filter returns events in order |
+| a routing key | `PARTITION BY` on a subscription, chosen when you read |
+| optimistic concurrency | `UNIQUE` on an event definition |
+
+### Events
+
+An event type exists only once it's created, either explicitly or by `ATTACH MCP SERVER`. Nothing is inferred from a first insert.
+
+```sql
+CREATE EVENT agent.triage.pr_triaged VERSION 1 (
+  repo TEXT NOT NULL, number INT NOT NULL,
+  severity TEXT CHECK (severity IN ('low', 'high')),
+  reason TEXT,
+  UNIQUE (repo, number)            -- one verdict per PR; a second insert is rejected
+) DESCRIPTION 'An agent triaged a pull request.';
+
+INSERT INTO agent.triage.pr_triaged (repo, number, severity, reason)
+VALUES ('langchain-ai/langgraph', 9945, 'high', 'touches checkpoint serialization');
+```
+
+- **Versions use upcasters.** `ALTER EVENT … ADD VERSION 2 (…) UPCAST FROM 1 AS SELECT *, false AS draft`. Stored events keep the version they were written with. `FROM x` reads at the latest version and upcasts older events as they're read; `FROM x@1` pins version 1. Additive changes don't need an `UPCAST`, and breaking ones are refused without one.
+- **`UNIQUE` is the concurrency tool.** When two writers race on the same decision, such as two threads both claiming a Slack message, the second insert fails and the error names the existing event. The general form, Dynamic Consistency Boundaries (fail if anything matching a query arrived after the position I read), is deferred until something needs it.
+- **Naming.** Attached servers' events are `<server>.<event>`. Agents' own types go under `agent.<id>.*` by convention.
+- **Unions.** `log` is every event, with system columns plus a `data` JSON column. A prefix such as `github.*` is the union of the types under it, with their shared columns plus `data`.
+
+### System columns
+
+Set by the layer on every event:
+
+| column | meaning |
+| --- | --- |
+| `_event`, `_version` | type name, and the version it was written with |
+| `_id` | event id, supplied by the writer or generated. Inserts are idempotent on `(_appended_by, _id)` |
+| `_position` | total order over the log |
+| `_occurred_at`, `_recorded_at` | when it happened, if the writer says, and when it was appended |
+| `_appended_by` | the caller identity on the inserting connection |
+| `_in_response_to` | ids from `INSERT … IN RESPONSE TO (ids)` |
+
+Provenance is the last two columns, and both are plain insert-time facts. Following `_in_response_to` back is a recursive query. Reads can replay from any position, including `0`, and retention is unbounded. That's what makes perfect memory possible.
+
+## Attaching MCP Events servers
+
+An MCP Events server is a producer. Attaching one is a single statement:
+
+```sql
+ATTACH MCP SERVER github URL 'https://mcp.github.com';          -- every event type it offers
+
+ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
+  LISTEN incident.triggered (priority = 'P1'),                  -- SEP-3415 subscription arguments
+         incident.resolved;
+
+ALTER MCP SERVER pagerduty REFRESH;    -- re-read events/list: new types, new versions
+DETACH MCP SERVER pagerduty;           -- stop listening; history stays
+```
+
+- **It creates events.** There's one `EVENT` per listened type, `<server>.<event>`, with columns from that type's `payloadSchema`.
+- **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe.
+- **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped.
+
+These listeners are the only outbound connections the layer makes. Producers that aren't MCP servers just `INSERT`.
+
+**The read-only MCP Events surface.** The layer is also an MCP Events server for clients that only want to watch. `events/list` lists every `EVENT`, with its columns as `payloadSchema`. `events/poll` is `SELECT … WHERE _position > cursor`, with the arguments as the filter. `events/stream` is the same query as a live tail. Webhook delivery isn't offered, and SEP-3415 makes every mode optional. A client that needs keys, leases or retries should use a subscription.
+
+## Subscriptions
+
+A subscription is a durable, keyed queue over the log. It says *what* to consume (a query), *how it's keyed* (`PARTITION BY`), *where it goes* (`DELIVER TO` a target), and the delivery policy. It doesn't say how delivery happens. That's worker code.
+
+```sql
+-- one LangGraph thread per call
+CREATE SUBSCRIPTION call_notes AS
+  SELECT * FROM gong.transcript.created, gong.transcript.updated
+  PARTITION BY call_id
+  DELIVER TO call_notes_agent;
+
+-- CI fails on a PR: Codex fixes it, one Codex session per PR
+CREATE SUBSCRIPTION fix_ci AS
+  SELECT * FROM github.check.failed WHERE repo = 'langchain-ai/langgraph'
+  PARTITION BY repo, number
+  MAX ATTEMPTS 3
+  DELIVER TO langgraph_codex
+  WITH (prompt = 'Fix the failing check and push to the PR branch.');
+
+-- a busy Slack thread: one run per burst, not per message
+CREATE SUBSCRIPTION support_threads AS
+  SELECT * FROM slack.message.posted WHERE channel = 'C0SUPPORT'
+  PARTITION BY channel, thread_ts
+  COALESCE AFTER 5 SECONDS
+  DELIVER TO support_agent;
+```
+
+| clause | meaning |
+| --- | --- |
+| `PARTITION BY` | the key. Each key is its own lane: events in `_position` order, one delivery at a time, lanes running in parallel. Leaving it out means a single key, so fully serial delivery |
+| `COALESCE AFTER d` | deliver everything pending for a key as one batch, once the key has been quiet for `d` |
+| `MAX ATTEMPTS n` | redeliveries before the key parks (default 5) |
+| `DELIVER TO t` / `DELIVER TO CURRENT` | a target, or the target and key of the run issuing the statement (see Lease tokens) |
+| `WITH (…)` | only the options the target type declares as `SUBSCRIPTION OPTIONS`, checked on create |
+| `FROM POSITION n` | where a new subscription starts, which defaults to now. `ALTER SUBSCRIPTION` keeps each key's position, and a changed `WHERE` applies from there on |
+
+### What a key does
+
+A key is the `PARTITION BY` value, such as call 42. It's the unit of:
+
+- **Order:** a key's events are delivered one at a time, in log order.
+- **Exclusivity:** a key's lease goes to one worker at a time, so two workers can't both start a session for call 42.
+- **Identity:** the worker maps a key to its harness session.
+- **Failure:** a bad event parks only its key, and the other keys keep flowing.
+
+Keys belong only to subscriptions. Events don't have them, and projections don't use them.
+
+### The worker protocol
+
+Workers consume through a small non-SQL protocol, wrapped by the worker SDK. The lease semantics live in the layer, because several workers share a subscription and only the store can hand out keys atomically.
+
+| call | effect |
+| --- | --- |
+| `subscriptions/take (subscription, limit, lease, wait)` | returns the head event (or coalesced batch) of up to `limit` unleased keys, and locks those keys. Blocks up to `wait` |
+| `subscriptions/ack (lease)` | advances the key past the delivered events and unlocks it. Writes nothing else |
+| `subscriptions/extend (lease, duration)` | pushes the deadline out, for long runs |
+| `subscriptions/release (lease)` | unlocks without advancing |
+| lease expiry | unlocks without advancing. The next `take` redelivers and counts an attempt |
+
+Delivery is at-least-once: ack after the work. A worker that acks immediately gets at-most-once. To make a side effect happen at most once, the agent records its intent as an event with a `UNIQUE` constraint, for example `agent.<id>.slack_post.requested` with `UNIQUE (in_reply_to)`. Whatever performs the post subscribes to that request. A redelivered run's second insert is rejected.
+
+### Lease tokens and `DELIVER TO CURRENT`
+
+Every lease carries a **token**. The worker passes it into the harness run by mounting the layer's `sql` tool for that run with the token attached. The agent inside Codex or Claude then talks to the layer on its own connection, and that gives two things:
+
+- **Provenance.** The mounted tool adds `IN RESPONSE TO (leased event ids)` to the agent's inserts. The layer's insert path never looks at leases.
+- **`DELIVER TO CURRENT`.** This resolves the token to the run's own `(target, key)`, so later events come back to the same session:
+
+```sql
+-- inside a Codex run fixing PR 9945
+CREATE SUBSCRIPTION watch_9945 AS
+  SELECT * FROM github.check.*
+  WHERE repo = 'langchain-ai/langgraph' AND number = 9945
+  DELIVER TO CURRENT;
+```
+
+### Failure
+
+A key that uses up `MAX ATTEMPTS` **parks**, and the layer inserts `system.key.parked`. A supervisor is just a subscription on that event. Recovery:
+
+```sql
+RESUME KEY call_notes '42';               -- retry from where it stopped
+SKIP EVENT call_notes '42' AT 1849302;    -- move past the poison event, then resume
+```
+
+Whether a key is parked right now is state, shown in `system.keys`. There is no "resumed" event.
+
+## Targets and workers
+
+Targets copy the shape of Postgres foreign data wrappers. There, a wrapper is the code plus its option validator, and a server is a named, typed instance of it. GitHub Actions self-hosted runners have the same shape operationally: a stable identity, with machines that come and go behind it.
+
+| | what it is | created by |
+| --- | --- | --- |
+| `TARGET TYPE` | a kind of target, with typed option schemas | worker code, with `IF NOT EXISTS` on connect |
+| `TARGET` | a stable, named, typed destination with its options filled in | a person or an agent |
+| worker | a process that serves targets | not a resource. It connects, and its config names the targets or types it serves |
+
+```sql
+CREATE TARGET TYPE IF NOT EXISTS codex VERSION 1
+  TARGET OPTIONS (repo_path TEXT NOT NULL, sandbox TEXT DEFAULT 'workspace-write', model TEXT)
+  SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL);
+
+CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 1
+  TARGET OPTIONS (deployment_url TEXT NOT NULL, assistant TEXT NOT NULL)
+  SUBSCRIPTION OPTIONS (input_map JSONB);
+
+CREATE TARGET langgraph_codex TYPE codex
+  OPTIONS (repo_path = '/workspace/langgraph', sandbox = 'workspace-write');
+
+CREATE TARGET call_notes_agent TYPE langgraph
+  OPTIONS (deployment_url = 'https://call-notes.example.langgraph.app', assistant = 'call-notes');
+```
+
+The target's name is its identity. You can swap, scale or move the workers behind it without touching a subscription. `ALTER TARGET` changes its options for every subscription that delivers to it.
+
+### A worker's life
+
+1. **Connect** to the layer (workers dial in), and declare its target type.
+2. **Watch the catalog.** Every DDL statement inserts a catalog event. The worker live-tails `system.subscription.*` and `system.target.*` for the targets it serves. A tail has no lease, so every instance sees every change.
+3. **Open a tunnel per subscription** that delivers to one of its targets. A tunnel is a leased consume loop, and instances of the same target split the keys between them. On `altered`, the worker reloads; on `dropped`, it closes the tunnel.
+4. **Deliver.** For each lease: map the key to a session, run the harness with the lease token, then ack.
+
+```python
+async for sub in layer.watch_subscriptions(serving=my_targets):
+    tunnels.open(sub, lambda lease: deliver(sub, lease))
+
+async def deliver(sub, lease):
+    session = sessions.get(sub.name, lease.key) or codex.start_thread()      # worker-local state
+    await codex.run(session, sub.options.prompt, lease.events,
+                    cwd=sub.target.options.repo_path,
+                    mcp={"event-layer": layer.mcp(token=lease.token)})
+    sessions.put(sub.name, lease.key, session.id)
+    await lease.ack()
+```
+
+| target type | session per key | one delivery |
+| --- | --- | --- |
+| `codex` | a Codex thread, resumed by id from the worker's own map | one turn, with the events and `prompt`, in `repo_path` |
+| `claude` | a Claude Agent SDK session, resumed by id | one query, using the target's tool settings |
+| `langgraph` | thread `uuid5(subscription, key)`, created if missing | a run on `assistant`, with `multitask_strategy: "enqueue"` |
+
+- **Sessions are worker state.** Where the harness accepts a caller-chosen id, the id is derived and nothing is stored. The key's lease guarantees that only one worker ever starts a session for a key.
+- **There's no result event.** What matters about a run, the agent writes itself as its own events, and they carry `_in_response_to`. Chaining subscribes to those, or to world facts such as the PR push arriving from the attached GitHub server.
+
+```sql
+-- Codex, while fixing the check:
+INSERT INTO agent.ci_fixer.fix_pushed (repo, number, sha, summary) VALUES (…);
+
+-- Claude reviews every fix
+CREATE SUBSCRIPTION review_fixes AS
+  SELECT * FROM agent.ci_fixer.fix_pushed
+  PARTITION BY repo, number
+  DELIVER TO langgraph_claude_reviewer
+  WITH (prompt = 'Review this fix. Blocking issues only.');
+```
+
+- **Availability:** `SHOW TARGETS` lists each target with its type, the workers serving it, and its backlog. A target with no live workers just builds a backlog.
+
+## Projections
+
+A **projection** is durable state, and its **projector** maintains it. The projector holds its own internal subscription, which isn't listed in `system.subscriptions` and has one position: no keys, leases or parking. It advances that position in the same transaction as each state write, so a projection reflects every event exactly once. `GROUP BY` names the projection's rows. It isn't a delivery key.
+
+```sql
+-- PR state: an ordered reduce, applied in _position order
+CREATE PROJECTION pr_state AS
+  SELECT repo, number,
+         LATEST_BY_POSITION(_event) AS last_event,
+         COLLECT_SET(reviewer)      AS reviewers
+  FROM github.pr.opened, github.review.requested, github.pr.merged, github.pr.closed
+  GROUP BY repo, number;
+
+-- a join: open PRs with another agent's triage verdict
+CREATE PROJECTION triaged_open_prs AS
+  SELECT p.repo, p.number, t.severity, t.reason
+  FROM pr_state p
+  JOIN agent.triage.pr_triaged t ON t.repo = p.repo AND t.number = p.number
+  WHERE p.last_event NOT IN ('github.pr.merged', 'github.pr.closed');
+
+-- conversation memory: a Slack thread split into sessions at 30-minute gaps
+CREATE PROJECTION slack_sessions AS
+  SELECT channel, thread_ts, WINDOWSTART AS started, COLLECT_LIST(text) AS messages
+  FROM slack.message.posted
+  WINDOW SESSION (30 MINUTES)
+  GROUP BY channel, thread_ts;
+
+SELECT * FROM pr_state WHERE number = 9945;                          -- now
+SELECT * FROM pr_state AS OF POSITION 1849302 WHERE number = 9945;    -- as it was then
+SELECT * FROM pr_state WITH (MIN_POSITION = 1850000);                 -- wait until caught up
+```
+
+A fold the built-ins can't express is an aggregate: a state and a pure step function, in Postgres's `CREATE AGGREGATE` shape. The projector keeps one state per group, and applies the step only to new events.
+
+```sql
+CREATE AGGREGATE pr_lifecycle(e github.*) (
+  STATE = jsonb,
+  INIT  = '{"status": "none"}',
+  STEP  = $$ CASE e._event
+              WHEN 'github.pr.opened' THEN jsonb_set(state, '{status}', '"open"')
+              WHEN 'github.pr.merged' THEN jsonb_set(state, '{status}', '"merged"')
+              ELSE state END $$
+);  -- pure SQL: no I/O, no clock, no randomness
+```
+
+- **One position per projection, not per group.** Every row reflects the same `_position`, so `AS OF POSITION` is a consistent snapshot, and joins between projections line up.
+- **Changing one is a rebuild.** `ALTER PROJECTION … AS SELECT` bumps the version. A new projector rebuilds from `0` alongside the old one and swaps in once it has caught up (blue/green).
+- **Failure.** A fold that errors stops the projection at that position, with `status` and `error` shown in `system.projections`. The fix is `ALTER PROJECTION` with a query that handles the bad data. There is no skip, because a projection that skipped an event couldn't be rebuilt to the same result.
+- **Perfect memory.** Every row has a `_sources` column holding the positions it was folded from, so `SELECT * FROM log WHERE _position = ANY(row._sources)` returns the exact raw events. `AS OF POSITION` shows what could have been known at any earlier point.
+- **LLM summaries are events, not projections.** They aren't deterministic. An agent inserts its summary as an event, and projections can join over it.
+
+## System objects
+
+There are two kinds. **System events** are ordinary events in the reserved `system.` namespace, and only the layer writes them. **System views** are read-only state derived from the log.
+
+```sql
+-- catalog: one per DDL statement
+CREATE EVENT system.subscription.created VERSION 1 (
+  name TEXT NOT NULL, query TEXT NOT NULL, partition_by TEXT[],
+  deliver_to TEXT NOT NULL, options JSONB,
+  coalesce_after INTERVAL, max_attempts INT NOT NULL, from_position BIGINT
+);
+CREATE EVENT system.subscription.altered VERSION 1 (/* same columns */);
+CREATE EVENT system.subscription.dropped VERSION 1 (name TEXT NOT NULL);
+--   likewise system.event.*, system.projection.*, system.target.*, system.target_type.*,
+--   and system.mcp_server.attached / altered / detached
+
+-- subscription keys
+CREATE EVENT system.key.parked VERSION 1 (
+  subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL, error TEXT, attempts INT
+);
+```
+
+| view | one row per | adds |
+| --- | --- | --- |
+| `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.targets` also has `workers_online` and `backlog` |
+| `system.projections` | projection | `position, lag, status, error` |
+| `system.mcp_servers` | listener | `server, event, cursor, last_append, status` |
+| `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, status` (`idle`, `leased`, `parked`) |
+
+Workers write no events of their own. The worker protocol changes only lease state, which `system.keys` shows.
+
+## Where it runs
+
+The layer holds no harness credentials and never calls a harness: workers dial in. Its only outbound connections are listeners to attached MCP servers.
+
+- **Channel Service** already stores before ack, fans out, and orders per lane, with 72-hour retention. It becomes a producer, and the layer is its durable store and query surface. Its planned agent-subscriptions API maps onto `SUBSCRIPTION`.
+- **LangGraph** checkpoints, threads and stores are unchanged. A subscription decides how events are grouped, and the LangGraph worker maps each key to a thread.
+
+## Where the ideas come from
+
+| from | taken |
+| --- | --- |
+| ksqlDB | push vs pull queries, persistent queries as resources, `PARTITION BY`, ordered aggregates, session windows, stream–table joins. The dialect only, since ksqlDB itself is Kafka-bound and source-available |
+| Postgres | the base dialect, `CREATE AGGREGATE`, foreign data wrappers as the model for target types and targets, and the v0 store |
+| Event sourcing (EventStoreDB, Marten) | upcasters, projectors with checkpoints, blue/green rebuilds |
+| SQS, Redis Streams, JetStream | take / ack leases, redelivery on expiry, attempt limits |
+| Erlang/OTP | a key as a mailbox, spawn on first message, let-it-crash, supervisors as subscriptions on `system.key.parked` |
+| GitHub Actions runners | stable identities served by machines that come and go |
+| Datomic, XTDB | `AS OF POSITION` |
+| DCB | conditional appends, deferred in favor of `UNIQUE` |
+| MCP Events (SEP-3415) | producers to attach, and a read-only surface |
+
+## Open decisions
+
+1. **Engine.** Build our own engine for the dialect subset (filters, `GROUP BY` with built-in aggregates, joins against projections, session windows, `CREATE AGGREGATE`) on the Postgres log, or translate to Flink SQL or RisingWave. My pick is our own: the log is already ordered, and it avoids running a cluster.
+2. **Storage.** Postgres: one append-only events table, `_position` from a single-writer sequence, and `LISTEN/NOTIFY` for tails.
+
+## Phasing
+
+- **v0:** the Postgres log; `CREATE / ALTER EVENT` with upcasters and `UNIQUE`; `INSERT … IN RESPONSE TO`; `SELECT` over events and `log`; `ATTACH MCP SERVER`; the read-only MCP Events surface; Channel Service as a producer.
+- **v1:** `CREATE SUBSCRIPTION` with `PARTITION BY`, `COALESCE AFTER`, `MAX ATTEMPTS`, `DELIVER TO` (including `CURRENT`); `TARGET TYPE` and `TARGET`; catalog events; the worker protocol and SDK with lease tokens; `system.key.parked`, `RESUME KEY` and `SKIP EVENT`; the LangGraph, Codex and Claude workers.
+- **v2:** `CREATE PROJECTION` with built-in aggregates and joins, `WITH (MIN_POSITION)`, and versioned rebuilds.
+- **v3:** `CREATE AGGREGATE`, session windows, and `AS OF POSITION`.
