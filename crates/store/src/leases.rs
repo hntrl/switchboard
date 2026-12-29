@@ -21,6 +21,9 @@ use crate::{LAYER, Store, subscriptions};
 
 const PARKED: &str = "system.key.parked";
 
+/// The longest wait between two attempts at a delivery.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
 /// How long after its last call a worker is forgotten. `system.targets` counts one as online
 /// for less.
 const FORGET_AFTER: &str = "interval '1 hour'";
@@ -118,6 +121,7 @@ impl Store {
                  error = NULL \
                  FROM (SELECT key FROM subscription_keys AS waiting WHERE subscription = $1 \
                  AND next IS NOT NULL AND lease IS NULL AND NOT parked \
+                 AND (retry_at IS NULL OR retry_at <= clock_timestamp()) \
                  AND ($4::float8 IS NULL \
                  OR last_event <= clock_timestamp() - $4 * interval '1 second') \
                  ORDER BY next LIMIT $5 FOR UPDATE SKIP LOCKED) AS free \
@@ -214,7 +218,7 @@ impl Store {
                 let event: &[&(dyn ToSql + Sync)] = &[&subscription, key, position];
                 writer.tx.execute(sql, event).await?;
                 let sql = "UPDATE subscription_keys SET position = next, attempts = 0, \
-                           error = NULL, next = (SELECT min(position) FROM subscription_events \
+                           retry_at = NULL, error = NULL, next = (SELECT min(position) FROM subscription_events \
                            WHERE subscription = $1 AND key = $2) \
                            WHERE subscription = $1 AND key = $2 AND next = $3";
                 writer.tx.execute(sql, event).await?;
@@ -289,7 +293,7 @@ impl Store {
         tx.execute(sql, &[&subscription, &key, &through]).await?;
         tx.execute(
             "UPDATE subscription_keys SET lease = NULL, position = $3, attempts = 0, \
-             error = NULL, next = (SELECT min(position) FROM subscription_events \
+             retry_at = NULL, error = NULL, next = (SELECT min(position) FROM subscription_events \
              WHERE subscription = $1 AND key = $2) WHERE subscription = $1 AND key = $2",
             &[&subscription, &key, &through],
         )
@@ -351,7 +355,8 @@ impl Store {
         Ok(())
     }
 
-    /// Ends the leases and tokens that ran out, and parks the keys that are out of attempts.
+    /// Ends the leases and tokens that ran out, and parks the keys that are out of attempts. The
+    /// others wait before the next one, twice as long each time.
     pub async fn expire(&self) -> Result<()> {
         const EXPIRED: &str = "lease IS NOT NULL AND leased_until <= clock_timestamp()";
         let mut client = self.connection().await?;
@@ -365,13 +370,17 @@ impl Store {
         let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
         let folded = self.catalog.current(&writer.tx).await?;
         let sql = format!(
-            "UPDATE subscription_keys AS held SET lease = NULL, attempts = attempts + 1 \
+            "UPDATE subscription_keys AS held SET lease = NULL, attempts = attempts + 1, \
+             retry_at = leased_until \
+             + least($1 * power(2, least(attempts, 30)), $2) * interval '1 second' \
              FROM (SELECT subscription, key FROM subscription_keys WHERE {EXPIRED} \
              FOR UPDATE SKIP LOCKED) AS expired \
              WHERE held.subscription = expired.subscription AND held.key = expired.key \
              RETURNING held.subscription, held.key, attempts, error, leased_through"
         );
-        for row in writer.tx.query(&sql, &[]).await? {
+        let wait: &[&(dyn ToSql + Sync)] =
+            &[&self.first_wait.as_secs_f64(), &LONGEST_WAIT.as_secs_f64()];
+        for row in writer.tx.query(&sql, wait).await? {
             let (name, key, attempts): (String, String, i32) = (row.get(0), row.get(1), row.get(2));
             let definition = folded.catalog.subscription(&name.as_str().into())?;
             // An ALTER since then can leave nothing to park.
@@ -386,7 +395,7 @@ impl Store {
             if attempts.unsigned_abs() < definition.max_attempts || positions.is_empty() {
                 continue;
             }
-            let sql = "UPDATE subscription_keys SET parked = TRUE \
+            let sql = "UPDATE subscription_keys SET parked = TRUE, retry_at = NULL \
                        WHERE subscription = $1 AND key = $2";
             writer.tx.execute(sql, &[&name, &key]).await?;
             let error: Option<String> = row.get(3);

@@ -14,7 +14,7 @@ use axum::http::{Request, header};
 use fastrand::Rng;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
-use switchboard_conformance::{fresh_log, postgres};
+use switchboard_conformance::{fresh_store, postgres};
 use switchboard_mcp_events::{Config as Mcp, Listeners};
 use switchboard_server::sql;
 use switchboard_store::{Error, Outcome, Store};
@@ -33,6 +33,8 @@ const WORKERS: u64 = 6;
 const EVENTS_EACH: usize = 40;
 const LEASE: f64 = 0.15;
 const MAX_ATTEMPTS: i64 = 3;
+/// Between the first failed attempt and the second.
+const WAIT: Duration = Duration::from_millis(40);
 /// Long enough to deliver everything once the faults stop.
 const DRAIN: Duration = Duration::from_secs(30);
 
@@ -85,6 +87,8 @@ struct Delivery {
     granted: Timestamp,
     /// By the last answer the worker got.
     until: Timestamp,
+    /// When its worker asked to release it with an error, if it did.
+    failed: Option<Timestamp>,
     end: End,
 }
 
@@ -113,7 +117,8 @@ struct World {
 
 async fn case(seed: u64) -> Result<(), String> {
     let mut rng = Rng::with_seed(seed);
-    let log = fresh_log(DATABASE).await.expect("a log");
+    let store = fresh_store(DATABASE).await.expect("a log");
+    let log = listeners(store);
     let url = postgres().await.expect("started");
     let (admin, connection) = url
         .parse::<Config>()
@@ -175,6 +180,11 @@ async fn case(seed: u64) -> Result<(), String> {
     }
     supervisor.await.expect("the supervisor finishes");
     check(&world).await
+}
+
+fn listeners(store: Store) -> Arc<Listeners> {
+    let store = Arc::new(store.retry_after(WAIT));
+    Arc::new(Listeners::new(store, Mcp::default()))
 }
 
 fn serve(log: Arc<Listeners>) -> (Arc<Listeners>, Router) {
@@ -299,6 +309,7 @@ async fn work(world: Arc<World>, n: u64, mut rng: Rng) {
                 positions: events.iter().map(position).collect(),
                 granted: until - SignedDuration::from_secs_f64(LEASE),
                 until,
+                failed: None,
                 end: End::None,
             };
             let poisoned = events.iter().any(|event| event["poison"] == true);
@@ -321,6 +332,7 @@ async fn deliver(world: &World, rng: &mut Rng, delivery: &mut Delivery, poisoned
     }
     if poisoned {
         delivery.end = End::Released;
+        delivery.failed = Some(Timestamp::now());
         let params = json!({ "lease": delivery.lease, "error": "poison" });
         world.call(&worker, "subscriptions/release", params).await;
         return true;
@@ -405,8 +417,7 @@ async fn crash(world: Arc<World>, mut rng: Rng) {
         let sql = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1";
         world.admin.query(sql, &[&DATABASE]).await.expect("runs");
         let store = Store::connect(world.config.clone()).await.expect("a log");
-        let log = Arc::new(Listeners::new(Arc::new(store), Mcp::default()));
-        *world.log.write().expect("no panics") = serve(log);
+        *world.log.write().expect("no panics") = serve(listeners(store));
     }
 }
 
@@ -496,7 +507,7 @@ async fn check_failed(world: &World, events: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks that nobody got a key while someone else held it.
+/// Checks that nobody got a key while someone else held it, or too soon after a failed attempt.
 fn check_holders(lane: &[Delivery]) -> Result<(), String> {
     for (one, next) in lane.iter().zip(lane.iter().skip(1)) {
         if one.end == End::None && next.granted < one.until {
@@ -504,6 +515,18 @@ fn check_holders(lane: &[Delivery]) -> Result<(), String> {
                 "{} got it while {} held it",
                 next.worker, one.worker
             ));
+        }
+        if next.attempt != one.attempt + 1 {
+            continue;
+        }
+        let failed = match one.end {
+            End::None => one.until,
+            // The one that failed may have been a take that was cut off.
+            _ => one.failed.unwrap_or(one.granted).min(one.until),
+        };
+        let wait = WAIT * (1 << (one.attempt - 1));
+        if next.granted < failed + wait {
+            return Err(format!("{} got it too soon to try again", next.worker));
         }
     }
     Ok(())

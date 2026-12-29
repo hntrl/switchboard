@@ -30,7 +30,8 @@ const FAILED: &str = "system.query.failed";
 const BATCH: i64 = 100;
 
 /// `subscriptions.position` is the last event that was read. A key's `next` is the first of
-/// its `subscription_events`, and its `position` is the last event it got past. `runs` has the
+/// its `subscription_events`, and its `position` is the last event it got past. After a failed
+/// attempt it isn't leased before `retry_at`. `runs` has the
 /// deliveries that were acked and are still going.
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS subscriptions (
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS subscription_keys (
   next bigint,
   last_event timestamptz NOT NULL,
   attempts int NOT NULL DEFAULT 0,
+  retry_at timestamptz,
   parked boolean NOT NULL DEFAULT FALSE,
   error text,
   lease text UNIQUE,
@@ -216,8 +218,8 @@ impl Store {
         }
         let next = tx
             .query_one(
-                "UPDATE subscription_keys SET parked = FALSE, attempts = 0, error = NULL, \
-                 position = CASE WHEN next = $3 THEN next ELSE position END, \
+                "UPDATE subscription_keys SET parked = FALSE, attempts = 0, retry_at = NULL, \
+                 error = NULL, position = CASE WHEN next = $3 THEN next ELSE position END, \
                  next = (SELECT min(position) FROM subscription_events \
                  WHERE subscription = $1 AND key = $2) \
                  WHERE subscription = $1 AND key = $2 RETURNING next",
@@ -465,7 +467,8 @@ async fn requeue(writer: &mut Writer<'_>, query: &bound::Subscription, name: &st
     // A key that no longer stops at the same event starts over.
     tx.execute(
         "UPDATE subscription_keys AS held \
-         SET next = first.position, attempts = 0, parked = FALSE, error = NULL \
+         SET next = first.position, attempts = 0, retry_at = NULL, parked = FALSE, \
+         error = NULL \
          FROM (SELECT key, (SELECT min(position) FROM subscription_events AS waiting \
          WHERE waiting.subscription = $1 AND waiting.key = keys.key) AS position \
          FROM subscription_keys AS keys WHERE subscription = $1) AS first \

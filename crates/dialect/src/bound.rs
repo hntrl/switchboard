@@ -242,6 +242,7 @@ impl View {
                 ("leased_by", Type::Text),
                 ("leased_until", Type::Timestamptz),
                 ("attempts", Type::Int),
+                ("retry_at", Type::Timestamptz),
                 ("status", Type::Text),
             ],
         }

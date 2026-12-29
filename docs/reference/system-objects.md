@@ -91,6 +91,7 @@ One row for each key of each subscription.
 | `position` | the last event it got past |
 | `lag` | how many events wait |
 | `attempts` | failed deliveries of the next event |
+| `retry_at` | when that event is tried again, if the key is [waiting to](worker-protocol.md#failed-attempts) |
 | `leased_by`, `leased_until` | the worker that has it, and until when |
 
 ### system.projections

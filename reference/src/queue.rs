@@ -222,6 +222,7 @@ impl Log {
                             Const::Null,
                             Const::Null,
                             Const::Int(0),
+                            Const::Null,
                             text("idle"),
                         ]
                     }));

@@ -165,6 +165,8 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
 - `ALTER TARGET x OPTIONS (…)` changes only the options you name.
 - An event the query itself fails on, such as `body::INT` on other text, is skipped. The others
   still go out, and `system.query.failed` has its `position` and `error`.
+- A failed delivery is tried again after 1 second, then 2, 4 and so on, up to a minute. `retry_at` in
+  `system.keys` says when.
 - After `MAX ATTEMPTS` failures the key parks and `system.key.parked` says why. Then
   `RESUME KEY x '<key>'` tries again, or `SKIP EVENT x '<key>' AT <_position>` moves past it.
 

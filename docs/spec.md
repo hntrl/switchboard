@@ -339,6 +339,8 @@ A token is the `Switchboard-Token` header of a request to `/mcp`. It outlives th
 
 ### Failure
 
+After a failed attempt, the key waits before its events are delivered again: 1 second after the first, then 2, 4, 8 and so on, up to a minute. The layer keeps the time, so every worker holds to it, and `retry_at` in `system.keys` shows it. Other keys don't wait. A `release` without an `error` isn't a failed attempt, so the key is free at once. `SKIP EVENT` ends the wait, and a parked key that's resumed starts over without one.
+
 A key that uses up `MAX ATTEMPTS` **parks**, and the layer inserts `system.key.parked`. A supervisor is just a subscription on that event. Recovery:
 
 ```sql
@@ -579,9 +581,9 @@ CREATE EVENT system.query.failed VERSION 1 (
 | `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `origin` and `origin_key`, and `system.targets` has `workers_online` and `backlog` |
 | `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. While it's rebuilding, `position` is that of the rows it's read from |
 | `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap` |
-| `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, status` (`idle`, `leased`, `parked`) |
+| `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, retry_at, status` (`idle`, `leased`, `parked`) |
 
-`position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.
+`position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `retry_at` is when that's tried again, and NULL if the key isn't waiting to. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.
 
 Workers write no events of their own. The worker protocol changes only lease state, which `system.keys` shows.
 

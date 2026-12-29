@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use jiff::Timestamp;
 use serde_json::{Value, json};
-use switchboard_conformance::fresh_log;
-use switchboard_mcp_events::Listeners;
+use switchboard_conformance::{fresh_log, fresh_store, postgres};
+use switchboard_mcp_events::{Config, Listeners};
 use switchboard_server::sql;
 use switchboard_store::Outcome;
 use tokio_util::sync::CancellationToken;
@@ -27,6 +28,10 @@ struct Service {
 /// A service with a subscription `s` on `job.queued`, keyed by `k`.
 async fn service(database: &str, clauses: &str) -> Service {
     let log = fresh_log(database).await.expect("a fresh log");
+    service_of(log, clauses).await
+}
+
+async fn service_of(log: Arc<Listeners>, clauses: &str) -> Service {
     let stopping = CancellationToken::new();
     let service = Service {
         router: switchboard_server::router(log.clone(), Vec::new(), Vec::new(), stopping.clone()),
@@ -219,6 +224,76 @@ async fn a_key_parks_when_its_attempts_run_out() {
         service.take(1, 0.0).await[0]["events"],
         json!([{ "k": "a", "n": 2 }])
     );
+}
+
+#[tokio::test]
+async fn each_failed_attempt_waits_longer_for_the_next() {
+    let database = "swb_worker_retry";
+    let store = fresh_store(database).await.expect("a fresh log");
+    let store = Arc::new(store.retry_after(Duration::from_secs(1)));
+    let log = Arc::new(Listeners::new(store, Config::default()));
+    let service = service_of(log, "MAX ATTEMPTS 9").await;
+    let mut config: tokio_postgres::Config =
+        postgres().await.expect("started").parse().expect("a URL");
+    let (admin, connection) = config
+        .dbname(database)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("connects");
+    tokio::spawn(connection);
+    service.queue("a", 1).await;
+    let shown = "SELECT retry_at, status FROM system.keys WHERE key = 'a'";
+    let fail = |lease: &Value| json!({ "lease": lease["lease"], "error": "no" });
+    // As if the wait was over.
+    let pass = "UPDATE subscription_keys SET retry_at = clock_timestamp()";
+
+    for wait in [1, 2, 4, 8, 16, 32, 60, 60] {
+        let lease = service.take(1, 0.0).await.remove(0);
+        let failed = Timestamp::now();
+        let released = service.call("subscriptions/release", fail(&lease)).await;
+        released.expect("releases");
+        let key = service.sql(shown).await.remove(0);
+        assert_eq!(key["status"], "idle");
+        let retry_at = key["retry_at"].as_str().expect("a time");
+        let retry_at: Timestamp = retry_at.parse().expect("a time");
+        let waits = retry_at.duration_since(failed).as_secs_f64();
+        let wait = f64::from(wait);
+        assert!((wait..wait + 0.9).contains(&waits), "{waits}, not {wait}");
+        assert_eq!(service.take(1, 0.0).await, [] as [Value; 0]);
+        // Only that key waits.
+        service.queue("b", 1).await;
+        let other = service.take(1, 0.0).await.remove(0);
+        assert_eq!(other["key"], "b");
+        let acked = service.on("subscriptions/ack", &other).await;
+        acked.expect("acks");
+        admin.execute(pass, &[]).await.expect("updates");
+    }
+
+    // Giving it back isn't a failure, so it doesn't wait.
+    let lease = service.take(1, 0.0).await.remove(0);
+    let released = service.on("subscriptions/release", &lease).await;
+    released.expect("releases");
+    let lease = service.take(1, 0.0).await.remove(0);
+    assert_eq!(lease["attempt"], 9);
+    let released = service.call("subscriptions/release", fail(&lease)).await;
+    released.expect("releases");
+    let parked = json!({ "retry_at": null, "status": "parked" });
+    assert_eq!(service.sql(shown).await, [parked]);
+    service.sql("RESUME KEY s 'a'").await;
+    let lease = service.take(1, 0.0).await.remove(0);
+    assert_eq!(lease["attempt"], 1);
+
+    // A lease that runs out is a failure too, and skipping the event ends the wait.
+    let extend = json!({ "lease": lease["lease"], "duration": 0.01 });
+    let extended = service.call("subscriptions/extend", extend).await;
+    extended.expect("extends");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    service.queue("a", 2).await;
+    assert_eq!(service.take(1, 0.0).await, [] as [Value; 0]);
+    let at = &lease["positions"][0];
+    service.sql(&format!("SKIP EVENT s 'a' AT {at}")).await;
+    let next = service.take(1, 0.0).await.remove(0);
+    assert_eq!(next["events"][0]["n"], 2);
 }
 
 #[tokio::test]

@@ -110,6 +110,7 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
              CASE WHEN is_leased THEN leased_by END AS leased_by, \
              CASE WHEN is_leased THEN leased_until END AS leased_until, \
              attempts + (lease IS NOT NULL AND NOT is_leased)::int4 AS attempts, \
+             CASE WHEN retry_at > statement_timestamp() THEN retry_at END AS retry_at, \
              CASE WHEN parked THEN 'parked' WHEN is_leased THEN 'leased' ELSE 'idle' END \
              AS status FROM (SELECT *, \
              lease IS NOT NULL AND leased_until > statement_timestamp() AS is_leased \

@@ -70,7 +70,7 @@ An agent that writes the kind of event it's subscribed to wakes itself up. The `
 
 ## When a delivery fails
 
-A delivery fails when its run can't be started: the target is misconfigured, the harness refuses, or the worker dies first. It's tried again with the same events. A run that fails later [isn't](agent-runs.md#when-a-run-fails). After 5 failures, or your `MAX ATTEMPTS`, the key parks. Its later events wait behind it, and the other keys go on.
+A delivery fails when its run can't be started: the target is misconfigured, the harness refuses, or the worker dies first. It's tried again with the same events, after 1 second, then 2, then 4, up to a minute apart. A run that fails later [isn't](agent-runs.md#when-a-run-fails). After 5 failures, or your `MAX ATTEMPTS`, the key parks. Its later events wait behind it, and the other keys go on.
 
 ```sql title="Which keys are stuck?"
 SELECT subscription, key, attempts, lag
