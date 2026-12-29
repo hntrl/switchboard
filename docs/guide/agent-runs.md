@@ -3,7 +3,7 @@ title: Agent runs
 description: What an agent can do from inside a delivery, such as record its work and ask to be woken up again.
 ---
 
-When a worker delivers events, it starts a run: a Codex turn, a Claude query or a LangGraph run. This page is about what the agent can do while that run lasts.
+When a worker delivers events, it starts a run: a Codex turn, a Claude query, a Pi prompt or a LangGraph run. This page is about what the agent can do while that run lasts.
 
 The examples follow an agent that fixes failed checks:
 
@@ -34,7 +34,7 @@ VALUES ('run-7731', 'acme/app', 101, 'unit tests');
 
 ## The run has the tool
 
-Codex and Claude runs get `switchboard_run_statement`, mounted with a token that belongs to the delivery. The agent uses it like anyone else would, and the token adds two things: its inserts say what they're in response to, and it can subscribe its own session to more events.
+Codex, Claude and Pi runs get `switchboard_run_statement`, mounted with a token that belongs to the delivery. The agent uses it like anyone else would, and the token adds two things: its inserts say what they're in response to, and it can subscribe its own session to more events.
 
 The token works for as long as the delivery does. If the worker loses the key, the next call is refused, so two runs can't both write as the owner of a key.
 
@@ -73,7 +73,7 @@ CREATE SUBSCRIPTION comments_on_101 AS
 
 ## Expect to be run twice
 
-A run that fails, or whose worker dies, is delivered again. Codex and Claude continue in the same session, and the prompt says which attempt it is and that part of the work may be done.
+A run that fails, or whose worker dies, is delivered again. Codex, Claude and Pi continue in the same session, and the prompt says which attempt it is and that part of the work may be done.
 
 A repeated insert is safe when the agent sets the same `_id`, since every run for a key writes under the same name. For side effects outside the log, see [Do it at most once](subscriptions.md#do-it-at-most-once).
 

@@ -6,7 +6,7 @@ How docs/spec.md is built. The spec is normative; this page explains where each 
 
 - **Core (pure and storage):** `switchboard-dialect` (sqlparser-rs dialect, typed AST, agent-facing diagnostics, binder; no IO), `switchboard-compiler` (AST to Postgres SQL: event views with upcasts, prefix unions, AS OF filters, subscription predicates, projection fold plans), `switchboard-store` (schema, the single-writer insert path, catalog folding, leases, listener cursors, projection state).
 - **Service:** `switchboard-server`, one static binary: the `switchboard_run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
-- **Edge (dials in):** thin worker SDKs (`sdks/ts`, `sdks/python`), the workers (`workers/langgraph` in Python, `workers/codex` and `workers/claude` in TypeScript), and the `swb` CLI.
+- **Edge (dials in):** thin worker SDKs (`sdks/ts`, `sdks/python`), the workers (`workers/langgraph` in Python, `workers/codex`, `workers/claude` and `workers/pi` in TypeScript), and the `swb` CLI.
 
 Dependencies only point inward: edge → service → core. `dialect` imports nothing of ours, and no core package imports a worker or knows about threads or sessions.
 
@@ -66,7 +66,7 @@ switchboard/
   Cargo.toml                     # workspace
   crates/{dialect,compiler,store,mcp-events,server,cli}/
   sdks/{ts,python}/              # thin worker SDKs (protocol client only)
-  workers/{langgraph,codex,claude}/   # harness-native languages, each with its own AGENTS.md
+  workers/{langgraph,codex,claude,pi}/  # harness-native languages, each with its own AGENTS.md
   sites/www/                     # the homepage and docs site (Astro), built from docs/
   conformance/                   # sqllogictest files on real Postgres, lease fault scenarios
   reference/                     # in-memory reference interpreter of our AST
