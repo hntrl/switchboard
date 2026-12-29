@@ -115,9 +115,9 @@ test("a rejection is a failed attempt, and parks the key", async (t) => {
     await queue(layer, "a", 1);
     await queue(layer, "b", 1);
     await until(async () => (await key(layer))?.status === "parked");
+    await until(async () => (await key(layer, "b"))?.lag === 0);
   });
   assert.deepEqual(attempts, [1, 2]);
-  assert.equal((await key(layer, "b"))?.lag, 0);
   const [parked] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'");
   assert.match(JSON.stringify(parked), /TypeError: no such file/);
 });
