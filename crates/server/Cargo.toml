@@ -21,6 +21,10 @@ serde.workspace = true
 serde_json.workspace = true
 switchboard-dialect.workspace = true
 switchboard-mcp-events.workspace = true
+switchboard-postgres.workspace = true
 switchboard-store.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

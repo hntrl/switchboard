@@ -6,7 +6,7 @@ use axum::body::{Body, BodyDataStream, to_bytes};
 use axum::http::{Request, header};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use switchboard_conformance::{DATABASE_URL, fresh_log};
+use switchboard_conformance::fresh_log;
 use switchboard_mcp_events::Listeners;
 use switchboard_server::sql;
 use tokio_util::sync::CancellationToken;
@@ -25,8 +25,7 @@ struct Client {
 
 impl Client {
     async fn new(database: &str) -> Self {
-        let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
-        let log = fresh_log(&url, database).await.expect("a fresh log");
+        let log = fresh_log(database).await.expect("a fresh log");
         let stopping = CancellationToken::new();
         let server =
             switchboard_server::router(log.clone(), Vec::new(), Vec::new(), stopping.clone());

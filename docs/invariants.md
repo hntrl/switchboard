@@ -13,6 +13,7 @@ Each thing below has exactly one owner. Before adding a helper, parser, table or
 | The events table and its insert path | switchboard-store (crates/store), `events` module | a second insert path, or an insert path that looks at leases |
 | The catalog | switchboard-store | a second catalog, or catalog state that isn't derived from `system.*` events |
 | Subscription keys and leases | switchboard-store | lease logic in the server, a worker or an SDK; keys on events or projections |
+| Postgres itself: its files, its process and the data directory | switchboard-postgres (crates/postgres) | start, stop or configure a Postgres anywhere else |
 | Projector state | switchboard-store | advance a projector's position outside the transaction that writes its state |
 | MCP listeners and the read-only Events surface | switchboard-mcp-events (crates/mcp-events) | an outbound connection from any other crate |
 | The `run_statement` MCP tool and the worker protocol | switchboard-server (crates/server) | a protocol call that writes events |
@@ -34,7 +35,8 @@ Dependencies point inward: edge, then service, then core.
 | switchboard-compiler | dialect |
 | switchboard-store | dialect, compiler |
 | switchboard-mcp-events | dialect, compiler, store |
-| switchboard-server | dialect, compiler, store, mcp-events |
+| switchboard-postgres | nothing |
+| switchboard-server | dialect, compiler, store, mcp-events, postgres |
 | switchboard-cli | anything |
 | switchboard-reference | dialect |
 | switchboard-conformance, switchboard-evals, xtask | anything |
@@ -62,6 +64,8 @@ All of these run inside `cargo xtask gate`.
 | `WITH (…)` on a subscription holds only target-type options | the catalog checks it against `SUBSCRIPTION OPTIONS`; conformance `subscriptions/define.slt` |
 | Only the layer writes `system.*` | the binder refuses DDL and inserts on `system.*`; conformance `log/insert.slt` and `events/define.slt` |
 | Positions have no gaps and appear in order | one writer at a time, under an advisory lock held until commit (`events::Writer`) |
+| The log survives a server or a Postgres that is killed, and neither one outlives the other | the server's `daemon` test: signals, crashes, orphans and stale pid files |
+| One server at a time has a data directory | a lock on it, held until the process ends; the server's `daemon` test |
 | An MCP listener's cursor moves only in the transaction that appends what it read | `Store::receive` is the only code that moves it; the conformance `attach` test restarts listeners and servers |
 | The compiled SQL does what the dialect says | the differential suite: generated statements on Postgres and on the reference interpreter |
 | A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |

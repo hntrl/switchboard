@@ -28,7 +28,7 @@ Postgres.
 ## Tests
 
 ```sh
-cargo xtask sdks claude      # from the repo root, with SWITCHBOARD_DATABASE_URL set
+cargo xtask sdks claude      # from the repo root
 ```
 
 tests/stand-in.ts stands in for the `claude` binary, and tests/model.ts for the model behind it,

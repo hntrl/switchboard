@@ -5,14 +5,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
-use switchboard_conformance::{DATABASE_URL, fresh_log, serve};
+use switchboard_conformance::{fresh_log, serve};
 use switchboard_mcp_events::Listeners;
 use switchboard_server::sql;
 use switchboard_store::Outcome;
 
 async fn log(database: &str) -> Arc<Listeners> {
-    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
-    fresh_log(&url, database).await.expect("a fresh log")
+    fresh_log(database).await.expect("a fresh log")
 }
 
 async fn run(log: &Listeners, text: &str) -> Vec<Map<String, Value>> {

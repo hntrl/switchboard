@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use switchboard_conformance::{DATABASE_URL, fresh_log};
+use switchboard_conformance::{fresh_log, postgres};
 use switchboard_mcp_events::Listeners;
 use switchboard_server::sql;
 use switchboard_store::Store;
@@ -41,8 +41,7 @@ struct Server {
 impl Server {
     /// Its projector has read all of `SETUP`.
     async fn new(database: &str) -> Self {
-        let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
-        let log = fresh_log(&url, database).await.expect("a fresh log");
+        let log = fresh_log(database).await.expect("a fresh log");
         let stopping = CancellationToken::new();
         let origins = vec![PAGE.to_owned()];
         let router = switchboard_server::router(log.clone(), Vec::new(), origins, stopping.clone());
@@ -186,7 +185,7 @@ async fn events_can_be_followed_without_a_projection() {
 
     // Another process's events come by the projector, with or without a projection to move.
     server.sql("DROP PROJECTION jobs").await;
-    let url = std::env::var(DATABASE_URL).expect("set");
+    let url = postgres().await.expect("runs");
     let mut config: tokio_postgres::Config = url.parse().expect("a URL");
     let other = Store::connect(config.dbname("swb_live_events").clone()).await;
     let insert = switchboard_dialect::parse("INSERT INTO job.started (id) VALUES (3)");

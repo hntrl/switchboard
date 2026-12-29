@@ -4,11 +4,20 @@ How docs/spec.md is built. The spec is normative; this page explains where each 
 
 ## Components
 
-- **Core (pure and storage):** `switchboard-dialect` (sqlparser-rs dialect, typed AST, agent-facing diagnostics, binder; no IO), `switchboard-compiler` (AST to Postgres SQL: event views with upcasts, prefix unions, AS OF filters, subscription predicates, projection fold plans), `switchboard-store` (schema, the single-writer insert path, catalog folding, leases, listener cursors, projection state).
-- **Service:** `switchboard-server`, one static binary: the `run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, live reads, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
+- **Core (pure and storage):** `switchboard-dialect` (sqlparser-rs dialect, typed AST, agent-facing diagnostics, binder; no IO), `switchboard-compiler` (AST to Postgres SQL: event views with upcasts, prefix unions, AS OF filters, subscription predicates, projection fold plans), `switchboard-store` (schema, the single-writer insert path, catalog folding, leases, listener cursors, projection state). `switchboard-postgres` carries the Postgres 17 that all of this runs on, and starts and stops it.
+- **Service:** `switchboard-server`, one binary with its Postgres inside: the `run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, live reads, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
 - **Edge (dials in):** thin worker SDKs (`sdks/ts`, `sdks/python`), the workers (`workers/langgraph` in Python, `workers/codex`, `workers/claude` and `workers/pi` in TypeScript), and the `swb` CLI.
 
 Dependencies only point inward: edge → service → core. `dialect` imports nothing of ours, and no core package imports a worker or knows about threads or sessions.
+
+### The server and its Postgres
+
+Postgres can't run inside another process, so the server runs it as a child, on a data directory that one server at a time owns.
+
+- **Bundled.** The binary carries `postgres`, `initdb` and the libraries they load, from a pinned and checked archive. The first start unpacks them into the data directory, so it works offline and ignores any Postgres that's installed.
+- **Private.** It listens on a Unix socket in the data directory, or on a free port of 127.0.0.1 with a generated password where a socket can't be made.
+- **They stop together.** On SIGINT or SIGTERM the server finishes its calls, then stops Postgres. If the server is killed, a small shell process sees its pipe close and stops Postgres. If Postgres dies, the server exits with an error rather than go on without a log, and whatever runs it can start it again.
+- **Starting again is the recovery.** The server stops a Postgres that was left running and sets aside a stale pid file. Postgres then replays its own log.
 
 ### How each part of the spec is built
 
@@ -63,10 +72,10 @@ switchboard/
     spec.md                      # the spec plus EBNF of our statements. Status: normative
     architecture.md              # this page
     invariants.md                # owners table, layering rules, review bar. Status: normative
-    workflow.md                  # inner loop, finish gate, local Postgres
+    workflow.md                  # inner loop, finish gate, updating Postgres
     {guide,reference,workers,cli}/ # the docs site's pages, which explain the spec
   Cargo.toml                     # workspace
-  crates/{dialect,compiler,store,mcp-events,server,cli}/
+  crates/{dialect,compiler,store,postgres,mcp-events,server,cli}/
   sdks/{ts,python}/              # thin worker SDKs (protocol client only)
   workers/{langgraph,codex,claude,pi}/  # harness-native languages, each with its own AGENTS.md
   sites/www/                     # the homepage and docs site (Astro), built from docs/
@@ -87,6 +96,7 @@ Each suite is part of the codebase it covers. `AGENTS.md` asks contributors to r
 | parser properties and fuzzing (`proptest`, `cargo-fuzz`) | no panics, and printing then re-parsing gives the same AST |
 | reference interpreter plus differential runner (`reference/`) | an in-memory interpreter of our AST agrees with Postgres running the compiled SQL, over generated logs and queries |
 | conformance (`sqllogictest` on real Postgres) | the system matches the spec end to end. Every SQL block in `docs/spec.md`, `SKILL.md` and the site's pages is extracted into it |
+| daemon | the server keeps its log through stops, kills and crashes, of itself and of its Postgres |
 | lease fault checker | per-key order, one holder per key, at-least-once delivery, and no lost or duplicated appends, under killed workers, server crashes and expired leases |
 | MCP Events conformance | one Switchboard attached to another, in the gate. The `everything` server and the MCP conformance Events suite run by hand (docs/workflow.md) |
 | worker contract suites | each worker against recorded harness behavior, with live harness runs opt-in |
