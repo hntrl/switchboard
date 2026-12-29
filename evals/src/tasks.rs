@@ -22,7 +22,7 @@ CREATE EVENT github.pr.opened VERSION 1 (repo TEXT NOT NULL, number INT NOT NULL
 CREATE EVENT github.pr.merged VERSION 1 (repo TEXT NOT NULL, number INT NOT NULL, minutes INT);
 INSERT INTO github.pr.opened (_id, repo, number, title) VALUES
   ('o1', 'web', 1, 'Fix login'), ('o2', 'api', 7, 'Add cache'), ('o3', 'web', 2, NULL);
-INSERT INTO github.pr.merged (_id, repo, number, minutes) VALUES ('m1', 'web', 1, 90);";
+INSERT INTO github.pr.merged (_id, repo, number, minutes) VALUES ('merge-1', 'web', 1, 90);";
 
 pub const TASKS: &[Task] = &[
     Task {
@@ -116,13 +116,13 @@ pub const TASKS: &[Task] = &[
         setup: PULL_REQUESTS,
         ask: "Record that pull request 7 of the api repo merged after 30 minutes, and that this \
               was caused by the event that opened it, whose id is o2. If this runs twice, it \
-              must be recorded once: use the id m2.",
+              must be recorded once: use the id merge-2.",
         refused: None,
         check: Some(
-            "SELECT number, minutes, _in_response_to FROM github.pr.merged WHERE _id = 'm2'",
+            "SELECT number, minutes, _in_response_to FROM github.pr.merged WHERE _id = 'merge-2'",
         ),
         expect: || json!([[7, 30, ["o2"]]]),
         solution: "INSERT INTO github.pr.merged IN RESPONSE TO ('o2')
-                   (_id, repo, number, minutes) VALUES ('m2', 'api', 7, 30)",
+                   (_id, repo, number, minutes) VALUES ('merge-2', 'api', 7, 30)",
     },
 ];
