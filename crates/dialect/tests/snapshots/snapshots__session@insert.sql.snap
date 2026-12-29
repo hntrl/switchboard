@@ -1,0 +1,80 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: output
+input_file: crates/dialect/tests/inputs/session/insert.sql
+---
+CREATE EVENT agent.a.x VERSION 1 (repo TEXT NOT NULL, number INT, ratio DOUBLE PRECISION, at TIMESTAMPTZ, wait INTERVAL, body JSONB, tags TEXT[])
+=> CREATE EVENT agent.a.x VERSION 1 (repo TEXT NOT NULL, number INT, ratio DOUBLE PRECISION, "at" TIMESTAMPTZ, wait INTERVAL, body JSONB, tags TEXT[])
+
+INSERT INTO agent.a.x (repo, number, ratio, at, wait, body, tags) VALUES ('r', 1, 2, '2026-01-31T09:30:00+01:00', '1 hour 30 minutes', '{"a": [1]}', ARRAY['p'])
+=> INSERT INTO agent.a.x (repo, number, ratio, "at", wait, body, tags) VALUES ('r', 1, 2, '2026-01-31T09:30:00+01:00', '1 hour 30 minutes', '{"a": [1]}', ARRAY['p'])
+
+INSERT INTO agent.a.x IN RESPONSE TO ('e1', 'e2') (_id, _occurred_at, repo) VALUES ('mine', '2026-01-31', 'r')
+=> INSERT INTO agent.a.x IN RESPONSE TO ('e1', 'e2') (_id, _occurred_at, repo) VALUES ('mine', '2026-01-31', 'r')
+
+INSERT INTO agent.a.x (repo) VALUES ('r') IN RESPONSE TO ('e1')
+=> error: 1:43: `IN RESPONSE TO` goes before the columns
+hint: INSERT INTO agent.a.x IN RESPONSE TO (…) (column, …) VALUES (…)
+
+INSERT INTO agent.a.x VALUES ('r')
+=> error: 1:23: INSERT needs its columns listed
+hint: INSERT INTO agent.a.x (column, …) VALUES (…)
+
+INSERT INTO agent.a.x (repo) SELECT 'r'
+=> error: 1:30: `INSERT … SELECT` isn't supported
+hint: run the SELECT first, then insert its values
+
+INSERT INTO agent.a.y (repo) VALUES ('r')
+=> error: 1:13: there's no event `agent.a.y`
+hint: did you mean `agent.a.x`?
+
+INSERT INTO agent.a.x (rep) VALUES ('r')
+=> error: 1:24: `agent.a.x` has no column `rep`
+hint: did you mean `repo`?
+
+INSERT INTO agent.a.x (repo, repo) VALUES ('r', 's')
+=> error: 1:30: `repo` is listed twice
+
+INSERT INTO agent.a.x (number) VALUES (1)
+=> error: 1:13: `repo` is NOT NULL
+
+INSERT INTO agent.a.x (repo) VALUES (NULL)
+=> error: 1:24: `repo` is NOT NULL
+
+INSERT INTO agent.a.x (repo, number) VALUES ('r')
+=> error: 1:45: 2 columns but 1 values
+
+INSERT INTO agent.a.x (repo, number) VALUES ('r', '1')
+=> error: 1:30: `number` is INT: expected INT, got a string
+
+INSERT INTO agent.a.x (repo, number) VALUES ('r', 3000000000)
+=> error: 1:30: `number` is INT: 3000000000 doesn't fit
+
+INSERT INTO agent.a.x (repo, at) VALUES ('r', 'yesterday')
+=> error: 1:30: `"at"` is TIMESTAMPTZ: 'yesterday' isn't a timestamp: write '2026-01-31T09:30:00Z', or '2026-01-31' for midnight UTC
+
+INSERT INTO agent.a.x (repo, at) VALUES ('r', now())
+=> error: 1:47: expected a literal, found `now`
+hint: VALUES takes strings, numbers, TRUE, FALSE, NULL and ARRAY[…]
+
+INSERT INTO agent.a.x (repo, wait) VALUES ('r', '5 fortnights')
+=> error: 1:30: `wait` is INTERVAL: '5 fortnights' isn't an interval: write '5 minutes' or '1 hour 30 minutes'
+
+INSERT INTO agent.a.x (repo, body) VALUES ('r', 'high')
+=> error: 1:30: `body` is JSONB: 'high' isn't JSON (expected value at line 1 column 1): a JSON string needs its own double quotes
+
+INSERT INTO agent.a.x (repo, tags) VALUES ('r', '{p}')
+=> error: 1:30: `tags` is TEXT[]: got '{p}'; write ARRAY[…]
+
+INSERT INTO agent.a.x (repo, _position) VALUES ('r', 1)
+=> error: 1:30: the layer sets `_position`; a writer can set `_id` and `_occurred_at`
+
+INSERT INTO agent.a.x (repo, _in_response_to) VALUES ('r', ARRAY['e1'])
+=> error: 1:30: `_in_response_to` isn't set as a column
+hint: INSERT INTO agent.a.x IN RESPONSE TO ('<id>') (…) VALUES (…)
+
+INSERT INTO system.event.dropped (name) VALUES ('agent.a.x')
+=> error: 1:13: only the layer writes `system.*`
+
+INSERT INTO agent.a.x (repo) VALUES ('unterminated)
+=> error: 1:38: Unterminated string literal

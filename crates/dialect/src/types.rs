@@ -1,0 +1,201 @@
+//! Column types and constants of those types.
+
+use std::fmt;
+
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use serde_json::Value as Json;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Type {
+    Text,
+    Int,
+    BigInt,
+    Double,
+    Boolean,
+    Timestamptz,
+    Interval,
+    Jsonb,
+    Array(Scalar),
+}
+
+/// What an array can hold. Anything richer is `JSONB`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scalar {
+    Text,
+    Int,
+    BigInt,
+    Double,
+    Boolean,
+}
+
+impl From<Scalar> for Type {
+    fn from(scalar: Scalar) -> Self {
+        match scalar {
+            Scalar::Text => Self::Text,
+            Scalar::Int => Self::Int,
+            Scalar::BigInt => Self::BigInt,
+            Scalar::Double => Self::Double,
+            Scalar::Boolean => Self::Boolean,
+        }
+    }
+}
+
+impl Type {
+    pub fn is_integer(self) -> bool {
+        matches!(self, Self::Int | Self::BigInt)
+    }
+
+    pub fn is_number(self) -> bool {
+        self.is_integer() || self == Self::Double
+    }
+
+    /// Whether `<`, `>` and `ORDER BY` work on it.
+    pub fn is_ordered(self) -> bool {
+        !matches!(self, Self::Jsonb | Self::Array(_))
+    }
+
+    /// Whether every value of `self` converts to `to` without loss, so it happens implicitly.
+    pub fn widens_to(self, to: Self) -> bool {
+        matches!(
+            (self, to),
+            (Self::Int, Self::BigInt | Self::Double) | (Self::BigInt, Self::Double)
+        )
+    }
+
+    /// Whether `CAST` is allowed. `TEXT` casts fail at run time on text that doesn't fit.
+    pub fn casts_to(self, to: Self) -> bool {
+        self == to
+            || (self.is_number() && to.is_number())
+            || (matches!(self, Self::Int | Self::BigInt | Self::Boolean) && to == Self::Text)
+            || (self == Self::Text
+                && (to.is_number() || matches!(to, Self::Boolean | Self::Timestamptz)))
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Text => "TEXT",
+            Self::Int => "INT",
+            Self::BigInt => "BIGINT",
+            Self::Double => "DOUBLE PRECISION",
+            Self::Boolean => "BOOLEAN",
+            Self::Timestamptz => "TIMESTAMPTZ",
+            Self::Interval => "INTERVAL",
+            Self::Jsonb => "JSONB",
+            Self::Array(scalar) => return write!(f, "{}[]", Type::from(*scalar)),
+        })
+    }
+}
+
+/// A constant. Its type is carried beside it, because `Null` has every type and `Int` holds
+/// both integer types.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Const {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Double(f64),
+    Text(String),
+    Timestamptz(Timestamp),
+    /// Whole seconds.
+    Interval(i64),
+    Json(Json),
+    Array(Vec<Const>),
+}
+
+/// Longer than any delay or age worth writing, and far inside Postgres's range.
+const MAX_INTERVAL_SECONDS: i64 = 100 * 366 * 24 * 60 * 60;
+
+impl Const {
+    /// Reads a string literal written where a `ty` is expected. Only the types SQL can't
+    /// write any other way take strings.
+    pub fn from_text(text: &str, ty: Type) -> Result<Self, String> {
+        match ty {
+            Type::Text => Ok(Self::Text(text.to_owned())),
+            Type::Timestamptz => timestamptz(text).map(Self::Timestamptz).ok_or_else(|| {
+                format!(
+                    "'{text}' isn't a timestamp: write '2026-01-31T09:30:00Z', or \
+                     '2026-01-31' for midnight UTC"
+                )
+            }),
+            Type::Interval => interval(text).map(Self::Interval).ok_or_else(|| {
+                format!("'{text}' isn't an interval: write '5 minutes' or '1 hour 30 minutes'")
+            }),
+            Type::Jsonb => match serde_json::from_str(text) {
+                Ok(json) if has_nul(&json) => Err("JSON strings can't contain \\u0000".to_owned()),
+                Ok(json) => Ok(Self::Json(json)),
+                Err(error) => Err(format!(
+                    "'{text}' isn't JSON ({error}): a JSON string needs its own double quotes"
+                )),
+            },
+            _ => Err(format!("expected {ty}, got a string")),
+        }
+    }
+
+    /// How the value is stored in an event's `data`. One value has one spelling, which is
+    /// what `UNIQUE` compares. `NULL` isn't stored.
+    pub fn to_json(&self) -> Option<Json> {
+        Some(match self {
+            Self::Null | Self::Json(Json::Null) => return None,
+            Self::Bool(value) => (*value).into(),
+            Self::Int(value) => (*value).into(),
+            // Adding zero turns -0.0 into 0.0.
+            Self::Double(value) => (*value + 0.0).into(),
+            Self::Text(value) => value.as_str().into(),
+            Self::Timestamptz(value) => format!("{value:.6}").into(),
+            Self::Interval(seconds) => format!("PT{seconds}S").into(),
+            Self::Json(value) => value.clone(),
+            Self::Array(values) => values.iter().map(Self::to_json).collect(),
+        })
+    }
+}
+
+fn timestamptz(text: &str) -> Option<Timestamp> {
+    let at = match text.parse::<Timestamp>() {
+        Ok(at) => at,
+        Err(_) => Date::strptime("%Y-%m-%d", text)
+            .ok()?
+            .to_zoned_datetime(TimeZone::UTC)
+            .ok()?
+            .timestamp(),
+    };
+    // Postgres keeps microseconds and has no year 0.
+    let at = Timestamp::from_microsecond(at.as_microsecond()).ok()?;
+    (at.to_zoned_datetime(TimeZone::UTC).year() >= 1).then_some(at)
+}
+
+/// `<n> <unit> [<n> <unit> …]`, in seconds.
+fn interval(text: &str) -> Option<i64> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || words.len() % 2 != 0 {
+        return None;
+    }
+    let mut total: i64 = 0;
+    for pair in words.chunks(2) {
+        let unit = match pair[1].to_ascii_lowercase().trim_end_matches('s') {
+            "second" => 1,
+            "minute" => 60,
+            "hour" => 60 * 60,
+            "day" => 24 * 60 * 60,
+            _ => return None,
+        };
+        let count: u32 = pair[0].parse().ok()?;
+        total = total.checked_add(i64::from(count) * unit)?;
+    }
+    (total <= MAX_INTERVAL_SECONDS).then_some(total)
+}
+
+/// Postgres can't store `\u0000`, in `jsonb` or in `text`.
+fn has_nul(json: &Json) -> bool {
+    match json {
+        Json::String(text) => text.contains('\0'),
+        Json::Array(items) => items.iter().any(has_nul),
+        Json::Object(map) => map
+            .iter()
+            .any(|(key, value)| key.contains('\0') || has_nul(value)),
+        Json::Null | Json::Bool(_) | Json::Number(_) => false,
+    }
+}

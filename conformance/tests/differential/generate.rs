@@ -1,0 +1,436 @@
+//! Generates statements over a handful of event types, nearly all of them valid.
+
+use fastrand::Rng;
+
+const EVENTS: [&str; 5] = ["a.x", "a.y", "a.z.w", "b.x", "b.y"];
+const COLUMNS: [&str; 6] = ["c0", "c1", "c2", "c3", "c4", "data"];
+const TYPES: [&str; 9] = [
+    "TEXT",
+    "INT",
+    "BIGINT",
+    "DOUBLE PRECISION",
+    "BOOLEAN",
+    "TIMESTAMPTZ",
+    "INTERVAL",
+    "JSONB",
+    "TEXT[]",
+];
+const ORDERED: usize = 7;
+
+type Column = (&'static str, &'static str);
+
+#[derive(Clone)]
+struct EventType {
+    name: &'static str,
+    /// Each version's number and columns.
+    versions: Vec<(u32, Vec<Column>)>,
+    /// A name that was dropped, kept for the version it reached.
+    dropped: bool,
+}
+
+/// The types that exist, as far as the statements that ran have made them.
+pub struct Generator {
+    rng: Rng,
+    events: Vec<EventType>,
+    /// What the statement just generated does to them, if it runs.
+    next: Option<Vec<EventType>>,
+}
+
+/// What an expression can use.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    columns: &'a [Column],
+    /// Leaves out everything that can fail on some value.
+    safe: bool,
+}
+
+impl Generator {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            rng: Rng::with_seed(seed),
+            events: Vec::new(),
+            next: None,
+        }
+    }
+
+    pub fn caller(&mut self) -> &'static str {
+        self.pick(&["ann", "bob"])
+    }
+
+    /// The last statement ran.
+    pub fn applied(&mut self) {
+        if let Some(events) = self.next.take() {
+            self.events = events;
+        }
+    }
+
+    pub fn statement(&mut self) -> String {
+        self.next = None;
+        let live: Vec<EventType> = self.events.iter().filter(|e| !e.dropped).cloned().collect();
+        match self.rng.u32(0..100) {
+            _ if live.len() < 2 => self.create(),
+            0..8 => self.create(),
+            8..18 => {
+                let event = self.pick(&live);
+                self.alter(&event)
+            }
+            18..20 => {
+                let event = self.pick(&live);
+                self.replace(EventType {
+                    dropped: true,
+                    ..event.clone()
+                });
+                format!("DROP EVENT {}", event.name)
+            }
+            20..55 => {
+                let event = self.pick(&live);
+                self.insert(&event)
+            }
+            _ => self.select(&live),
+        }
+    }
+
+    fn pick<T: Clone>(&mut self, from: &[T]) -> T {
+        from[self.rng.usize(..from.len())].clone()
+    }
+
+    fn chance(&mut self, percent: u32) -> bool {
+        self.rng.u32(0..100) < percent
+    }
+
+    fn replace(&mut self, event: EventType) {
+        let mut events = self.events.clone();
+        events.retain(|e| e.name != event.name);
+        events.push(event);
+        self.next = Some(events);
+    }
+
+    fn create(&mut self) -> String {
+        let name = self.pick(&EVENTS);
+        let before = self.events.iter().find(|e| e.name == name);
+        let version = before.map_or(1, |event| event.versions[event.versions.len() - 1].0 + 1);
+        let mut columns = Vec::new();
+        for column in COLUMNS {
+            if self.chance(60) {
+                columns.push((column, self.pick(&TYPES)));
+            }
+        }
+        if columns.is_empty() {
+            columns.push(("c0", "INT"));
+        }
+        let definition = self.definition(&columns, 20);
+        self.replace(EventType {
+            name,
+            versions: vec![(version, columns)],
+            dropped: false,
+        });
+        format!("CREATE EVENT {name} VERSION {version} ({definition})")
+    }
+
+    fn definition(&mut self, columns: &[Column], not_null: u32) -> String {
+        let mut parts = Vec::new();
+        for column in columns {
+            let mut part = format!("{} {}", column.0, column.1);
+            if self.chance(not_null) {
+                part += " NOT NULL";
+            }
+            if self.chance(20) {
+                let scope = Scope {
+                    columns: &[*column],
+                    safe: true,
+                };
+                part += &format!(" CHECK ({})", self.condition(scope, 1));
+            }
+            parts.push(part);
+        }
+        if self.chance(30) {
+            let mut key: Vec<&str> = columns.iter().map(|column| column.0).collect();
+            self.rng.shuffle(&mut key);
+            key.truncate(self.rng.usize(1..=2));
+            parts.push(format!("UNIQUE ({})", key.join(", ")));
+        }
+        parts.join(", ")
+    }
+
+    fn alter(&mut self, event: &EventType) -> String {
+        let (last, before) = event.versions[event.versions.len() - 1].clone();
+        let version = last + 1;
+        let mut columns = before.clone();
+        let mut upcast = String::new();
+        if self.chance(70) {
+            let scope = Scope {
+                columns: &before,
+                safe: true,
+            };
+            let mut items = vec!["*".to_owned()];
+            let n = self.rng.usize(..columns.len());
+            columns[n].1 = self.pick(&TYPES);
+            items.push(format!(
+                "{} AS {}",
+                self.expr(columns[n].1, scope, 2),
+                columns[n].0
+            ));
+            upcast = format!(" UPCAST FROM {last} AS SELECT {}", items.join(", "));
+        }
+        if let Some(column) = COLUMNS.iter().find(|c| !before.iter().any(|b| b.0 == **c)) {
+            columns.push((column, self.pick(&TYPES)));
+        }
+        let definition = self.definition(&columns, if upcast.is_empty() { 0 } else { 5 });
+        let mut altered = event.clone();
+        altered.versions.push((version, columns));
+        self.replace(altered);
+        format!(
+            "ALTER EVENT {} ADD VERSION {version} ({definition}){upcast}",
+            event.name
+        )
+    }
+
+    fn insert(&mut self, event: &EventType) -> String {
+        let mut columns = event.versions[event.versions.len() - 1].1.clone();
+        if self.chance(60) {
+            columns.push(("_id", "TEXT"));
+        }
+        if self.chance(30) {
+            columns.push(("_occurred_at", "TIMESTAMPTZ"));
+        }
+        self.rng.shuffle(&mut columns);
+        let mut rows = Vec::new();
+        for _ in 0..self.rng.usize(1..=3) {
+            let mut row = Vec::new();
+            for (name, ty) in &columns {
+                row.push(match *name {
+                    "_id" => format!("'i{}'", self.rng.u32(0..12)),
+                    _ if self.chance(15) => "NULL".to_owned(),
+                    _ => self.literal(ty),
+                });
+            }
+            rows.push(format!("({})", row.join(", ")));
+        }
+        let names: Vec<&str> = columns.iter().map(|column| column.0).collect();
+        let cause = if self.chance(20) {
+            " IN RESPONSE TO ('i1', 'i2')"
+        } else {
+            ""
+        };
+        format!(
+            "INSERT INTO {}{cause} ({}) VALUES {}",
+            event.name,
+            names.join(", "),
+            rows.join(", ")
+        )
+    }
+
+    fn select(&mut self, live: &[EventType]) -> String {
+        let (from, mut columns) = self.from(live);
+        columns.extend([
+            ("_position", "BIGINT"),
+            ("_event", "TEXT"),
+            ("_version", "INT"),
+            ("_occurred_at", "TIMESTAMPTZ"),
+            ("_appended_by", "TEXT"),
+            ("_in_response_to", "TEXT[]"),
+        ]);
+        let scope = Scope {
+            columns: &columns,
+            safe: self.chance(50),
+        };
+        let mut items = Vec::new();
+        if self.chance(30) {
+            items.push("*".to_owned());
+        }
+        for n in 0..self.rng.usize(1..=3) {
+            let ty = self.pick(&TYPES);
+            items.push(format!("{} AS o{n}", self.expr(ty, scope, 3)));
+        }
+        let mut select = format!("SELECT {} FROM {from}", items.join(", "));
+        if self.chance(60) {
+            select += &format!(" WHERE {}", self.condition(scope, 3));
+        }
+        if self.chance(50) {
+            let ty = self.pick(&TYPES[..ORDERED]);
+            let direction = self.pick(&["", " DESC", " ASC NULLS FIRST", " DESC NULLS LAST"]);
+            select += &format!(" ORDER BY {}{direction}", self.expr(ty, scope, 1));
+        }
+        if self.chance(20) {
+            select += &format!(" LIMIT {}", self.rng.u32(0..6));
+        }
+        select
+    }
+
+    /// A FROM and the declared columns it exposes.
+    fn from(&mut self, live: &[EventType]) -> (String, Vec<Column>) {
+        let latest = |event: &EventType| event.versions[event.versions.len() - 1].1.clone();
+        match self.rng.u32(0..10) {
+            0 => ("log".to_owned(), vec![("data", "JSONB")]),
+            1..5 => {
+                let event = self.pick(live);
+                (event.name.to_owned(), latest(&event))
+            }
+            5..7 => {
+                let event = self.pick(live);
+                let (version, columns) = self.pick(&event.versions);
+                (format!("{}@{version}", event.name), columns)
+            }
+            n => {
+                let (from, events): (String, Vec<&EventType>) = if n == 7 {
+                    (
+                        format!("{}, {}", live[0].name, live[1].name),
+                        live[..2].iter().collect(),
+                    )
+                } else {
+                    let prefix = live[0].name.split('.').next().expect("a namespace");
+                    let under = live.iter().filter(|e| e.name.starts_with(prefix));
+                    (format!("{prefix}.*"), under.collect())
+                };
+                let mut columns = latest(events[0]);
+                columns.retain(|c| c.0 != "data" && events.iter().all(|e| latest(e).contains(c)));
+                columns.push(("data", "JSONB"));
+                (from, columns)
+            }
+        }
+    }
+
+    /// A literal as INSERT takes it, from a pool small enough for values to collide.
+    fn literal(&mut self, ty: &str) -> String {
+        let pool: &[&str] = match ty {
+            "TEXT" => &[
+                "''", "'a'", "'B'", "'é'", "'it''s'", "'12'", "'true'", "'\\'",
+            ],
+            "INT" => &["0", "1", "-1", "2", "7", "2147483647", "-2147483648"],
+            "BIGINT" => &["0", "1", "-3", "9007199254740993", "9223372036854775807"],
+            "DOUBLE PRECISION" => &["0", "0.5", "-1.25", "3", "0.1", "10000000000"],
+            "BOOLEAN" => &["TRUE", "FALSE"],
+            "TIMESTAMPTZ" => &[
+                "'2026-01-02'",
+                "'2026-01-02T03:04:05Z'",
+                "'2026-01-02T03:04:05.123456789-08:00'",
+                "'1969-12-31T23:59:59.5Z'",
+            ],
+            "INTERVAL" => &[
+                "'0 seconds'",
+                "'5 minutes'",
+                "'1 day'",
+                "'24 hours'",
+                "'90 minutes'",
+            ],
+            "JSONB" => &[
+                r#"'{"a": 1, "bb": [1, 2.5, null], "c": {"a": "x"}}'"#,
+                r#"'{"a": 1.0}'"#,
+                r#"'[{"a": true}, "y", 3]'"#,
+                r#"'"text"'"#,
+                "'7'",
+                "'null'",
+                "'{}'",
+            ],
+            "TEXT[]" => &["ARRAY['a', 'B']", "ARRAY['é']", "ARRAY['12', '12']"],
+            other => unreachable!("no pool for {other}"),
+        };
+        self.pick(pool).to_owned()
+    }
+
+    fn condition(&mut self, scope: Scope<'_>, depth: u32) -> String {
+        self.expr("BOOLEAN", scope, depth)
+    }
+
+    fn expr(&mut self, ty: &'static str, scope: Scope<'_>, depth: u32) -> String {
+        let columns: Vec<&str> = scope
+            .columns
+            .iter()
+            .filter(|column| column.1 == ty)
+            .map(|column| column.0)
+            .collect();
+        if depth == 0 || self.chance(20) {
+            if !columns.is_empty() && self.chance(75) {
+                return self.pick(&columns).to_owned();
+            }
+            if ty == "TEXT[]" {
+                return "_in_response_to".to_owned();
+            }
+            let literal = self.literal(ty);
+            return match ty {
+                "TIMESTAMPTZ" | "INTERVAL" | "JSONB" => format!("{literal}::{ty}"),
+                _ => literal,
+            };
+        }
+        let depth = depth - 1;
+        match self.rng.u32(0..10) {
+            0 => {
+                let args = [self.expr(ty, scope, depth), self.expr(ty, scope, depth)];
+                return format!("coalesce({})", args.join(", "));
+            }
+            1 => {
+                let when = self.condition(scope, depth);
+                let (then, other) = (self.expr(ty, scope, depth), self.expr(ty, scope, depth));
+                return format!("CASE WHEN {when} THEN {then} ELSE {other} END");
+            }
+            _ => {}
+        }
+        match ty {
+            "BOOLEAN" => self.predicate(scope, depth),
+            "TEXT" if self.chance(50) => {
+                let from = self.pick(&["INT", "BIGINT", "BOOLEAN"]);
+                format!("({})::TEXT", self.expr(from, scope, depth))
+            }
+            "TEXT" => format!("({} ->> {})", self.expr("JSONB", scope, depth), self.key()),
+            "JSONB" => format!("({} -> {})", self.expr("JSONB", scope, depth), self.key()),
+            "INT" | "BIGINT" | "DOUBLE PRECISION" if !scope.safe => match self.rng.u32(0..5) {
+                0 => format!("(- {})", self.expr(ty, scope, depth)),
+                1 => {
+                    let from = self.pick(&["TEXT", "DOUBLE PRECISION", "BIGINT", "INT"]);
+                    format!("({})::{ty}", self.expr(from, scope, depth))
+                }
+                _ => {
+                    let op = match ty {
+                        "DOUBLE PRECISION" => self.pick(&["+", "-", "*", "/"]),
+                        _ => self.pick(&["+", "-", "*", "/", "%"]),
+                    };
+                    let left = self.expr(ty, scope, depth);
+                    format!("({left} {op} {})", self.expr(ty, scope, depth))
+                }
+            },
+            "BIGINT" => format!("({})::BIGINT", self.expr("INT", scope, depth)),
+            _ => self.expr(ty, scope, 0),
+        }
+    }
+
+    fn predicate(&mut self, scope: Scope<'_>, depth: u32) -> String {
+        match self.rng.u32(0..10) {
+            0 => format!("NOT ({})", self.condition(scope, depth)),
+            1..4 => {
+                let op = self.pick(&["AND", "OR"]);
+                let left = self.condition(scope, depth);
+                format!("({left}) {op} ({})", self.condition(scope, depth))
+            }
+            4 => {
+                let ty = self.pick(&TYPES);
+                let not = self.pick(&["", "NOT "]);
+                format!("({}) IS {not}NULL", self.expr(ty, scope, depth))
+            }
+            5 => {
+                let ty = self.pick(&TYPES[..=ORDERED]);
+                let not = self.pick(&["", "NOT "]);
+                let of = self.expr(ty, scope, depth);
+                let items = [self.expr(ty, scope, depth), self.expr(ty, scope, depth)];
+                format!("({of}) {not}IN ({})", items.join(", "))
+            }
+            6 => {
+                let array = self.expr("TEXT[]", scope, 0);
+                format!("{} = ANY({array})", self.expr("TEXT", scope, depth))
+            }
+            _ => {
+                let (ty, op) = if self.chance(20) {
+                    ("JSONB", self.pick(&["=", "<>"]))
+                } else {
+                    let ty = self.pick(&TYPES[..ORDERED]);
+                    (ty, self.pick(&["=", "<>", "<", "<=", ">", ">="]))
+                };
+                let left = self.expr(ty, scope, depth);
+                format!("({left}) {op} ({})", self.expr(ty, scope, depth))
+            }
+        }
+    }
+
+    fn key(&mut self) -> &'static str {
+        self.pick(&["'a'", "'bb'", "'c'", "'c0'", "'name'", "0", "1", "-1"])
+    }
+}

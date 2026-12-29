@@ -1,0 +1,98 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: output
+input_file: crates/dialect/tests/inputs/session/events.sql
+---
+CREATE EVENT agent.triage.verdict VERSION 1 (repo TEXT NOT NULL, number INT NOT NULL, reason TEXT, UNIQUE (repo, number))
+=> CREATE EVENT agent.triage.verdict VERSION 1 (repo TEXT NOT NULL, number INT NOT NULL, reason TEXT, UNIQUE (repo, number))
+
+CREATE EVENT agent.triage.verdict VERSION 1 (repo TEXT)
+=> error: 1:14: the event `agent.triage.verdict` already exists
+hint: to change it, use `ALTER EVENT agent.triage.verdict ADD VERSION …`
+
+CREATE EVENT verdict VERSION 1 (repo TEXT)
+=> error: 1:14: the event name `verdict` needs a namespace
+hint: for example `agent.<id>.verdict`
+
+CREATE EVENT log VERSION 1 ()
+=> error: 1:14: the event name `log` needs a namespace
+hint: for example `agent.<id>.log`
+
+CREATE EVENT system.event.created VERSION 2 (name TEXT)
+=> error: 1:14: only the layer writes `system.*`
+
+CREATE EVENT agent.a.woke VERSION 1 ()
+=> CREATE EVENT agent.a.woke VERSION 1 ()
+
+CREATE EVENT "Agent"."Weird Name"."select" VERSION 1 ("threadTs" TEXT, "case" INT)
+=> CREATE EVENT "Agent"."Weird Name".select VERSION 1 ("threadTs" TEXT, "case" INT)
+
+CREATE EVENT agent.a."b.c" VERSION 1 ()
+=> error: 1:22: a quoted part of an event name can't hold a dot
+hint: quote each part on its own: `"a"."b"`
+
+CREATE EVENT agent.a.x (repo TEXT)
+=> error: 1:24: expected VERSION, found `(`
+
+CREATE EVENT agent.a.x VERSION 0 (repo TEXT)
+=> error: 1:32: versions count up from 1
+
+CREATE EVENT agent.a.x VERSION 1 (_id TEXT)
+=> error: 1:35: `_id` can't start with `_`: those are the layer's columns
+
+CREATE EVENT agent.a.x VERSION 1 (repo TEXT, repo INT)
+=> error: 1:46: `repo` is declared twice
+
+CREATE EVENT agent.a.x VERSION 1 (repo VARCHAR(20))
+=> error: 1:40: the type `VARCHAR(20)` isn't supported
+hint: use TEXT
+
+CREATE EVENT agent.a.x VERSION 1 (at TIMESTAMP)
+=> error: 1:38: the type `TIMESTAMP` isn't supported
+hint: use TIMESTAMPTZ
+
+CREATE EVENT agent.a.x VERSION 1 (at DATE[])
+=> error: 1:38: the type `DATE` isn't supported
+hint: use TIMESTAMPTZ
+
+CREATE EVENT agent.a.x VERSION 1 (shape GEOMETRY)
+=> error: 1:41: the type `GEOMETRY` isn't supported
+hint: the types are TEXT, INT, BIGINT, DOUBLE PRECISION, BOOLEAN, TIMESTAMPTZ, INTERVAL, JSONB and arrays such as TEXT[]
+
+CREATE EVENT agent.a.x VERSION 1 (repo TEXT UNIQUE)
+=> error: 1:45: keys go after the columns
+hint: write `UNIQUE (repo)` on its own
+
+CREATE EVENT agent.a.x VERSION 1 (n INT DEFAULT 5)
+=> error: 1:41: event columns have no `DEFAULT`: a column left out is NULL
+
+CREATE EVENT agent.a.x VERSION 1 (repo TEXT, UNIQUE (repo))
+=> CREATE EVENT agent.a.x VERSION 1 (repo TEXT, UNIQUE (repo))
+
+CREATE EVENT agent.a.y VERSION 1 (body JSONB, UNIQUE (body))
+=> error: 1:55: UNIQUE can't use `body`: JSONB has no key order
+hint: declare the part you need as its own column
+
+CREATE EVENT agent.a.y VERSION 1 (n INT CHECK (n))
+=> error: 1:48: expected a condition, got INT
+
+CREATE EVENT agent.a.y VERSION 1 (n INT CHECK (_position > 1))
+=> error: 1:48: there's no column `_position`
+
+CREATE TABLE notes (body TEXT)
+=> error: 1:1: `CREATE TABLE` isn't supported
+hint: the log holds events: use `CREATE EVENT`
+
+CREATE SUBSCRIPTION s AS SELECT * FROM log
+=> error: 1:1: `CREATE SUBSCRIPTION` isn't supported yet
+
+UPDATE log SET data = NULL
+=> error: 1:1: `UPDATE` isn't supported: the log is append-only
+hint: insert an event that records the change
+
+DELETE FROM log
+=> error: 1:1: `DELETE` isn't supported: the log is append-only
+hint: insert an event that records the change
+
+EXPLAIN SELECT 1
+=> error: 1:1: expected CREATE EVENT, ALTER EVENT, DROP EVENT, INSERT or SELECT, found `EXPLAIN`

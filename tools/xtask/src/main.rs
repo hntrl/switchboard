@@ -12,7 +12,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files on SWITCHBOARD_DATABASE_URL
   db                    start a local Postgres in Docker
-  repro <seed>          replay a randomized failure";
+  repro <seed>          replay a failure of the differential suite";
 
 const DATABASE_URL: &str = "SWITCHBOARD_DATABASE_URL";
 const LOCAL_DATABASE_URL: &str = "postgres://postgres:switchboard@localhost:5432/postgres";
@@ -34,7 +34,15 @@ fn main() -> Result<()> {
             filter,
         ),
         ["db"] => db(),
-        ["repro", seed] => bail!("no randomized suites yet; seed {seed}"),
+        ["repro", seed] => run(Command::new(cargo_bin())
+            .args([
+                "test",
+                "-p",
+                "switchboard-conformance",
+                "--test",
+                "differential",
+            ])
+            .env("SWITCHBOARD_SEED", seed)),
         _ => bail!("{USAGE}"),
     }
 }
@@ -95,6 +103,8 @@ const LAYERS: &[(&str, Option<&[&str]>)] = &[
     ),
     ("switchboard-cli", None),
     ("switchboard-conformance", None),
+    ("switchboard-evals", None),
+    ("switchboard-reference", Some(&["switchboard-dialect"])),
     ("xtask", None),
 ];
 

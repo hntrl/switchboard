@@ -1,0 +1,66 @@
+# ALTER EVENT ... ADD VERSION, upcasts, and reads pinned to a version.
+
+statement ok
+CREATE EVENT ci.run_finished VERSION 1 (run INT NOT NULL, seconds INT)
+
+statement ok
+INSERT INTO ci.run_finished (run, seconds) VALUES (1, 90), (2, NULL)
+
+statement error must be VERSION 2|VERSION 2
+ALTER EVENT ci.run_finished ADD VERSION 3 (run INT NOT NULL, seconds INT, draft BOOLEAN)
+
+# A new nullable column needs no upcast.
+statement ok
+ALTER EVENT ci.run_finished ADD VERSION 2 (run INT NOT NULL, seconds INT, branch TEXT)
+
+statement ok
+INSERT INTO ci.run_finished (run, seconds, branch) VALUES (3, 30, 'main')
+
+query IIT
+SELECT run, seconds, branch FROM ci.run_finished
+----
+1 90 NULL
+2 NULL NULL
+3 30 main
+
+# A breaking change does.
+statement error UPCAST
+ALTER EVENT ci.run_finished ADD VERSION 3 (run INT NOT NULL, minutes DOUBLE PRECISION NOT NULL, branch TEXT)
+
+# Upcasts are checked against the events already stored: run 2 has no seconds.
+statement error NULL on 1 stored
+ALTER EVENT ci.run_finished ADD VERSION 3 (
+  run INT NOT NULL, minutes DOUBLE PRECISION NOT NULL, branch TEXT
+) UPCAST FROM 2 AS SELECT run, seconds / 60.0 AS minutes, branch
+
+statement ok
+ALTER EVENT ci.run_finished ADD VERSION 3 (
+  run INT NOT NULL, minutes DOUBLE PRECISION NOT NULL, branch TEXT
+) UPCAST FROM 2 AS SELECT run, coalesce(seconds, 0) / 60.0 AS minutes, branch
+
+statement ok
+INSERT INTO ci.run_finished (run, minutes) VALUES (4, 2.5)
+
+# Version 1 events go through both upcasts. `_version` is still the one written.
+query IIRT
+SELECT _version, run, minutes, branch FROM ci.run_finished
+----
+1 1 1.5 NULL
+1 2 0 NULL
+2 3 0.5 main
+3 4 2.5 NULL
+
+query II
+SELECT run, seconds FROM ci.run_finished@1
+----
+1 90
+2 NULL
+
+query R
+SELECT minutes FROM ci.run_finished WHERE minutes > 1
+----
+1.5
+2.5
+
+statement error version
+SELECT * FROM ci.run_finished@9

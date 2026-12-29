@@ -1,0 +1,39 @@
+CREATE EVENT agent.a.x VERSION 1 (repo TEXT NOT NULL, number INT, UNIQUE (repo))
+
+ALTER EVENT agent.a.x ADD VERSION 3 (repo TEXT NOT NULL, number INT)
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL)
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number BIGINT)
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number INT NOT NULL)
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number INT, draft BOOLEAN NOT NULL)
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number INT, draft BOOLEAN NOT NULL) UPCAST FROM 1 AS SELECT *
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number INT, draft BOOLEAN NOT NULL) UPCAST FROM 1 AS SELECT *, 0 AS draft
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL) UPCAST FROM 1 AS SELECT *, false AS draft
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL) UPCAST FROM 1 AS SELECT repo FROM agent.a.x
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repository TEXT NOT NULL, UNIQUE (repository)) UPCAST FROM 1 AS SELECT repo AS repository
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number BIGINT, draft BOOLEAN NOT NULL, UNIQUE (repo)) UPCAST FROM 1 AS SELECT *, false AS draft
+
+ALTER EVENT agent.a.x ADD VERSION 3 (repo TEXT NOT NULL, number BIGINT, draft BOOLEAN NOT NULL, note TEXT)
+
+SELECT * FROM agent.a.x@2
+
+SELECT * FROM agent.a.x@4
+
+DROP EVENT agent.a.x
+
+SELECT * FROM agent.a.x
+
+CREATE EVENT agent.a.x VERSION 1 (body TEXT)
+
+CREATE EVENT agent.a.x VERSION 4 (body TEXT)
+
+SELECT * FROM agent.a.x@3

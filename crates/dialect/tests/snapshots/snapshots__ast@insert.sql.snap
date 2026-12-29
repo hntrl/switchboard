@@ -1,0 +1,58 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: "format!(\"{statements:#?}\")"
+input_file: crates/dialect/tests/inputs/ast/insert.sql
+---
+[
+    Insert(
+        Insert {
+            event: `agent.a.b`,
+            in_response_to: [
+                "x",
+                "y",
+            ],
+            columns: [
+                `n`,
+                `tags`,
+                `note`,
+            ],
+            rows: [
+                [
+                    Literal(
+                        Int(
+                            -1,
+                        ),
+                    ),
+                    Array(
+                        [
+                            String(
+                                "p",
+                            ),
+                            String(
+                                "q",
+                            ),
+                        ],
+                    ),
+                    Literal(
+                        Null,
+                    ),
+                ],
+                [
+                    Literal(
+                        Float(
+                            2.5,
+                        ),
+                    ),
+                    Array(
+                        [],
+                    ),
+                    Literal(
+                        String(
+                            "it's",
+                        ),
+                    ),
+                ],
+            ],
+        },
+    ),
+]

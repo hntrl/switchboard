@@ -5,7 +5,7 @@ How docs/spec.md is built. The spec is normative; this page explains where each 
 ## Components
 
 - **Core (pure and storage):** `switchboard-dialect` (sqlparser-rs dialect, typed AST, agent-facing diagnostics, binder; no IO), `switchboard-compiler` (AST to Postgres SQL: event views with upcasts, prefix unions, AS OF filters, subscription predicates, projection fold plans), `switchboard-store` (schema, the single-writer insert path, catalog folding, leases, listener cursors, projection state).
-- **Service:** `switchboard-server`, one static binary: the `sql` MCP tool, the worker protocol, the read-only MCP Events surface, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
+- **Service:** `switchboard-server`, one static binary: the `switchboard_run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
 - **Edge (dials in):** thin worker SDKs (`sdks/ts`, `sdks/python`), the workers (`workers/langgraph` in Python, `workers/codex` and `workers/claude` in TypeScript), and the `swb` CLI.
 
 Dependencies only point inward: edge → service → core. `dialect` imports nothing of ours, and no core package imports a worker or knows about threads or sessions.
@@ -17,7 +17,7 @@ Dependencies only point inward: edge → service → core. `dialect` imports not
 | Log and `_position` | one `events` table (`position bigint`, `event`, `version`, `id`, `data jsonb`, system columns), appended by one writer, so positions have no gaps or reordering |
 | `EVENT` and versions | each version is a typed view over `events`. `UPCAST` compiles to the view for the older version, and `x@1` picks a specific view |
 | `UNIQUE` | a partial unique index per event type on the `data` expressions |
-| `SELECT`, unions, `AS OF POSITION` | compiled to Postgres SQL over the views, with `_position <= n` for as-of reads on events |
+| `SELECT`, unions, `AS OF POSITION` | compiled to Postgres SQL over the `events` table, with `_position <= n` for as-of reads on events |
 | `ATTACH MCP SERVER` | our own SEP-3415 client (`events/list`, poll, stream, webhook receiver). Its cursor is written in the same transaction as each appended batch |
 | Read-only MCP Events surface | our own `events/list`, `events/poll` and `events/stream` handlers over the log, checked against the MCP conformance Events suite |
 | Subscriptions and leases | a `subscription_keys` table. `take` is `SELECT … FOR UPDATE SKIP LOCKED` on the head event of each unleased key |
@@ -27,9 +27,9 @@ Dependencies only point inward: edge → service → core. `dialect` imports not
 
 ## Parser
 
-The front end is `sqlparser-rs` with a custom `Dialect`. It is the SQL parser the Rust ecosystem shares (DataFusion and the engines built on it), and streaming databases with statements like ours have started from it.
+The front end is `sqlparser-rs`, the SQL parser the Rust ecosystem shares.
 
-- **Extend before forking.** A custom `Dialect` uses `parse_statement` for our statements (`CREATE EVENT`, `ATTACH MCP SERVER`, `CREATE SUBSCRIPTION … DELIVER TO`, `CREATE TARGET TYPE`, `CREATE PROJECTION`). The prefix and infix hooks handle our expression additions. `SELECT`, joins, expressions and windows come for free. We'd fork, as RisingWave and Materialize did, only if a hook can't reach something, such as `AS OF POSITION` or `WINDOW SESSION` placement.
+- **Its tokens and expressions, our statements.** `sqlparser` tokenizes the text and parses each expression. Our own parser reads the statements around them, `SELECT` and `INSERT` included, so what the grammar allows is written in one place, and an error can say what we'd accept instead of what Postgres would.
 - **Single source of truth.** `docs/spec.md` carries a normative EBNF of our additions. A corpus test makes every statement in the spec and `SKILL.md` parse, and makes every listed counter-example fail with its documented diagnostic.
 - **Diagnostics for agents** are our own layer on top of `sqlparser`'s errors: spans, expected tokens, and a "did you mean" table built from the `SKILL.md` "Not" column (`KEY BY` → `PARTITION BY`). The evals measure them.
 

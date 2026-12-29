@@ -1,0 +1,67 @@
+# Unions, ordering, filters and limits.
+
+statement ok
+CREATE EVENT github.issue.opened VERSION 1 (repo TEXT, number INT, title TEXT)
+
+statement ok
+CREATE EVENT github.check.failed VERSION 1 (repo TEXT, number INT, labels TEXT[])
+
+statement ok
+INSERT INTO github.issue.opened (repo, number, title) VALUES ('a', 1, 'Broken'), ('b', 2, 'it''s')
+
+statement ok
+INSERT INTO github.check.failed (repo, number, labels) VALUES ('a', 1, ARRAY['x', 'y'])
+
+# A prefix is the union of the types under it: their shared columns, plus `data`.
+query TTIT
+SELECT _event, repo, number, data FROM github.*
+----
+github.issue.opened a 1 {"repo":"a","title":"Broken","number":1}
+github.issue.opened b 2 {"repo":"b","title":"it's","number":2}
+github.check.failed a 1 {"repo":"a","labels":["x","y"],"number":1}
+
+statement error title
+SELECT title FROM github.*
+
+query IT
+SELECT _position, repo FROM github.issue.opened, github.check.failed WHERE number = 1
+----
+3 a
+5 a
+
+# `log` is everything, the catalog's events included.
+query T
+SELECT data ->> 'name' AS name FROM log WHERE _event = 'system.event.created'
+----
+github.issue.opened
+github.check.failed
+
+query TI
+SELECT repo, number FROM github.* ORDER BY number DESC, _position DESC LIMIT 2
+----
+b 2
+a 1
+
+query I
+SELECT _position FROM log WHERE _position > 3
+----
+4
+5
+
+query B
+SELECT number + 1 = 2 AND NOT title IS NULL AS both FROM github.issue.opened
+----
+true
+false
+
+statement error division by zero
+SELECT number / 0 AS n FROM github.issue.opened
+
+statement error isn't supported yet
+SELECT repo FROM github.* GROUP BY repo
+
+statement error function
+SELECT pg_sleep(1) AS s FROM log
+
+statement error there's no statement
+;

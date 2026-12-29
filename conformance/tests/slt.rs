@@ -2,10 +2,11 @@
 //! Filter like any test: `cargo test -p switchboard-conformance -- subscriptions/`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use sqllogictest::Runner;
-use switchboard_conformance::{DATABASE_URL, Postgres};
+use switchboard_conformance::{Caller, DATABASE_URL, fresh_store};
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("slt");
@@ -49,25 +50,18 @@ fn run(name: &str, path: &Path) -> Result<(), Failed> {
         .enable_all()
         .build()?
         .block_on(async {
-            let config = Postgres::recreate(&url, &database)
-                .await
-                .map_err(|e| report(&e))?;
-            let mut runner = Runner::new(move || {
-                let config = config.clone();
-                async move { Postgres::connect(&config).await }
+            let store = Arc::new(fresh_store(&url, &database).await?);
+            // A file's connections are caller-1, caller-2 and so on, in order of first use.
+            let mut callers = 0;
+            let mut runner = Runner::new(|| {
+                callers += 1;
+                let caller = Caller {
+                    store: store.clone(),
+                    name: format!("caller-{callers}"),
+                };
+                async { Ok(caller) }
             });
             runner.run_file_async(path).await?;
             Ok(())
         })
-}
-
-/// The error with its sources, since `tokio_postgres` keeps the server's message in a source.
-fn report(error: &dyn std::error::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message = format!("{message}: {cause}");
-        source = cause.source();
-    }
-    message
 }

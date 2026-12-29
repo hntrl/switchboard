@@ -1,0 +1,62 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: "format!(\"{statements:#?}\")"
+input_file: crates/dialect/tests/inputs/ast/create_event.sql
+---
+[
+    CreateEvent {
+        event: `agent.triage.pr_triaged`,
+        schema: Schema {
+            version: 1,
+            columns: [
+                ColumnDef {
+                    name: `repo`,
+                    ty: Text,
+                    not_null: true,
+                    check: None,
+                },
+                ColumnDef {
+                    name: `number`,
+                    ty: Int,
+                    not_null: true,
+                    check: None,
+                },
+                ColumnDef {
+                    name: `severity`,
+                    ty: Text,
+                    not_null: false,
+                    check: Some(
+                        In {
+                            expr: Column {
+                                qualifier: None,
+                                name: `severity`,
+                            },
+                            list: [
+                                Literal(
+                                    String(
+                                        "low",
+                                    ),
+                                ),
+                                Literal(
+                                    String(
+                                        "high",
+                                    ),
+                                ),
+                            ],
+                            negated: false,
+                        },
+                    ),
+                },
+            ],
+            unique: [
+                [
+                    `repo`,
+                    `number`,
+                ],
+            ],
+            description: Some(
+                "An agent triaged a pull request.",
+            ),
+        },
+    },
+]

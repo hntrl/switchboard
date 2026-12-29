@@ -5,7 +5,9 @@ description: "How to write Switchboard's SQL dialect: events, inserts, selects, 
 
 # Writing Switchboard SQL
 
-This is a stub that grows with the dialect.
+One log, written with `INSERT` and read with `SELECT`. It looks like Postgres but it's a small
+language of its own: if it isn't here, it probably isn't supported, and the error says what
+to use instead. Subscriptions, targets and projections don't run yet.
 
 ## Write this / Not
 
@@ -19,6 +21,69 @@ This is a stub that grows with the dialect.
 | `UNIQUE (…)` on the event definition | read, then insert if missing | when two writers race, the second insert fails and names the existing event |
 | `RESUME KEY` / `SKIP EVENT` | `UPDATE system.keys …` | the log is append-only, and `system.keys` is a read-only view |
 | `FROM x@1` to pin a version | assuming `FROM x` returns events as written | `FROM x` reads the latest version and upcasts older events |
+
+| `'5 minutes'` compared with a column | `INTERVAL '5 minutes'` | a string takes the type of what it's compared with |
+| `FROM a.x, a.y` for both types' events | `UNION`, or expecting a join | commas are a union with the columns both share |
+| `WHERE _position > 1849302` for the next page | `OFFSET` | results stop at 1000 rows and say `truncated` |
+| `x = 'a' OR x = 'b'`, `x IN ('a', 'b')` | `LIKE`, `BETWEEN`, `now()` | `coalesce` is the only function |
+| `count` the rows you get back | `count(*)`, `GROUP BY` | there are no aggregates yet |
+
+## Define an event
+
+- The name needs a namespace. Yours is `agent.<id>.<thing>`.
+- Types: `TEXT`, `INT`, `BIGINT`, `DOUBLE PRECISION`, `BOOLEAN`, `TIMESTAMPTZ`, `INTERVAL`,
+  `JSONB`, and arrays such as `TEXT[]`.
+- After the type: `NOT NULL`, `CHECK (…)`. After the columns: `UNIQUE (…)`. No `DEFAULT`.
+- Names are lower case unless quoted. Columns can't start with `_`.
+
+To change it, write out the whole next version. New nullable columns need nothing else.
+Anything more needs an `UPCAST`, which says how to read the version before it:
+
+```sql
+CREATE EVENT agent.example.run_finished VERSION 1 (run TEXT NOT NULL, seconds INT);
+
+ALTER EVENT agent.example.run_finished ADD VERSION 2 (
+  run TEXT NOT NULL, minutes DOUBLE PRECISION, branch TEXT
+) UPCAST FROM 1 AS SELECT *, seconds / 60.0 AS minutes;
+```
+
+`*` carries over the columns that kept their name and type. The rest are NULL unless named.
+
+## Insert
+
+- List the columns. Values are literals: strings, numbers, `TRUE`, `FALSE`, `NULL`, `ARRAY['a']`.
+  Timestamps are strings like `'2026-01-31T09:30:00Z'`, and JSON is a string like `'{"a": 1}'`.
+- To make a retry safe, set `_id` yourself. Inserting the same `_id` again adds nothing and
+  returns the first event, marked `duplicate`.
+- To say what caused it, put `IN RESPONSE TO ('<_id>')` before the columns.
+- `_id` and `_occurred_at` are the only `_` columns you can set.
+
+```sql
+INSERT INTO agent.example.run_finished IN RESPONSE TO ('evt-1', 'evt-2')
+  (_id, _occurred_at, run, minutes)
+VALUES ('run-9', '2026-01-31T09:30:00Z', 'nightly', 1.5);
+```
+
+## Select
+
+- `FROM x` is one type, `FROM x@1` pins a version, `FROM github.*` is every type under a
+  prefix, and `FROM log` is every event.
+- Every event has `_event`, `_version`, `_id`, `_position`, `_occurred_at`, `_recorded_at`,
+  `_appended_by` and `_in_response_to`.
+- `log` and unions also have `data`, the payload as JSON: `(data ->> 'number')::INT`.
+- Rows come in `_position` order unless you say otherwise.
+- Name every expression with `AS`.
+
+```sql
+SELECT _position, _event, coalesce(data ->> 'run', 'none') AS run
+FROM log
+WHERE _appended_by <> 'ci' AND (data ->> 'minutes')::DOUBLE PRECISION > 1
+ORDER BY _position DESC
+LIMIT 20;
+```
+
+`FROM system.event.created` lists the event types, each with the statement that made it in
+`definition`.
 
 ## Example
 

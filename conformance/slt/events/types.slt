@@ -1,0 +1,37 @@
+# Every column type, written and read back the same way in a column and in `data`.
+
+statement ok
+CREATE EVENT t.all VERSION 1 (
+  s TEXT, i INT, b BIGINT, d DOUBLE PRECISION, f BOOLEAN, t TIMESTAMPTZ, v INTERVAL, j JSONB,
+  l BIGINT[]
+)
+
+statement ok
+INSERT INTO t.all (s, i, b, d, f, t, v, j, l) VALUES (
+  'é', -1, 9007199254740993, 0.1, true, '2026-01-02T03:04:05.5+02:00', '90 minutes',
+  '{"a": [1, null]}', ARRAY[1, 2]
+)
+
+query TIIRBTT??
+SELECT s, i, b, d, f, t, v, j, l FROM t.all
+----
+é -1 9007199254740993 0.1 true 2026-01-02T01:04:05.500000Z PT5400S {"a":[1,null]} [1,2]
+
+query TTT
+SELECT data ->> 't' AS t, data ->> 'v' AS v, data ->> 'b' AS b FROM log WHERE _event = 't.all'
+----
+2026-01-02T01:04:05.500000Z PT5400S 9007199254740993
+
+query B
+SELECT v = '5400 seconds' AND v < '1 day' AS same FROM t.all
+----
+true
+
+statement error out of range|INT
+INSERT INTO t.all (i) VALUES (2147483648)
+
+statement error TIMESTAMPTZ|timestamp
+INSERT INTO t.all (t) VALUES ('yesterday')
+
+statement error BOOLEAN
+INSERT INTO t.all (f) VALUES ('yes')

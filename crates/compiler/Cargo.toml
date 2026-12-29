@@ -10,3 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde_json.workspace = true
+switchboard-dialect.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

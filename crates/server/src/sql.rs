@@ -1,0 +1,75 @@
+//! Runs the text of a `switchboard_run_statement` call. Conformance and the evals use this path too.
+
+use std::fmt;
+
+use serde_json::{Value, json};
+use switchboard_dialect::{Diagnostic, parse};
+use switchboard_store::{Error, Outcome, Store};
+
+/// Why a call stopped. The statements before `statement` took effect.
+#[derive(Debug)]
+pub struct Failure {
+    /// 1-based, and 0 when the text didn't parse, so nothing ran.
+    pub statement: usize,
+    pub error: Error,
+}
+
+/// Runs the statements of `text` in order as `caller`, each in its own transaction, and
+/// stops at the first that fails. Nothing runs unless all of `text` parses.
+pub async fn run(store: &Store, caller: &str, text: &str) -> Result<Vec<Outcome>, Failure> {
+    let failed = |statement, error| Failure { statement, error };
+    let statements = parse(text).map_err(|error| failed(0, error.into()))?;
+    if statements.is_empty() {
+        let empty = Diagnostic::new("there's no statement to run", None);
+        return Err(failed(0, empty.into()));
+    }
+    let mut outcomes = Vec::with_capacity(statements.len());
+    for (n, statement) in statements.iter().enumerate() {
+        match store.execute(caller, statement).await {
+            Ok(outcome) => outcomes.push(outcome),
+            Err(error) => return Err(failed(n + 1, error)),
+        }
+    }
+    Ok(outcomes)
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)?;
+        match self.statement {
+            0 | 1 => Ok(()),
+            n => write!(
+                f,
+                "\nstatement {n} failed; the {} before it took effect",
+                n - 1
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// What the `switchboard_run_statement` tool returns for each statement.
+pub fn to_json(outcome: &Outcome) -> Value {
+    match outcome {
+        Outcome::Changed {
+            event,
+            version,
+            position,
+        } => json!({ "event": event, "version": version, "_position": position }),
+        Outcome::Inserted(appended) => {
+            let inserted: Vec<Value> = appended
+                .iter()
+                .map(|event| {
+                    json!({
+                        "_id": event.id,
+                        "_position": event.position,
+                        "duplicate": event.duplicate,
+                    })
+                })
+                .collect();
+            json!({ "inserted": inserted })
+        }
+        Outcome::Rows { rows, truncated } => json!({ "rows": rows, "truncated": truncated }),
+    }
+}

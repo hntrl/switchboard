@@ -1,0 +1,71 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: output
+input_file: crates/dialect/tests/inputs/session/versions.sql
+---
+CREATE EVENT agent.a.x VERSION 1 (repo TEXT NOT NULL, number INT, UNIQUE (repo))
+=> CREATE EVENT agent.a.x VERSION 1 (repo TEXT NOT NULL, number INT, UNIQUE (repo))
+
+ALTER EVENT agent.a.x ADD VERSION 3 (repo TEXT NOT NULL, number INT)
+=> error: 1:13: `agent.a.x` is at version 1, so the next is VERSION 2
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL)
+=> error: 1:13: version 2 drops `number`, which breaks stored events
+hint: say how to read them: `UPCAST FROM 1 AS SELECT …`
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number BIGINT)
+=> error: 1:13: version 2 changes `number` from INT to BIGINT, which breaks stored events
+hint: say how to read them: `UPCAST FROM 1 AS SELECT …`
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number INT NOT NULL)
+=> error: 1:13: version 2 makes `number` NOT NULL, which breaks stored events
+hint: say how to read them: `UPCAST FROM 1 AS SELECT …`
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number INT, draft BOOLEAN NOT NULL)
+=> error: 1:13: version 2 adds `draft` as NOT NULL, which breaks stored events
+hint: say how to read them: `UPCAST FROM 1 AS SELECT …`
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number INT, draft BOOLEAN NOT NULL) UPCAST FROM 1 AS SELECT *
+=> error: the UPCAST doesn't set `draft`, which is NOT NULL
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number INT, draft BOOLEAN NOT NULL) UPCAST FROM 1 AS SELECT *, 0 AS draft
+=> error: 1:121: expected BOOLEAN, got INT
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL) UPCAST FROM 1 AS SELECT *, false AS draft
+=> error: 1:85: version 2 has no column `draft`
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL) UPCAST FROM 1 AS SELECT repo FROM agent.a.x
+=> error: 1:87: an UPCAST's SELECT has no FROM: it reads the version 1 event
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repository TEXT NOT NULL, UNIQUE (repository)) UPCAST FROM 1 AS SELECT repo AS repository
+=> error: 1:13: UNIQUE can't use `repository`: version 2 changes how older events read it, and UNIQUE compares what's stored
+
+ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number BIGINT, draft BOOLEAN NOT NULL, UNIQUE (repo)) UPCAST FROM 1 AS SELECT *, false AS draft
+=> ALTER EVENT agent.a.x ADD VERSION 2 (repo TEXT NOT NULL, number BIGINT, draft BOOLEAN NOT NULL, UNIQUE (repo)) UPCAST FROM 1 AS SELECT *, FALSE AS draft
+
+ALTER EVENT agent.a.x ADD VERSION 3 (repo TEXT NOT NULL, number BIGINT, draft BOOLEAN NOT NULL, note TEXT)
+=> ALTER EVENT agent.a.x ADD VERSION 3 (repo TEXT NOT NULL, number BIGINT, draft BOOLEAN NOT NULL, note TEXT)
+
+SELECT * FROM agent.a.x@2
+=> SELECT * FROM agent.a.x@2
+
+SELECT * FROM agent.a.x@4
+=> error: 1:15: `agent.a.x` has no version 4
+hint: its versions are 1 to 3
+
+DROP EVENT agent.a.x
+=> DROP EVENT agent.a.x
+
+SELECT * FROM agent.a.x
+=> error: 1:15: there's no event `agent.a.x`
+
+CREATE EVENT agent.a.x VERSION 1 (body TEXT)
+=> error: 1:14: `agent.a.x` was dropped at version 3, and its events are still in the log
+hint: start the new type at VERSION 4
+
+CREATE EVENT agent.a.x VERSION 4 (body TEXT)
+=> CREATE EVENT agent.a.x VERSION 4 (body TEXT)
+
+SELECT * FROM agent.a.x@3
+=> error: 1:15: `agent.a.x` has no version 3
+hint: its versions are 4 to 4

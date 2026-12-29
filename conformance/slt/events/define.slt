@@ -1,0 +1,54 @@
+# CREATE and DROP EVENT.
+
+statement error there's no event
+INSERT INTO agent.triage.pr_triaged (repo) VALUES ('langchain-ai/langgraph')
+
+statement ok
+CREATE EVENT agent.triage.pr_triaged VERSION 1 (
+  repo TEXT NOT NULL,
+  number INT NOT NULL,
+  severity TEXT NOT NULL CHECK (severity IN ('low', 'high')),
+  reason TEXT,
+  UNIQUE (repo, number)
+) DESCRIPTION 'An agent triaged a pull request.';
+
+statement error already exists
+CREATE EVENT agent.triage.pr_triaged VERSION 1 (repo TEXT)
+
+statement error NOT NULL
+INSERT INTO agent.triage.pr_triaged (repo, number) VALUES ('r', 1)
+
+statement error `severity` is "medium", which fails CHECK
+INSERT INTO agent.triage.pr_triaged (repo, number, severity) VALUES ('r', 1, 'medium')
+
+statement error did you mean `severity`
+INSERT INTO agent.triage.pr_triaged (repo, number, severty) VALUES ('r', 1, 'low')
+
+statement error system
+CREATE EVENT system.mine VERSION 1 (a TEXT)
+
+statement error _
+CREATE EVENT agent.mine VERSION 1 (_position BIGINT)
+
+statement count 1
+INSERT INTO agent.triage.pr_triaged (repo, number, severity) VALUES ('r', 1, 'low')
+
+# Dropping a type keeps its history on the log.
+statement ok
+DROP EVENT agent.triage.pr_triaged
+
+statement error dropped|no event
+SELECT * FROM agent.triage.pr_triaged
+
+query TI
+SELECT _event, _version FROM log
+----
+system.event.created 1
+agent.triage.pr_triaged 1
+system.event.dropped 1
+
+statement error VERSION 2
+CREATE EVENT agent.triage.pr_triaged VERSION 1 (repo TEXT)
+
+statement ok
+CREATE EVENT agent.triage.pr_triaged VERSION 2 (repo TEXT)

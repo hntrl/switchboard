@@ -1,0 +1,130 @@
+//! Runs generated statements on the store and on the reference interpreter, and checks that
+//! they agree. A failure prints its seed; `cargo xtask repro <seed>` runs it again.
+
+mod generate;
+
+use generate::Generator;
+use serde_json::{Map, Value};
+use switchboard_conformance::{DATABASE_URL, fresh_store};
+use switchboard_dialect::parse;
+use switchboard_reference::{self as reference, GENERATED, Log, json_equal};
+use switchboard_store::{Error, Outcome, Store};
+
+const SEED: &str = "SWITCHBOARD_SEED";
+/// How many logs one run builds. `SWITCHBOARD_CASES` asks for more.
+const CASES: &str = "SWITCHBOARD_CASES";
+const STATEMENTS: usize = 80;
+
+#[tokio::test]
+async fn the_store_agrees_with_the_reference() {
+    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
+    let number = |name| {
+        std::env::var(name)
+            .ok()
+            .map(|n| n.parse::<u64>().expect(name))
+    };
+    let seeds: Vec<u64> = match number(SEED) {
+        Some(seed) => vec![seed],
+        // Short enough to type.
+        None => (0..number(CASES).unwrap_or(20))
+            .map(|_| fastrand::u64(..1 << 32))
+            .collect(),
+    };
+    let mut tally = Tally::default();
+    for seed in seeds {
+        let store = fresh_store(&url, "swb_differential").await.expect("a log");
+        if let Err(problem) = case(&store, seed, &mut tally).await {
+            panic!("{SEED}={seed}\n{problem}");
+        }
+    }
+    println!("{tally:?}");
+}
+
+/// How the statements went, to check the generator is worth running.
+#[derive(Debug, Default)]
+struct Tally {
+    ran: u32,
+    rejected: u32,
+    may_fail: u32,
+}
+
+async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String> {
+    let mut generator = Generator::new(seed);
+    let mut log = Log::default();
+    let mut history = String::new();
+    for _ in 0..STATEMENTS {
+        let caller = generator.caller();
+        let text = generator.statement();
+        let statement = parse(&text).map_err(|e| format!("doesn't parse: {e}\n{text}"))?;
+        let expected = log.execute(caller, &statement[0]);
+        let actual = store.execute(caller, &statement[0]).await;
+        let difference = match (&expected, &actual) {
+            (Ok(expected), Ok(actual)) => {
+                tally.ran += 1;
+                generator.applied();
+                difference(expected, actual)
+            }
+            (Err(reference::Error::Rejected(_)), Err(Error::Rejected(_))) => {
+                tally.rejected += 1;
+                None
+            }
+            // Only a SELECT can run anyway: it leaves the two logs the same.
+            (
+                Err(reference::Error::MayFail(_)),
+                Ok(Outcome::Rows { .. }) | Err(Error::Rejected(_)),
+            ) => {
+                tally.may_fail += 1;
+                None
+            }
+            _ => Some(format!("reference: {expected:?}\n    store: {actual:?}")),
+        };
+        if let Some(difference) = difference {
+            return Err(format!("{history}-- {caller}\n{text};\n\n{difference}"));
+        }
+        if !matches!(actual, Ok(Outcome::Rows { .. }) | Err(_)) {
+            history += &format!("-- {caller}\n{text};\n");
+        }
+    }
+    Ok(())
+}
+
+fn difference(expected: &reference::Outcome, actual: &Outcome) -> Option<String> {
+    let position = |position: &usize| i64::try_from(*position).expect("a short log");
+    let same = match (expected, actual) {
+        (reference::Outcome::Rows(expected), Outcome::Rows { rows, .. })
+            if expected.len() == rows.len() =>
+        {
+            let mut pairs = expected.iter().zip(rows);
+            let (expected, actual) =
+                pairs.find(|(expected, actual)| !same_row(expected, actual))?;
+            return Some(format!("reference: {expected:?}\n    store: {actual:?}"));
+        }
+        (
+            reference::Outcome::Changed { position: expected },
+            Outcome::Changed {
+                position: actual, ..
+            },
+        ) => position(expected) == *actual,
+        (reference::Outcome::Inserted(expected), Outcome::Inserted(actual)) => {
+            let expected = expected
+                .iter()
+                .map(|(at, duplicate)| (position(at), *duplicate));
+            expected.eq(actual.iter().map(|event| (event.position, event.duplicate)))
+        }
+        _ => false,
+    };
+    (!same).then(|| format!("reference: {expected:?}\n    store: {actual:?}"))
+}
+
+fn same_row(expected: &Map<String, Value>, actual: &Map<String, Value>) -> bool {
+    let actual = actual.iter().filter(|(name, _)| *name != "_recorded_at");
+    let mut pairs = expected.iter().zip(actual.clone());
+    expected.len() == actual.count()
+        && pairs.all(|((name, expected), (actual_name, actual))| {
+            let generated = name == "_id"
+                && expected
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(GENERATED));
+            name == actual_name && (generated || json_equal(expected, actual))
+        })
+}

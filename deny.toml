@@ -5,12 +5,16 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0542", reason = "humantime, through sqllogictest: only the conformance tests use it, and it has no fixed release" },
+]
 
 [licenses]
 allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
+    "BSD-3-Clause",
     "MIT",
     "Unicode-3.0",
     "Zlib",
@@ -41,7 +45,7 @@ deny = [
     { crate = "curl", wrappers = ["switchboard-mcp-events"], reason = "only MCP listeners make outbound calls" },
     { crate = "awc", wrappers = ["switchboard-mcp-events"], reason = "only MCP listeners make outbound calls" },
     # One Postgres driver, used only by the store (and the conformance harness).
-    { crate = "tokio-postgres", wrappers = ["switchboard-store", "switchboard-conformance"], reason = "only the store talks to Postgres" },
+    { crate = "tokio-postgres", wrappers = ["switchboard-store", "switchboard-conformance", "deadpool-postgres"], reason = "only the store talks to Postgres" },
     { crate = "postgres", reason = "tokio-postgres is the one Postgres driver" },
     { crate = "sqlx", reason = "tokio-postgres is the one Postgres driver" },
     { crate = "diesel", reason = "tokio-postgres is the one Postgres driver" },

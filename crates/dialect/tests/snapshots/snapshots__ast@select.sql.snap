@@ -1,0 +1,123 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: "format!(\"{statements:#?}\")"
+input_file: crates/dialect/tests/inputs/ast/select.sql
+---
+[
+    Select(
+        Select {
+            items: [
+                Wildcard,
+                Expr {
+                    expr: Cast {
+                        expr: Binary {
+                            op: JsonGetText,
+                            left: Column {
+                                qualifier: None,
+                                name: `data`,
+                            },
+                            right: Literal(
+                                String(
+                                    "number",
+                                ),
+                            ),
+                        },
+                        ty: Int,
+                    },
+                    alias: Some(
+                        `number`,
+                    ),
+                },
+            ],
+            from: [
+                Prefix(
+                    `github`,
+                ),
+                Event {
+                    name: `agent.a.b`,
+                    version: Some(
+                        1,
+                    ),
+                },
+            ],
+            alias: None,
+            filter: Some(
+                Binary {
+                    op: Or,
+                    left: Binary {
+                        op: Eq,
+                        left: Column {
+                            qualifier: None,
+                            name: `a`,
+                        },
+                        right: Literal(
+                            Int(
+                                1,
+                            ),
+                        ),
+                    },
+                    right: Binary {
+                        op: And,
+                        left: Not(
+                            Column {
+                                qualifier: None,
+                                name: `b`,
+                            },
+                        ),
+                        right: Binary {
+                            op: NotEq,
+                            left: Column {
+                                qualifier: None,
+                                name: `c`,
+                            },
+                            right: Binary {
+                                op: Add,
+                                left: Literal(
+                                    Int(
+                                        -2,
+                                    ),
+                                ),
+                                right: Binary {
+                                    op: Multiply,
+                                    left: Literal(
+                                        Int(
+                                            3,
+                                        ),
+                                    ),
+                                    right: Literal(
+                                        Int(
+                                            4,
+                                        ),
+                                    ),
+                                },
+                            },
+                        },
+                    },
+                },
+            ),
+            order_by: [
+                OrderBy {
+                    expr: Column {
+                        qualifier: None,
+                        name: `number`,
+                    },
+                    descending: true,
+                    nulls_first: Some(
+                        false,
+                    ),
+                },
+                OrderBy {
+                    expr: Column {
+                        qualifier: None,
+                        name: `_position`,
+                    },
+                    descending: false,
+                    nulls_first: None,
+                },
+            ],
+            limit: Some(
+                10,
+            ),
+        },
+    ),
+]
