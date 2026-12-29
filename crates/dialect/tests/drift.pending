@@ -1,6 +1,5 @@
 # Blocks the dialect can't parse yet: `<file>#<n> | <first line>`. Delete a line when its
 # block parses; the drift test fails until you do.
-docs/spec.md#2 | ATTACH MCP SERVER github URL 'https://mcp.github.com';          -- every event type it offers
 docs/spec.md#3 | -- one LangGraph thread per call
 docs/spec.md#4 | -- inside a Codex run fixing PR 9945
 docs/spec.md#5 | RESUME KEY call_notes '42';               -- retry from where it stopped

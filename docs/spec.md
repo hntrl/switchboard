@@ -103,7 +103,8 @@ Provenance is the last two columns, and both are plain insert-time facts. Follow
 Keywords are case-insensitive. `expr` is as in Postgres, limited to what's listed.
 
 ```ebnf
-statement    = create_event | alter_event | drop_event | insert | select ;
+statement    = create_event | alter_event | drop_event | insert | select
+             | attach | refresh | detach ;
 create_event = "CREATE" "EVENT" event schema ;
 alter_event  = "ALTER" "EVENT" event "ADD" schema
                [ "UPCAST" "FROM" version "AS" "SELECT" items ] ;
@@ -111,6 +112,11 @@ drop_event   = "DROP" "EVENT" event ;
 schema       = "VERSION" version "(" [ element { "," element } ] ")" [ "DESCRIPTION" string ] ;
 element      = column type { "NOT" "NULL" | "CHECK" "(" expr ")" }
              | "UNIQUE" "(" column { "," column } ")" ;
+
+attach       = "ATTACH" "MCP" "SERVER" name "URL" string [ "LISTEN" listen { "," listen } ] ;
+listen       = event [ "(" name "=" value { "," name "=" value } ")" ] ;
+refresh      = "ALTER" "MCP" "SERVER" name "REFRESH" ;
+detach       = "DETACH" "MCP" "SERVER" name ;
 
 insert       = "INSERT" "INTO" event [ "IN" "RESPONSE" "TO" "(" string { "," string } ")" ]
                "(" column { "," column } ")" "VALUES" row { "," row } ;
@@ -121,7 +127,7 @@ select       = "SELECT" items "FROM" source { "," source } [ "AS" alias ]
                [ "WHERE" expr ] [ "ORDER" "BY" order { "," order } ] [ "LIMIT" integer ] ;
 items        = item { "," item } ;
 item         = "*" | expr [ "AS" name ] ;
-source       = "log" | event [ "@" version ] | event "." "*" ;
+source       = "log" | event [ "@" version ] | event "." "*" | "system" "." "mcp_servers" ;
 order        = expr [ "ASC" | "DESC" ] [ "NULLS" ( "FIRST" | "LAST" ) ] ;
 
 expr         = literal | [ alias "." ] column | "(" expr ")" | "-" expr | "NOT" expr
@@ -137,7 +143,7 @@ expr         = literal | [ alias "." ] column | "(" expr ")" | "-" expr | "NOT" 
              | "coalesce" "(" expr { "," expr } ")" ;
 ```
 
-`GROUP BY`, joins, `AS OF POSITION` and `WITH (MIN_POSITION)` aren't in the grammar yet, and neither are the statements in the sections below.
+`GROUP BY`, joins, `AS OF POSITION` and `WITH (MIN_POSITION)` aren't in the grammar yet, and neither are the statements from [Subscriptions](#subscriptions) on.
 
 ## Attaching MCP Events servers
 
@@ -154,13 +160,16 @@ ALTER MCP SERVER pagerduty REFRESH;    -- re-read events/list: new types, new ve
 DETACH MCP SERVER pagerduty;           -- stop listening; history stays
 ```
 
-- **It creates events.** There's one `EVENT` per listened type, `<server>.<event>`, with columns from that type's `payloadSchema`.
-- **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe.
-- **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped.
+- **It creates events.** There's one `EVENT` per listened type, `<server>.<event>`, with columns from that type's `payloadSchema`. Strings, integers, numbers, booleans and arrays of them get their own types, and anything else is `JSONB`. Every column is nullable. A field with no column is still in the stored payload, so `log` shows it in `data`.
+- **The server owns their definitions.** Only `ALTER MCP SERVER … REFRESH` changes them. It adds a version where the `payloadSchema` changed and keeps each listener's cursor. To listen to something else, `DETACH` and attach again.
+- **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe. `_appended_by` names the subscription, because an `eventId` is unique only within one.
+- **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped. A new listener starts from now. If the server says it skipped events, `last_gap` in `system.mcp_servers` says when.
+- **Failures don't lose events.** A listener that can't reach its server is `retrying`. One the server refuses for good, or that gets an event that doesn't fit its columns, is `stopped`, with the reason in `error` and its cursor where it was. A `REFRESH` or a restart tries again.
+- **Credentials stay out of the log.** The service's own configuration holds each server's token and the public URL that webhooks need.
 
 These listeners are the only outbound connections the layer makes. Producers that aren't MCP servers just `INSERT`.
 
-**The read-only MCP Events surface.** The layer is also an MCP Events server for clients that only want to watch. `events/list` lists every `EVENT`, with its columns as `payloadSchema`. `events/poll` is `SELECT … WHERE _position > cursor`, with the arguments as the filter. `events/stream` is the same query as a live tail. Webhook delivery isn't offered, and SEP-3415 makes every mode optional. A client that needs keys, leases or retries should use a subscription.
+**The read-only MCP Events surface.** The layer is also an MCP Events server for clients that only want to watch. `events/list` lists every `EVENT`, with its columns as `payloadSchema`. `events/poll` is `SELECT … WHERE _position > cursor`, with the arguments as the filter: each names a column and the value it has to equal. The `eventId` is the position, because `_id` is unique only within a writer. `events/stream` is the same query as a live tail, and ends if the event type is dropped or loses a column. Webhook delivery isn't offered, and SEP-3415 makes every mode optional. A client that needs keys, leases or retries should use a subscription.
 
 ## Subscriptions
 
@@ -397,7 +406,7 @@ CREATE EVENT system.key.parked VERSION 1 (
 | --- | --- | --- |
 | `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.targets` also has `workers_online` and `backlog` |
 | `system.projections` | projection | `position, lag, status, error` |
-| `system.mcp_servers` | listener | `server, event, cursor, last_append, status` |
+| `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap` |
 | `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, status` (`idle`, `leased`, `parked`) |
 
 Workers write no events of their own. The worker protocol changes only lease state, which `system.keys` shows.

@@ -1,0 +1,321 @@
+//! The log as a read-only MCP Events server: every event type can be polled or streamed.
+//! A cursor is a position.
+
+use std::time::Duration;
+
+use jiff::{SignedDuration, Timestamp};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use switchboard_dialect::ast::Literal;
+use switchboard_dialect::catalog::{Catalog, EventType};
+use switchboard_dialect::types::{Const, Type};
+use switchboard_dialect::{event_name, ident, parse};
+use switchboard_store::{MAX_ROWS, Outcome, Store};
+use tokio::sync::watch;
+
+use crate::rpc::{self, Error};
+use crate::schema;
+
+/// How long to wait before polling again.
+const NEXT_POLL_MS: u64 = 5000;
+/// How often a stream with nothing to say says so.
+const HEARTBEAT: Duration = Duration::from_secs(15);
+/// How often a stream looks for events that another process appended.
+const RECHECK: Duration = Duration::from_secs(1);
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// Answers `events/list`.
+pub async fn list(store: &Store) -> Result<Value> {
+    let catalog = catalog(store).await?;
+    let events: Vec<Value> = catalog.events().map(|event| descriptor(event)).collect();
+    Ok(json!({ "resultType": "complete", "events": events }))
+}
+
+fn descriptor(event: &EventType) -> Value {
+    let version = event.latest();
+    let mut descriptor = json!({
+        "name": event.name,
+        "delivery": ["poll", "push"],
+        "inputSchema": schema::arguments(version),
+        "payloadSchema": schema::payload(version),
+    });
+    if let Some(description) = &version.description {
+        descriptor["description"] = description.as_str().into();
+    }
+    descriptor
+}
+
+/// Answers `events/poll`.
+pub async fn poll(store: &Store, params: Value) -> Result<Value> {
+    let max = match &params["maxEvents"] {
+        Value::Null => MAX_ROWS,
+        max => max
+            .as_u64()
+            .filter(|max| *max > 0)
+            .ok_or_else(|| Error::invalid("`maxEvents` has to be a positive integer"))?,
+    };
+    let (mut tail, truncated) = Tail::open(store, params).await?;
+    let (events, has_more) = tail.read(store, max.min(MAX_ROWS)).await?;
+    Ok(json!({
+        "resultType": "complete",
+        "events": events,
+        "cursor": tail.cursor(),
+        "truncated": truncated,
+        "hasMore": has_more,
+        "nextPollMs": NEXT_POLL_MS,
+    }))
+}
+
+/// An `events/stream`: the messages to send, in order.
+pub struct Stream {
+    tail: Tail,
+    truncated: bool,
+    opened: bool,
+    appended: watch::Receiver<i64>,
+    /// There may be events to read now.
+    behind: bool,
+    ended: bool,
+}
+
+/// A notification's method and params.
+pub type Message = (&'static str, Value);
+
+impl Stream {
+    pub async fn open(store: &Store, params: Value) -> Result<Self> {
+        let appended = store.appended();
+        let (tail, truncated) = Tail::open(store, params).await?;
+        Ok(Self {
+            tail,
+            truncated,
+            opened: false,
+            appended,
+            behind: true,
+            ended: false,
+        })
+    }
+
+    /// The next messages, once there are any. `None` once the event type is gone or changed.
+    pub async fn next(&mut self, store: &Store) -> Result<Option<Vec<Message>>> {
+        if self.ended {
+            return Ok(None);
+        }
+        if !self.opened {
+            self.opened = true;
+            let active = json!({
+                "cursor": self.tail.cursor(),
+                "truncated": self.truncated,
+                "heartbeatMs": HEARTBEAT.as_millis(),
+            });
+            return Ok(Some(vec![("notifications/events/active", active)]));
+        }
+        let heartbeat = tokio::time::sleep(HEARTBEAT);
+        tokio::pin!(heartbeat);
+        loop {
+            if !self.behind {
+                tokio::select! {
+                    () = &mut heartbeat => {
+                        let heartbeat = json!({ "cursor": self.tail.cursor() });
+                        return Ok(Some(vec![("notifications/events/heartbeat", heartbeat)]));
+                    }
+                    // The sender is the store's, which outlives this.
+                    _ = self.appended.changed() => {}
+                    () = tokio::time::sleep(RECHECK) => {}
+                }
+            }
+            self.appended.borrow_and_update();
+            let (events, has_more) = match self.tail.read(store, MAX_ROWS).await {
+                Err(error) if error.code != rpc::INTERNAL => {
+                    self.ended = true;
+                    let terminated = json!({ "error": error });
+                    return Ok(Some(vec![("notifications/events/terminated", terminated)]));
+                }
+                read => read?,
+            };
+            self.behind = has_more;
+            if !events.is_empty() {
+                let messages = events.into_iter();
+                let messages = messages.map(|event| ("notifications/events/event", event));
+                return Ok(Some(messages.collect()));
+            }
+        }
+    }
+}
+
+/// A place in the log, and which events to read after it.
+struct Tail {
+    event: String,
+    /// The event type's columns at the start.
+    columns: Vec<(String, Type)>,
+    /// The filter, as a condition.
+    filter: String,
+    position: i64,
+}
+
+impl Tail {
+    /// Starts where `params` say, and says whether that skips events after their cursor.
+    async fn open(store: &Store, params: Value) -> Result<(Self, bool)> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            name: String,
+            #[serde(default)]
+            arguments: Option<Map<String, Value>>,
+            #[serde(default)]
+            cursor: Option<String>,
+            #[serde(default)]
+            max_age_ms: Option<u32>,
+        }
+        let params: Params =
+            serde_json::from_value(params).map_err(|error| Error::invalid(error.to_string()))?;
+        let catalog = catalog(store).await?;
+        let mut events = catalog.events();
+        let Some(event) = events.find(|event| event.name == params.name) else {
+            return Err(Error::no_event(&params.name));
+        };
+        let head = first(
+            store,
+            "SELECT _position FROM log ORDER BY _position DESC LIMIT 1",
+        )
+        .await?;
+        let head = head.unwrap_or_default();
+        let filter = filter(event, params.arguments.unwrap_or_default())?;
+        let columns = event.latest().columns.iter();
+        let mut tail = Self {
+            event: event.name.clone(),
+            columns: columns
+                .map(|column| (column.name.clone(), column.ty))
+                .collect(),
+            filter,
+            position: head,
+        };
+        let Some(cursor) = params.cursor else {
+            return Ok((tail, false));
+        };
+        let after = cursor
+            .parse()
+            .ok()
+            .filter(|after| (0..=head).contains(after));
+        let after = after.ok_or_else(|| Error::invalid(format!("no such cursor: {cursor}")))?;
+        tail.position = after;
+        let Some(age) = params.max_age_ms else {
+            return Ok((tail, false));
+        };
+        let oldest = Timestamp::now() - SignedDuration::from_millis(age.into());
+        let old = format!(
+            "SELECT _position FROM log WHERE _position > {after} AND _recorded_at < '{oldest}' \
+             ORDER BY _position DESC LIMIT 1"
+        );
+        let skipped = first(store, &old).await?;
+        tail.position = skipped.unwrap_or(after);
+        Ok((tail, skipped.is_some()))
+    }
+
+    fn cursor(&self) -> String {
+        self.position.to_string()
+    }
+
+    /// The next events, at most `max`, and whether there are more.
+    async fn read(&mut self, store: &Store, max: u64) -> Result<(Vec<Value>, bool)> {
+        // Looked up each time: the type may have a new version, or be gone.
+        let catalog = catalog(store).await?;
+        let mut events = catalog.events();
+        let Some(event) = events.find(|event| event.name == self.event) else {
+            return Err(Error::no_event(&self.event));
+        };
+        let columns = &event.latest().columns;
+        let kept = |(name, ty): &(String, Type)| {
+            columns
+                .iter()
+                .any(|column| column.name == *name && column.ty == *ty)
+        };
+        if !self.columns.iter().all(kept) {
+            return Err(Error::changed(&self.event));
+        }
+        let columns: String = columns
+            .iter()
+            .map(|column| format!(", {}", ident(&column.name)))
+            .collect();
+        let select = format!(
+            "SELECT _position, _occurred_at, _recorded_at{columns} FROM {} \
+             WHERE _position > {}{} ORDER BY _position LIMIT {max}",
+            event_name(&self.event),
+            self.position,
+            self.filter,
+        );
+        let rows = rows(store, &select).await?;
+        let has_more = rows.len() as u64 == max;
+        let events = rows.into_iter().map(|mut data| {
+            let position = data
+                .shift_remove("_position")
+                .and_then(|value| value.as_i64());
+            self.position = position.expect("every event has a position");
+            let occurred_at = data.shift_remove("_occurred_at").unwrap_or_default();
+            let recorded_at = data.shift_remove("_recorded_at").unwrap_or_default();
+            json!({
+                // `_id` is unique only within a writer.
+                "eventId": self.cursor(),
+                "name": self.event,
+                "timestamp": if occurred_at.is_null() { recorded_at } else { occurred_at },
+                "data": data,
+                "cursor": self.cursor(),
+            })
+        });
+        Ok((events.collect(), has_more))
+    }
+}
+
+/// `arguments` as conditions, to add to a WHERE.
+fn filter(event: &EventType, arguments: Map<String, Value>) -> Result<String> {
+    let mut filter = String::new();
+    for (name, value) in arguments {
+        let mut columns = schema::filterable(event.latest());
+        let Some(column) = columns.find(|column| column.name == name) else {
+            return Err(Error::invalid(format!("there's no argument `{name}`")));
+        };
+        let literal = literal(value, column.ty)
+            .map_err(|problem| Error::invalid(format!("`{name}` is {}: {problem}", column.ty)))?;
+        filter.push_str(&format!(" AND {} = {literal}", ident(&name)));
+    }
+    Ok(filter)
+}
+
+fn literal(value: Value, ty: Type) -> std::result::Result<Literal, String> {
+    let value = Const::from_json(value, ty)?;
+    Ok(match value.to_json() {
+        Some(Value::Bool(value)) => Literal::Bool(value),
+        Some(Value::String(text)) => Literal::String(text),
+        Some(Value::Number(number)) => match number.as_i64() {
+            Some(number) => Literal::Int(number),
+            None => Literal::Float(number.as_f64().unwrap_or(f64::NAN)),
+        },
+        _ => return Err("got null".to_owned()),
+    })
+}
+
+async fn catalog(store: &Store) -> Result<std::sync::Arc<Catalog>> {
+    store.catalog().await.map_err(internal)
+}
+
+/// The position in the only row of `select`, if there is one.
+async fn first(store: &Store, select: &str) -> Result<Option<i64>> {
+    let rows = rows(store, select).await?;
+    Ok(rows.first().and_then(|row| row["_position"].as_i64()))
+}
+
+async fn rows(store: &Store, select: &str) -> Result<Vec<Map<String, Value>>> {
+    let statements = parse(select).map_err(internal)?;
+    // A SELECT appends nothing, so it has no caller to record.
+    match store.execute("", &statements[0]).await.map_err(internal)? {
+        Outcome::Rows { rows, .. } => Ok(rows),
+        outcome => unreachable!("a SELECT returns rows, not {outcome:?}"),
+    }
+}
+
+fn internal(error: impl std::fmt::Display) -> Error {
+    Error {
+        code: rpc::INTERNAL,
+        message: error.to_string(),
+        data: Value::Null,
+    }
+}

@@ -1,18 +1,18 @@
 //! The `switchboard_run_statement` tool as an MCP client sees it.
 
-use std::sync::Arc;
-
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
-use switchboard_conformance::{DATABASE_URL, fresh_store};
+use switchboard_conformance::{DATABASE_URL, fresh_log};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 async fn server(database: &str) -> Router {
     let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
-    let store = fresh_store(&url, database).await.expect("a fresh log");
-    switchboard_server::router(Arc::new(store), vec!["switchboard.internal".to_owned()])
+    let log = fresh_log(&url, database).await.expect("a fresh log");
+    let hosts = vec!["switchboard.internal".to_owned()];
+    switchboard_server::router(log, hosts, CancellationToken::new())
 }
 
 fn request(host: &str, caller: Option<&str>, method: &str, params: Value) -> Request<Body> {

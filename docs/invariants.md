@@ -59,6 +59,7 @@ All of these run inside `cargo xtask gate`.
 | `WITH (…)` on a subscription holds only target-type options | binder check against `SUBSCRIPTION OPTIONS` (not built yet) |
 | Only the layer writes `system.*` | the binder refuses DDL and inserts on `system.*`; conformance `log/insert.slt` and `events/define.slt` |
 | Positions have no gaps and appear in order | one writer at a time, under an advisory lock held until commit (`events::Writer`) |
+| An MCP listener's cursor moves only in the transaction that appends what it read | `Store::receive` is the only code that moves it; the conformance `attach` test restarts listeners and servers |
 | The compiled SQL does what the dialect says | the differential suite: generated statements on Postgres and on the reference interpreter |
 | A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |
 | Ack writes nothing | a conformance test checks that ack inserts zero rows (not built yet) |

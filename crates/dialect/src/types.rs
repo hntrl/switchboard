@@ -135,6 +135,38 @@ impl Const {
         }
     }
 
+    /// Reads a JSON value as a `ty`.
+    pub fn from_json(value: Json, ty: Type) -> Result<Self, String> {
+        let shown = |value: &Json| match value {
+            Json::Array(_) => "an array".to_owned(),
+            Json::Object(_) => "an object".to_owned(),
+            value => value.to_string(),
+        };
+        match (ty, value) {
+            (_, Json::Null) => Ok(Self::Null),
+            (Type::Jsonb, value) => Ok(Self::Json(value)),
+            (Type::Boolean, Json::Bool(value)) => Ok(Self::Bool(value)),
+            (Type::Int | Type::BigInt, Json::Number(number)) => integer(&number)
+                .filter(|n| ty == Type::BigInt || i32::try_from(*n).is_ok())
+                .map(Self::Int)
+                .ok_or_else(|| format!("got {number}")),
+            (Type::Double, Json::Number(number)) => number
+                .as_f64()
+                .map(Self::Double)
+                .ok_or_else(|| format!("got {number}")),
+            (Type::Array(item), Json::Array(items)) => items
+                .into_iter()
+                .map(|value| match Self::from_json(value, item.into())? {
+                    Self::Null => Err("arrays can't hold null".to_owned()),
+                    value => Ok(value),
+                })
+                .collect::<Result<_, _>>()
+                .map(Self::Array),
+            (Type::Text | Type::Timestamptz, Json::String(text)) => Self::from_text(&text, ty),
+            (_, value) => Err(format!("got {}", shown(&value))),
+        }
+    }
+
     /// How the value is stored in an event's `data`. One value has one spelling, which is
     /// what `UNIQUE` compares. `NULL` isn't stored.
     pub fn to_json(&self) -> Option<Json> {
@@ -151,6 +183,18 @@ impl Const {
             Self::Array(values) => values.iter().map(Self::to_json).collect(),
         })
     }
+}
+
+/// JSON Schema counts 1.0 as an integer.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "checked to be whole and in range"
+)]
+fn integer(number: &serde_json::Number) -> Option<i64> {
+    number.as_i64().or_else(|| {
+        let value = number.as_f64()?;
+        (value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0).then_some(value as i64)
+    })
 }
 
 fn timestamptz(text: &str) -> Option<Timestamp> {

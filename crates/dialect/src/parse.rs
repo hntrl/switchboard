@@ -43,6 +43,11 @@ impl Grammar<'_> {
                 let schema = self.schema()?;
                 Ok(Statement::CreateEvent { event, schema })
             }
+            "ALTER" if self.at_word("MCP") => {
+                let server = self.mcp_server()?;
+                self.expect_word("REFRESH")?;
+                Ok(Statement::RefreshMcpServer { server })
+            }
             "ALTER" => {
                 self.event_ddl(&word, at)?;
                 let event = self.event_name()?;
@@ -64,6 +69,25 @@ impl Grammar<'_> {
                 let event = self.event_name()?;
                 Ok(Statement::DropEvent { event })
             }
+            "ATTACH" => {
+                let server = self.mcp_server()?;
+                self.expect_word("URL")?;
+                let url = self.string()?;
+                let listen = if self.eat_word("LISTEN") {
+                    self.comma_separated(Self::listen)?
+                } else {
+                    Vec::new()
+                };
+                Ok(Statement::AttachMcpServer {
+                    server,
+                    url,
+                    listen,
+                })
+            }
+            "DETACH" => {
+                let server = self.mcp_server()?;
+                Ok(Statement::DetachMcpServer { server })
+            }
             "INSERT" => self.insert().map(Statement::Insert),
             "SELECT" => self.select().map(Statement::Select),
             _ => {
@@ -80,9 +104,11 @@ impl Grammar<'_> {
         }
         let kind = unquoted(&self.peek()).unwrap_or_default();
         Err(match kind.as_str() {
-            "SUBSCRIPTION" | "TARGET" | "PROJECTION" | "AGGREGATE" | "MCP" => {
+            "SUBSCRIPTION" | "TARGET" | "PROJECTION" | "AGGREGATE" => {
                 Diagnostic::new(format!("`{verb} {kind}` isn't supported yet"), at)
             }
+            "MCP" => Diagnostic::new(format!("`{verb} MCP` isn't supported"), at)
+                .hint("use `ATTACH MCP SERVER` and `DETACH MCP SERVER`"),
             "TABLE" | "STREAM" | "TOPIC" | "VIEW" | "MATERIALIZED" | "TYPE" => {
                 Diagnostic::new(format!("`{verb} {kind}` isn't supported"), at)
                     .hint(format!("the log holds events: use `{verb} EVENT`"))
@@ -98,13 +124,39 @@ impl Grammar<'_> {
                 at,
             )
             .hint("insert an event that records the change"),
-            "ATTACH" | "DETACH" | "SHOW" | "RESUME" | "SKIP" => {
+            "SHOW" | "RESUME" | "SKIP" => {
                 Diagnostic::new(format!("`{word}` isn't supported yet"), at)
             }
             "WITH" => Diagnostic::new("`WITH` queries aren't supported", at)
                 .hint("run the inner query first, then use its values"),
-            _ => self.unexpected("CREATE EVENT, ALTER EVENT, DROP EVENT, INSERT or SELECT"),
+            _ => self.unexpected(
+                "CREATE EVENT, ALTER EVENT, DROP EVENT, ATTACH MCP SERVER, INSERT or SELECT",
+            ),
         }
+    }
+
+    /// `MCP SERVER name`
+    fn mcp_server(&mut self) -> Result<Name> {
+        self.expect_word("MCP")?;
+        self.expect_word("SERVER")?;
+        self.event_segment()
+    }
+
+    /// `event [(argument = value, …)]`
+    fn listen(&mut self) -> Result<Listen> {
+        let event = self.event_name()?;
+        let arguments = if self.eat(&Token::LParen) {
+            let arguments = self.comma_separated(|grammar| {
+                let name = grammar.column_name()?;
+                grammar.expect(&Token::Eq, "`=`")?;
+                Ok((name, grammar.insert_value()?))
+            })?;
+            self.expect(&Token::RParen, "`,` or `)`")?;
+            arguments
+        } else {
+            Vec::new()
+        };
+        Ok(Listen { event, arguments })
     }
 
     /// `VERSION n (columns) [DESCRIPTION '…']`
@@ -283,7 +335,7 @@ impl Grammar<'_> {
         if !is_literal {
             return Err(self
                 .unexpected("a literal")
-                .hint("VALUES takes strings, numbers, TRUE, FALSE, NULL and ARRAY[…]"));
+                .hint("a value is a string, a number, TRUE, FALSE, NULL or ARRAY[…]"));
         }
         let value = self.parser.parse_value().map_err(from_sqlparser)?;
         if negative {

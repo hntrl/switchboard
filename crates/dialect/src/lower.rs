@@ -242,13 +242,18 @@ pub fn column_name(ident: &ast::Ident) -> Result<Name> {
         Some('"') => ident.value.clone(),
         Some(_) => return Err(Diagnostic::new("names take double quotes", at)),
     };
-    if value.is_empty() || value.contains('\0') || value.len() > MAX_NAME_BYTES {
+    if !is_name(&value) {
         return Err(Diagnostic::new(
             format!("a name is 1 to {MAX_NAME_BYTES} bytes, without NUL"),
             at,
         ));
     }
     Ok(Name { value, at })
+}
+
+/// Whether `value` can name a column, or one part of an event.
+pub fn is_name(value: &str) -> bool {
+    !value.is_empty() && !value.contains('\0') && value.len() <= MAX_NAME_BYTES
 }
 
 pub fn data_type_at(data_type: &DataType, at: Option<Location>) -> Result<Type> {

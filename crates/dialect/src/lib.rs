@@ -11,10 +11,12 @@ pub mod bound;
 pub mod catalog;
 mod diagnostic;
 mod lower;
+mod mcp;
 mod parse;
 mod print;
 pub mod types;
 
 pub use diagnostic::{Diagnostic, Location};
+pub use lower::is_name;
 pub use parse::parse;
-pub use print::event_name;
+pub use print::{event_name, ident};

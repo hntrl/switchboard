@@ -51,8 +51,29 @@ pub enum Statement {
     DropEvent {
         event: Name,
     },
+    AttachMcpServer {
+        server: Name,
+        url: String,
+        /// Empty for every event type the server offers.
+        listen: Vec<Listen>,
+    },
+    /// `ALTER MCP SERVER … REFRESH`.
+    RefreshMcpServer {
+        server: Name,
+    },
+    DetachMcpServer {
+        server: Name,
+    },
     Insert(Insert),
     Select(Select),
+}
+
+/// `incident.triggered (priority = 'P1')`: an MCP server's event type, by the server's own
+/// name for it, and the arguments to subscribe with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listen {
+    pub event: Name,
+    pub arguments: Vec<(Name, InsertValue)>,
 }
 
 /// One version of an event type, as written.
@@ -87,7 +108,7 @@ pub struct Insert {
     pub rows: Vec<Vec<InsertValue>>,
 }
 
-/// `VALUES` holds literals, never expressions.
+/// `VALUES` and `LISTEN` arguments hold literals, never expressions.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InsertValue {
     Literal(Literal),
