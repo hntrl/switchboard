@@ -59,8 +59,10 @@ A string takes the type of what it's compared with or inserted into. A smaller n
 
 | | |
 | --- | --- |
-| compare | `=` `<>` `<` `<=` `>` `>=`, `IS NULL`, `IS NOT NULL`, `IN (…)`, `NOT IN (…)` |
+| compare | `=` `<>` `<` `<=` `>` `>=`, `IS NULL`, `IS NOT NULL`, `IN (…)`, `BETWEEN 1 AND 5` |
+| match text | `title LIKE 'fix%'`, or `ILIKE` to ignore case |
 | combine | `AND` `OR` `NOT` |
+| join text | `repo \|\| '#' \|\| number` |
 | calculate | `+` `-` `*` `/` `%` |
 | look in an array | `'urgent' = ANY(labels)` |
 | look in JSON | `data -> 'user'` gives JSON, and `data ->> 'user'` gives text. A number picks from an array |
@@ -69,13 +71,22 @@ A string takes the type of what it's compared with or inserted into. A smaller n
 
 Comparing anything with NULL gives NULL, and `WHERE` leaves those rows out. Text is compared by its bytes, so `'B'` comes before `'a'`.
 
+`IN`, `BETWEEN`, `LIKE` and `ILIKE` can have `NOT` before them. In a pattern, `%` is any text and `_` is any one character. Put a backslash before either to match it as it is: `'100\%'`.
+
 ## Functions
 
 | function | gives |
 | --- | --- |
 | `coalesce(a, b, …)` | the first that isn't NULL |
+| `nullif(a, b)` | `a`, or NULL if it equals `b` |
+| `greatest(a, b, …)`, `least(a, b, …)` | the largest or smallest that isn't NULL |
+| `lower(text)`, `upper(text)` | the text in one case |
+| `length(text)` | how many characters it has |
+| `trim(text)` | the text without the spaces at its ends |
+| `substring(text, start, length)` | part of it. The first character is 1, and without a length it goes to the end |
+| `round(x)` | the nearest whole number, as a `DOUBLE PRECISION`. A half goes to the even side |
 | `to_jsonb(x)` | `x` as JSON |
 | `jsonb_set(json, '{path}', value)` | the JSON with one value replaced |
 | `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set` | see [Aggregates](select.md#aggregates) |
 
-There's no `now()`, no random numbers and no `LIKE`.
+There's no `now()` and there are no random numbers, so a query gives the same result every time it reads the same events.

@@ -19,7 +19,7 @@ CREATE PROJECTION prs AS
 
 It starts from the beginning of the log. The query is a [`SELECT`](select.md) with some limits:
 
-- no `ORDER BY` or `LIMIT`. Write those where you read it
+- no `DISTINCT`, `HAVING`, `ORDER BY`, `LIMIT` or `OFFSET`. Write those where you read it
 - no system views
 - no output whose name starts with `_`
 - `GROUP BY` works on events, not on another projection. To combine projections, use a `JOIN`

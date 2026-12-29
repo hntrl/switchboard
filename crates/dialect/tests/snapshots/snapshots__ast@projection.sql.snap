@@ -7,6 +7,7 @@ input_file: crates/dialect/tests/inputs/ast/projection.sql
     CreateProjection {
         projection: `pr_state`,
         query: Select {
+            distinct: false,
             items: [
                 Expr {
                     expr: Column {
@@ -76,12 +77,15 @@ input_file: crates/dialect/tests/inputs/ast/projection.sql
                     name: `repo`,
                 },
             ],
+            having: None,
             order_by: [],
             limit: None,
+            offset: None,
         },
     },
     Select(
         Select {
+            distinct: false,
             items: [
                 Expr {
                     expr: Column {
@@ -138,10 +142,12 @@ input_file: crates/dialect/tests/inputs/ast/projection.sql
             session: None,
             filter: None,
             group_by: [],
+            having: None,
             order_by: [],
             limit: Some(
                 3,
             ),
+            offset: None,
         },
     ),
     CreateAggregate(

@@ -43,8 +43,8 @@ We don't want all of SQL. `sqlparser` parses a superset of every dialect, and th
 | --- | --- |
 | our statements: `CREATE / ALTER / DROP EVENT`, `SUBSCRIPTION`, `TARGET TYPE`, `TARGET`, `PROJECTION`, `AGGREGATE`, `ATTACH / DETACH MCP SERVER`, `RESUME KEY`, `SKIP EVENT`, `SHOW` | `UPDATE`, `DELETE`, `TRUNCATE`, `MERGE`: the log is append-only |
 | `INSERT INTO <event> … VALUES …`, plus `IN RESPONSE TO` | `CREATE / ALTER TABLE`, `CREATE VIEW`, `CREATE INDEX`, and every other Postgres DDL |
-| `SELECT` over events, `log`, prefixes and projections: `WHERE`, `GROUP BY` with an aggregate allowlist, inner and left equi-joins, `ORDER BY`, `LIMIT`, `AS OF POSITION`, `WITH (MIN_POSITION)` | CTEs, set operations, `OVER (…)` window functions, and subqueries other than `EXISTS` (each comes back only when a spec example needs it) |
-| expressions: literals, columns, comparisons, boolean logic, `IN`, `IS NULL`, arithmetic, `->` / `->>`, `CASE`, and a function allowlist | arbitrary function calls, `COPY`, transactions, `SET`, roles and grants |
+| `SELECT` over events, `log`, prefixes and projections: `DISTINCT`, `WHERE`, `GROUP BY` with an aggregate allowlist, `HAVING`, inner and left equi-joins, `ORDER BY`, `LIMIT`, `OFFSET`, `AS OF POSITION`, `WITH (MIN_POSITION)` | CTEs, set operations, `OVER (…)` window functions, and subqueries other than `EXISTS` (each comes back only when a spec example needs it) |
+| expressions: literals, columns, comparisons, boolean logic, `IN`, `BETWEEN`, `LIKE`, `IS NULL`, arithmetic, `||`, `->` / `->>`, `CASE`, and a function allowlist | arbitrary function calls, `COPY`, transactions, `SET`, roles and grants |
 
 Two consequences:
 

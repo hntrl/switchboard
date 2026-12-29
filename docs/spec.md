@@ -68,7 +68,7 @@ VALUES ('langchain-ai/langgraph', 9945, 'high', 'touches checkpoint serializatio
 - **`DROP EVENT` keeps history.** The type's events stay in `log`. Creating the name again starts at a higher version, and the new type doesn't read the old one's events.
 - **`UNIQUE` is the concurrency tool.** When two writers race on the same decision, such as two threads both claiming a Slack message, the second insert fails and the error names the existing event's `_id` and `_position`. It covers every version of the type, so it can't use a column an `UPCAST` computes. It can't use `JSONB` or array columns, and a key with a NULL in it never collides. The general form, Dynamic Consistency Boundaries (fail if anything matching a query arrived after the position I read), is deferred until something needs it.
 - **Naming.** An event name has a namespace: at least two segments, joined by dots. Unquoted names fold to lower case. `system.*` is reserved for the layer, and declared columns can't start with `_`. Attached servers' events are `<server>.<event>`. Agents' own types go under `agent.<id>.*` by convention.
-- **Unions.** `log` is every event, with system columns plus a `data` JSON column. A prefix such as `github.*` is the union of the types under it, at any depth, with their shared columns plus `data`. `FROM x, y` is the union of those two, not a join. A column is shared when every type has it with the same type. `data` is the payload as it was written, before any `UPCAST`.
+- **Unions.** `log` is every event, with system columns plus a `data` JSON column. A prefix such as `github.*` is the union of the types under it, at any depth, with their shared columns plus `data`. `FROM x, y` is the union of those two, not a join. Giving each its own alias, or writing a column as one of theirs, is an error that shows the query with `JOIN … ON`. A column is shared when every type has it with the same type. `data` is the payload as it was written, before any `UPCAST`.
 
 ### System columns
 
@@ -93,9 +93,14 @@ Provenance is the last two columns, and both are plain insert-time facts. Follow
 
 - **An `INSERT` is all or nothing.** It holds literals, never expressions. `NULL` and a column left out are the same thing.
 - **Results are always in a total order.** `_position` breaks every tie, and is the whole order without an `ORDER BY`. Text sorts and compares by its bytes. NULLs sort last, or first with `DESC`.
-- **A `SELECT` returns at most 1000 rows**, and says `truncated` when there were more. Page with `WHERE _position > <last>`.
+- **A `SELECT` returns at most 1000 rows**, and says `truncated` when there were more. Page with `WHERE _position > <last>`. `OFFSET` works too, but it reads all it skips.
+- **`DISTINCT` keeps each row once,** where the first of them came. `ORDER BY` then takes only what's selected, and `JSONB` and arrays can't be selected.
 - **An expression in a `SELECT` needs a name** (`AS`), and no two outputs share one.
 - **Types.** `TEXT`, `INT`, `BIGINT`, `DOUBLE PRECISION`, `BOOLEAN`, `TIMESTAMPTZ`, `INTERVAL`, `JSONB`, and arrays of the first five. A string literal takes the type of what it's compared with. Numbers widen; anything else needs a cast. Timestamps are kept to the microsecond and shown in UTC, and intervals in whole seconds, as `PT90S`. Numbers inside `JSONB` are 64-bit integers or doubles.
+- **Text functions count characters and compare bytes.** `LIKE` matches the whole text: `%` is anything, `_` is one character, and a backslash makes the next one plain. A pattern that ends with a backslash is an error. `ILIKE`, `lower` and `upper` use Unicode's case, one character for one, whatever collation the database has.
+- **NULL in, NULL out,** for every operator and function but `coalesce`, `greatest` and `least`, which skip it, and `nullif(a, b)`, which is `a` unless the two are equal. `||` takes text on at least one side, and writes out a number that isn't a double, or a boolean, on the other.
+- **`round(x)` gives a double,** and takes a half to the even side.
+- **Every function is pure.** There's no clock and no randomness, because a query has to give the same result when it's read again.
 - **Text is run statement by statement.** Nothing runs unless all of it parses. Then each statement takes effect on its own, and the first that fails stops the rest.
 
 ### Grammar
@@ -155,9 +160,9 @@ insert       = "INSERT" "INTO" event [ "IN" "RESPONSE" "TO" "(" string { "," str
 row          = "(" value { "," value } ")" ;
 value        = literal | "ARRAY" "[" [ literal { "," literal } ] "]" ;
 
-select       = "SELECT" items from [ join ] [ "AS" "OF" "POSITION" integer ]
-               [ "WITH" "(" "MIN_POSITION" "=" integer ")" ] rows
-               [ "ORDER" "BY" order { "," order } ] [ "LIMIT" integer ] ;
+select       = "SELECT" [ "DISTINCT" ] items from [ join ] [ "AS" "OF" "POSITION" integer ]
+               [ "WITH" "(" "MIN_POSITION" "=" integer ")" ] rows [ "HAVING" expr ]
+               [ "ORDER" "BY" order { "," order } ] [ "LIMIT" integer ] [ "OFFSET" integer ] ;
 events       = "SELECT" items from [ "WHERE" expr ] ;
 from         = "FROM" source { "," source } [ [ "AS" ] alias ] ;
 join         = [ "INNER" | "LEFT" [ "OUTER" ] ] "JOIN" source [ [ "AS" ] alias ] "ON" expr ;
@@ -178,9 +183,14 @@ expr         = literal | [ alias "." ] column | "(" expr ")" | "-" expr | "NOT" 
              | expr "IS" [ "NOT" ] "NULL"
              | expr [ "NOT" ] "IN" "(" expr { "," expr } ")"
              | expr "=" "ANY" "(" expr ")"
+             | expr [ "NOT" ] "BETWEEN" expr "AND" expr
+             | expr [ "NOT" ] ( "LIKE" | "ILIKE" ) expr | expr "||" expr
              | "CASE" [ expr ] { "WHEN" expr "THEN" expr } [ "ELSE" expr ] "END"
              | "CAST" "(" expr "AS" type ")" | expr "::" type
-             | "coalesce" "(" expr { "," expr } ")"
+             | ( "coalesce" | "greatest" | "least" ) "(" expr { "," expr } ")"
+             | "nullif" "(" expr "," expr ")"
+             | ( "lower" | "upper" | "length" | "trim" | "round" ) "(" expr ")"
+             | "substring" "(" expr ( "," | "FROM" ) expr [ ( "," | "FOR" ) expr ] ")"
              | "jsonb_set" "(" expr "," string "," expr ")" | "to_jsonb" "(" expr ")"
              | "count" "(" ( "*" | expr ) ")" | fold "(" expr ")" | aggregate "(" "*" ")" ;
 fold         = "sum" | "min" | "max" | "latest_by_position" | "collect_list" | "collect_set" ;
@@ -468,11 +478,11 @@ These work in any `SELECT`, over events or projections. A projection adds a few 
 | `collect_list(x)`, `collect_set(x)` | an array of the `x` that aren't NULL: all in order, or each once and sorted. A list of `JSONB` is a `JSONB` array |
 | `name(*)` | a `CREATE AGGREGATE`, which folds whole events in `_position` order |
 
-- **Aggregates go in `SELECT` and `ORDER BY`.** `WHERE` is applied before grouping, and there's no `HAVING`: filter a projection instead. Without `GROUP BY` there's one group, even of no rows.
+- **Aggregates go in `SELECT`, `HAVING` and `ORDER BY`.** `WHERE` is applied before grouping, and `HAVING` after. Without `GROUP BY` there's one group, even of no rows.
 - **`WINDOW SESSION (d)`** splits each group of events where nothing happened for longer than `d`. It goes by `_occurred_at`, or `_recorded_at` where that's NULL. An event that arrives late can join two sessions into one. `WINDOWSTART` is when the session's first event happened.
 - **A query has one `JOIN`,** inner or left. `ON` takes `=` between the two sides, joined by `AND`; other conditions go in `WHERE`. A projection can join another that joins.
 - **`*` can't be used** with `GROUP BY` or `JOIN`. Views can't be grouped or joined.
-- **In a projection:** `GROUP BY` folds events, not another projection's rows. There's no `ORDER BY` or `LIMIT`, no view, and no column whose name starts with `_`.
+- **In a projection:** `GROUP BY` folds events, not another projection's rows. There's no `DISTINCT`, `HAVING`, `ORDER BY`, `LIMIT` or `OFFSET`, no view, and no column whose name starts with `_`.
 - **An aggregate's `STEP`** is an expression in a string. It reads `state` and the event's columns, and has to have the state's type. `jsonb_set(json, '{path}', value)` and `to_jsonb(value)` are as in Postgres. An aggregate can't be altered or dropped, so a changed one gets a new name.
 - **What's in use stays.** A statement that would break a projection or an aggregate is refused.
 - **Rows come in the order of their first event,** unless `ORDER BY` says otherwise.

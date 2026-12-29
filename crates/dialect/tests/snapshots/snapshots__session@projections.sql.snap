@@ -33,8 +33,7 @@ SELECT count(*) AS n FROM log
 => SELECT count(*) AS n FROM log
 
 SELECT lower(repo) AS r FROM prs
-=> error: 1:8: `lower()` isn't supported
-hint: the functions are `coalesce`, `jsonb_set`, `to_jsonb`, and the aggregates `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set`
+=> SELECT lower(repo) AS r FROM prs
 
 SELECT cuont(*) AS n FROM log
 => error: 1:8: `cuont()` isn't supported
@@ -50,11 +49,11 @@ hint: name the columns in GROUP BY, and fold the others
 
 SELECT repo FROM github.pr.opened WHERE count(*) > 1
 => error: 1:41: the aggregate `count()` can't go here
-hint: aggregates go in SELECT and ORDER BY, and not inside each other
+hint: aggregates go in SELECT, HAVING and ORDER BY, and not inside each other
 
 SELECT max(count(*)) AS n FROM github.pr.opened
 => error: 1:12: the aggregate `count()` can't go here
-hint: aggregates go in SELECT and ORDER BY, and not inside each other
+hint: aggregates go in SELECT, HAVING and ORDER BY, and not inside each other
 
 SELECT sum(repo) AS n FROM github.pr.opened
 => error: 1:12: `sum` needs numbers, got TEXT
@@ -73,8 +72,20 @@ SELECT count(*) AS n FROM github.pr.opened GROUP BY 1
 => error: 1:53: GROUP BY needs a column, not a constant
 
 SELECT repo FROM github.pr.opened HAVING count(*) > 1
-=> error: 1:35: `HAVING` isn't supported
-hint: make it a projection, and filter that with WHERE
+=> error: 1:8: `repo` isn't in GROUP BY, so a group has many of it
+hint: add it to GROUP BY, or fold it: `LATEST_BY_POSITION(repo)`
+
+CREATE PROJECTION busy AS SELECT repo, count(*) AS n FROM github.pr.opened GROUP BY repo HAVING count(*) > 1
+=> error: 1:90: a projection has no `HAVING`: it keeps every group
+hint: filter with WHERE where you read it, or in a projection that reads it
+
+CREATE PROJECTION repos AS SELECT DISTINCT repo FROM github.pr.opened
+=> error: 1:35: a projection has no `DISTINCT`
+hint: `GROUP BY` the columns: it keeps one row for each group
+
+CREATE PROJECTION closed AS SELECT o.repo FROM github.pr.opened o, github.pr.closed c WHERE o.repo = c.repo
+=> error: 1:65: a comma in FROM is a union here, not a join
+hint: to join them, write `SELECT o.repo FROM github.pr.opened AS o JOIN github.pr.closed AS c ON o.repo = c.repo`
 
 SELECT * FROM prs p JOIN agent.t.triaged t ON p.repo = t.repo
 => error: `*` can't be used with a JOIN
@@ -138,7 +149,7 @@ hint: session windows are the only kind: `WINDOW SESSION (30 MINUTES)`
 
 CREATE PROJECTION p AS SELECT * FROM prs ORDER BY number
 => error: 1:42: a projection's rows have no order, and it keeps them all
-hint: write `ORDER BY` and `LIMIT` where you read it
+hint: write `ORDER BY`, `LIMIT` and `OFFSET` where you read it
 
 CREATE PROJECTION p AS SELECT * FROM prs PARTITION BY number
 => error: 1:42: a projection has no `PARTITION BY`: only subscriptions have keys
