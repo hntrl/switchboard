@@ -10,6 +10,7 @@ pub mod ast;
 pub mod bind;
 pub mod bound;
 pub mod catalog;
+mod commas;
 mod delivery;
 mod diagnostic;
 mod dialect;

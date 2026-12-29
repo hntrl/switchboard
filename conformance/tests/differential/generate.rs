@@ -446,7 +446,17 @@ impl Generator {
         let query = match self.rng.u32(0..12) {
             0 => return "SELECT * FROM system.projections".to_owned(),
             1 => return "SELECT * FROM system.events".to_owned(),
-            2..4 => self.grouped(live, false).0,
+            2..4 => {
+                let (mut query, outputs) = self.grouped(live, false);
+                if self.chance(40) {
+                    let n = self.rng.u32(0..3);
+                    query += &format!(" HAVING count(*) > {n}");
+                }
+                if self.chance(20) && outputs.iter().all(|(_, ty)| TYPES[..ORDERED].contains(ty)) {
+                    query = query.replacen("SELECT", "SELECT DISTINCT", 1);
+                }
+                query
+            }
             4 => self.joined(live).0,
             _ if made.is_empty() => self.grouped(live, false).0,
             _ => {
@@ -474,7 +484,7 @@ impl Generator {
             return query;
         }
         // The clause goes right after the FROM, before the first of these.
-        let ends = [" WINDOW ", " WHERE ", " GROUP BY "];
+        let ends = [" WINDOW ", " WHERE ", " GROUP BY ", " HAVING "];
         let from = query.find(" FROM ").expect("one");
         let end = ends
             .iter()
@@ -632,24 +642,33 @@ impl Generator {
             has_events: true,
         };
         let mut items = Vec::new();
-        if self.chance(30) {
+        let distinct = self.chance(15);
+        if !distinct && self.chance(30) {
             items.push("*".to_owned());
         }
         for n in 0..self.rng.usize(1..=3) {
-            let ty = self.pick(&TYPES);
+            let ty = self.pick(if distinct { &TYPES[..ORDERED] } else { &TYPES });
             items.push(format!("{} AS o{n}", self.expr(ty, scope, 3)));
         }
-        let mut select = format!("SELECT {} FROM {from}", items.join(", "));
+        let word = if distinct { "DISTINCT " } else { "" };
+        let mut select = format!("SELECT {word}{} FROM {from}", items.join(", "));
         if self.chance(60) {
             select += &format!(" WHERE {}", self.condition(scope, 3));
         }
         if self.chance(50) {
             let ty = self.pick(&TYPES[..ORDERED]);
             let direction = self.pick(&["", " DESC", " ASC NULLS FIRST", " DESC NULLS LAST"]);
-            select += &format!(" ORDER BY {}{direction}", self.expr(ty, scope, 1));
+            let key = match distinct {
+                true => "o0".to_owned(),
+                false => self.expr(ty, scope, 1),
+            };
+            select += &format!(" ORDER BY {key}{direction}");
         }
         if self.chance(20) {
             select += &format!(" LIMIT {}", self.rng.u32(0..6));
+        }
+        if self.chance(15) {
+            select += &format!(" OFFSET {}", self.rng.u32(0..6));
         }
         select
     }
@@ -691,7 +710,7 @@ impl Generator {
     fn literal(&mut self, ty: &str) -> String {
         let pool: &[&str] = match ty {
             "TEXT" => &[
-                "''", "'a'", "'B'", "'é'", "'it''s'", "'12'", "'true'", "'\\'",
+                "''", "'a'", "'B'", "'é'", "'it''s'", "'12'", "'true'", "'\\'", "'É ß'", "'a%_'",
             ],
             "INT" => &["0", "1", "-1", "2", "7", "2147483647", "-2147483648"],
             "BIGINT" => &["0", "1", "-3", "9007199254740993", "9223372036854775807"],
@@ -766,8 +785,18 @@ impl Generator {
             }
             _ => {}
         }
+        if ty != "JSONB" && ty != "TEXT[]" && self.chance(10) {
+            let name = self.pick(&["greatest", "least", "nullif"]);
+            let left = self.expr(ty, scope, depth);
+            return format!("{name}({left}, {})", self.expr(ty, scope, depth));
+        }
         match ty {
             "BOOLEAN" => self.predicate(scope, depth),
+            "TEXT" if self.chance(50) => self.text(scope, depth),
+            "INT" if self.chance(30) => format!("length({})", self.expr("TEXT", scope, depth)),
+            "DOUBLE PRECISION" if self.chance(30) => {
+                format!("round({})", self.expr(ty, scope, depth))
+            }
             "TEXT" if self.chance(50) => {
                 let from = self.pick(&["INT", "BIGINT", "BOOLEAN"]);
                 format!("({})::TEXT", self.expr(from, scope, depth))
@@ -794,8 +823,52 @@ impl Generator {
         }
     }
 
+    fn text(&mut self, scope: Scope<'_>, depth: u32) -> String {
+        let text = self.expr("TEXT", scope, depth);
+        match self.rng.u32(0..5) {
+            0 | 1 => {
+                let ty = self.pick(&["TEXT", "INT", "BOOLEAN"]);
+                format!("({text} || {})", self.expr(ty, scope, depth))
+            }
+            2 => {
+                let name = self.pick(&["lower", "upper", "trim"]);
+                format!("{name}({text})")
+            }
+            3 if !scope.safe => {
+                let (start, length) = (self.expr("INT", scope, 0), self.expr("INT", scope, 0));
+                format!("substring({text}, {start}, {length})")
+            }
+            _ => {
+                let length = self.pick(&["", ", 0", ", 1", ", 3"]);
+                format!("substring({text}, {}{length})", self.rng.i32(-2..4))
+            }
+        }
+    }
+
     fn predicate(&mut self, scope: Scope<'_>, depth: u32) -> String {
-        match self.rng.u32(0..10) {
+        let not = self.pick(&["", "NOT "]);
+        match self.rng.u32(0..13) {
+            10 => {
+                let ty = self.pick(&TYPES[..ORDERED]);
+                let of = self.expr(ty, scope, depth);
+                let (low, high) = (self.expr(ty, scope, 0), self.expr(ty, scope, 0));
+                format!("({of}) {not}BETWEEN {low} AND {high}")
+            }
+            11 | 12 => {
+                let like = self.pick(&["LIKE", "ILIKE"]);
+                let of = self.expr("TEXT", scope, depth);
+                // A pattern that ends with a backslash fails.
+                let pattern = match scope.safe {
+                    false if self.chance(30) => self.expr("TEXT", scope, 0),
+                    _ => self
+                        .pick(&[
+                            "''", "'%'", "'_'", "'a%'", "'%É%'", "'%\\%%'", "'_\\__'", "'\\a%_'",
+                            "'%s%s%'", "'t__e'", "'\\\\'",
+                        ])
+                        .to_owned(),
+                };
+                format!("({of}) {not}{like} {pattern}")
+            }
             0 => format!("NOT ({})", self.condition(scope, depth)),
             1..4 => {
                 let op = self.pick(&["AND", "OR"]);

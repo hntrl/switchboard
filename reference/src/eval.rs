@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 
 use serde_json::{Number, Value};
-use switchboard_dialect::ast::BinaryOp;
+use switchboard_dialect::ast::{BinaryOp, Function};
 use switchboard_dialect::bound::{Expr, ExprKind};
 use switchboard_dialect::types::{Const, Type};
 
@@ -55,11 +55,23 @@ pub fn eval(expr: &Expr, row: &Row) -> Result<Const> {
             result.unwrap_or(otherwise)
         }
         ExprKind::Cast(inner) => cast(eval(inner, row)?, expr.ty)?,
-        ExprKind::Coalesce(args) => {
+        ExprKind::Like {
+            expr,
+            pattern,
+            ignores_case,
+            negated,
+        } => match (eval(expr, row)?, eval(pattern, row)?) {
+            (Const::Text(mut text), Const::Text(mut pattern)) => {
+                if *ignores_case {
+                    (text, pattern) = (lower(&text), lower(&pattern));
+                }
+                Const::Bool(like(&text, &pattern)? != *negated)
+            }
+            _ => Const::Null,
+        },
+        ExprKind::Call { function, args } => {
             let args = args.iter().map(|arg| eval(arg, row));
-            let args = args.collect::<Result<Vec<_>>>()?;
-            let first = args.into_iter().find(|arg| *arg != Const::Null);
-            first.unwrap_or(Const::Null)
+            call(*function, args.collect::<Result<Vec<_>>>()?)?
         }
         ExprKind::JsonbSet {
             target,
@@ -124,6 +136,10 @@ fn binary(op: BinaryOp, left: &Const, right: &Const, ty: Type) -> Result<Const> 
         Op::LtEq => Const::Bool(compare(left, right).is_le()),
         Op::Gt => Const::Bool(compare(left, right).is_gt()),
         Op::GtEq => Const::Bool(compare(left, right).is_ge()),
+        Op::Concat => match (left, right) {
+            (Const::Text(left), Const::Text(right)) => Const::Text(format!("{left}{right}")),
+            _ => unreachable!("the binder made both sides text"),
+        },
         Op::JsonGet => {
             json_get(left, right).map_or(Const::Null, |value| Const::Json(value.clone()))
         }
@@ -137,6 +153,108 @@ fn binary(op: BinaryOp, left: &Const, right: &Const, ty: Type) -> Result<Const> 
         }
         Op::And | Op::Or => unreachable!("returned above"),
     })
+}
+
+fn call(function: Function, args: Vec<Const>) -> Result<Const> {
+    match function {
+        Function::Coalesce | Function::Greatest | Function::Least => {
+            let mut known = args.into_iter().filter(|arg| *arg != Const::Null);
+            let found = match function {
+                Function::Coalesce => known.next(),
+                Function::Greatest => known.max_by(compare),
+                _ => known.min_by(compare),
+            };
+            return Ok(found.unwrap_or(Const::Null));
+        }
+        Function::Nullif => {
+            let is_same = !args.contains(&Const::Null) && equal(&args[0], &args[1]);
+            let value = args.into_iter().next();
+            return Ok(value.filter(|_| !is_same).unwrap_or(Const::Null));
+        }
+        _ if args.contains(&Const::Null) => return Ok(Const::Null),
+        _ => {}
+    }
+    Ok(match (function, &args[..]) {
+        (Function::Lower, [Const::Text(text)]) => Const::Text(lower(text)),
+        (Function::Upper, [Const::Text(text)]) => Const::Text(text.chars().map(upper).collect()),
+        (Function::Length, [Const::Text(text)]) => {
+            Const::Int(text.chars().count().try_into().expect("a short text"))
+        }
+        (Function::Trim, [Const::Text(text)]) => Const::Text(text.trim_matches(' ').to_owned()),
+        (Function::Substring, [Const::Text(text), Const::Int(start), length @ ..]) => {
+            let end = match length {
+                [Const::Int(length)] if *length < 0 => {
+                    return Err(fails(format!("a substring {length} long")));
+                }
+                [Const::Int(length)] => start + length,
+                _ => i64::MAX,
+            };
+            let within = (1..).zip(text.chars());
+            let within = within.filter(|(n, _)| (*start..end).contains(n));
+            Const::Text(within.map(|(_, c)| c).collect())
+        }
+        (Function::Round, [Const::Double(value)]) => Const::Double(value.round_ties_even()),
+        _ => unreachable!("the binder checked the arguments of {function:?}: {args:?}"),
+    })
+}
+
+/// Case changes one character for one, so `ß` has no upper case. `ᾳ` has one, though Rust gives
+/// it two letters: the character it's the lower case of.
+fn upper(c: char) -> char {
+    let lower = |upper: &char| *upper != c && only(upper.to_lowercase()) == Some(c);
+    let one = only(c.to_uppercase()).or_else(|| ('\u{1f88}'..='\u{1ffc}').find(lower));
+    one.unwrap_or(c)
+}
+
+fn lower(text: &str) -> String {
+    let lower = |c: char| match c {
+        'İ' => 'i',
+        c => only(c.to_lowercase()).unwrap_or(c),
+    };
+    text.chars().map(lower).collect()
+}
+
+fn only(mut chars: impl Iterator<Item = char>) -> Option<char> {
+    chars.next().filter(|_| chars.next().is_none())
+}
+
+/// Whether `text` matches `pattern`, in which `%` is anything, `_` is one character, and a
+/// backslash makes the next one plain.
+fn like(text: &str, pattern: &str) -> Result<bool> {
+    enum Part {
+        Any,
+        One,
+        Is(char),
+    }
+    let mut parts = Vec::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        parts.push(match c {
+            '%' => Part::Any,
+            '_' => Part::One,
+            '\\' => Part::Is(
+                chars
+                    .next()
+                    .ok_or_else(|| fails(format!("LIKE '{pattern}'")))?,
+            ),
+            c => Part::Is(c),
+        });
+    }
+    let text: Vec<char> = text.chars().collect();
+    // Whether what's been read of the pattern matches the first `n` characters.
+    let mut matches = vec![false; text.len() + 1];
+    matches[0] = true;
+    for part in parts {
+        let before = matches.clone();
+        for n in 0..=text.len() {
+            matches[n] = match part {
+                Part::Any => before[n] || n > 0 && matches[n - 1],
+                Part::One => n > 0 && before[n - 1],
+                Part::Is(c) => n > 0 && before[n - 1] && text[n - 1] == c,
+            };
+        }
+    }
+    Ok(matches[text.len()])
 }
 
 fn arithmetic(op: BinaryOp, left: &Const, right: &Const, ty: Type) -> Result<Const> {

@@ -1,0 +1,132 @@
+# Operators and functions on text and numbers.
+
+statement ok
+CREATE EVENT t.a VERSION 1 (s TEXT, p TEXT, n INT, d DOUBLE PRECISION)
+
+statement ok
+INSERT INTO t.a (s, p, n, d) VALUES
+  ('Élan', 'é%', 1, 0.5),
+  ('100%', '100\%', 2, 1.5),
+  ('100x', '100\%', -3, -2.5),
+  ('a\b', 'a\\b', 4, -0.4),
+  (NULL, '%', NULL, NULL)
+
+query TBB
+SELECT p, s LIKE p AS like, s ILIKE p AS ilike FROM t.a
+----
+é% false true
+100\% true true
+100\% false false
+a\\b true true
+% NULL NULL
+
+query B
+SELECT s NOT LIKE '_00_' AS x FROM t.a
+----
+true
+false
+false
+true
+NULL
+
+# `_` is a character, not a byte.
+query T
+SELECT s FROM t.a WHERE s LIKE '_lan'
+----
+Élan
+
+statement error can't end with a backslash
+SELECT s FROM t.a WHERE s LIKE 'a\'
+
+statement error LIKE pattern must not end with escape character
+SELECT s LIKE '100' || '\' AS x FROM t.a WHERE n = 2
+
+query I
+SELECT n FROM t.a WHERE n BETWEEN 1 AND 2
+----
+1
+2
+
+query B
+SELECT n NOT BETWEEN 1 AND 2 AS x FROM t.a
+----
+false
+false
+true
+true
+NULL
+
+# Text is ordered by its bytes.
+query TT
+SELECT greatest(s, 'a', NULL) AS g, least(s, 'a', NULL) AS l FROM t.a
+----
+Élan a
+a 100%
+a 100x
+a\b a
+a a
+
+query TTT
+SELECT s || '#' || n || (n > 1) AS joined, nullif(s, '100%') AS n, s || NULL AS none FROM t.a
+----
+Élan#1false Élan NULL
+100%#2true NULL NULL
+100x#-3false 100x NULL
+a\b#4true a\b NULL
+NULL NULL NULL
+
+# Case is Unicode's, one character for one, whatever collation the database has.
+query TTT
+SELECT lower('ÀİΣ') AS l, upper('éßǆᾐ') AS u, lower(s) AS s FROM t.a LIMIT 1
+----
+àiσ ÉßǄᾘ élan
+
+query ITTT
+SELECT length(s) AS n, substring(s, 2, 2) AS a, substring(s FROM 0 FOR 2) AS b, substring(s, 3) AS c FROM t.a
+----
+4 la É an
+4 00 1 0%
+4 00 1 0x
+3 \b a b
+NULL NULL NULL NULL
+
+statement error negative substring length
+SELECT substring(s, 1, n) AS x FROM t.a WHERE n = -3
+
+query T
+SELECT '[' || trim('  a b ') || ']' AS c FROM t.a WHERE n = 2
+----
+[a b]
+
+# A half goes to the even side.
+query FF
+SELECT round(d) AS r, round(n) AS n FROM t.a WHERE n < 4
+----
+0 1
+2 2
+-2 -3
+
+# In an upcast, a projection and a subscription too.
+statement ok
+ALTER EVENT t.a ADD VERSION 2 (s TEXT, big BOOLEAN) UPCAST FROM 1 AS SELECT upper(s) AS s, n BETWEEN 2 AND 9 AS big
+
+query TB
+SELECT s, big FROM t.a WHERE s LIKE '100_'
+----
+100% true
+100X false
+
+statement ok
+CREATE PROJECTION initials AS SELECT lower(substring(s, 1, 1)) AS i, count(*) AS n FROM t.a WHERE s NOT ILIKE 'a%' GROUP BY i
+
+query TI
+SELECT i, n FROM initials WITH (MIN_POSITION = 7) ORDER BY i
+----
+1 2
+é 1
+
+statement error has no `HAVING`
+CREATE PROJECTION busy AS SELECT s, count(*) AS n FROM t.a GROUP BY s HAVING count(*) > 1
+
+statement error has no `DISTINCT`
+CREATE PROJECTION busy AS SELECT DISTINCT s FROM t.a

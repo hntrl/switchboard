@@ -69,8 +69,12 @@ pub fn select(select: &Select, reads: &Reads, max_rows: u64) -> String {
         })
         .collect();
     let limit = select.limit.map_or(max_rows, |limit| limit.min(max_rows));
+    let offset = match select.offset {
+        0 => String::new(),
+        offset => format!(" OFFSET {}", offset.min(i64::MAX.unsigned_abs())),
+    };
     format!(
-        "SELECT {} FROM ({}) AS e{filter} ORDER BY {} LIMIT {limit}",
+        "SELECT {} FROM ({}) AS e{filter} ORDER BY {} LIMIT {limit}{offset}",
         outputs(select),
         relation(&select.relation, reads),
         order_by.join(", "),

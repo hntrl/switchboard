@@ -131,7 +131,7 @@ pub struct Aggregate {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Subscription {
     pub name: Name,
-    /// Without an `ORDER BY` or a `LIMIT`.
+    /// Without the clauses that only a read has.
     pub query: Select,
     pub partition_by: Vec<Name>,
     /// In seconds.
@@ -225,6 +225,7 @@ pub enum InsertValue {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Select {
+    pub distinct: bool,
     pub items: Vec<SelectItem>,
     /// More than one source is their union, not a join.
     pub from: Vec<Source>,
@@ -237,8 +238,10 @@ pub struct Select {
     pub session: Option<u32>,
     pub filter: Option<Expr>,
     pub group_by: Vec<Expr>,
+    pub having: Option<Expr>,
     pub order_by: Vec<OrderBy>,
     pub limit: Option<u64>,
+    pub offset: Option<u64>,
 }
 
 impl Select {
@@ -321,6 +324,7 @@ impl From<ExprKind> for Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Column {
+        /// The alias before it. In `a.b.column` it's `a.b`, which nothing is called.
         qualifier: Option<Name>,
         name: Name,
     },
@@ -339,6 +343,20 @@ pub enum ExprKind {
     In {
         expr: Expr,
         list: Vec<Expr>,
+        negated: bool,
+    },
+    /// `<expr> BETWEEN <low> AND <high>`.
+    Between {
+        expr: Expr,
+        low: Expr,
+        high: Expr,
+        negated: bool,
+    },
+    /// `<expr> LIKE <pattern>`, or `ILIKE`.
+    Like {
+        expr: Expr,
+        pattern: Expr,
+        ignores_case: bool,
         negated: bool,
     },
     /// `<expr> = ANY(<array>)`.
@@ -384,6 +402,10 @@ impl Expr {
             } => vec![inner],
             ExprKind::Binary { left, right, .. } => vec![left, right],
             ExprKind::EqAny { expr, array } => vec![expr, array],
+            ExprKind::Between {
+                expr, low, high, ..
+            } => vec![expr, low, high],
+            ExprKind::Like { expr, pattern, .. } => vec![expr, pattern],
             ExprKind::In { expr, list, .. } => std::iter::once(expr).chain(list).collect(),
             ExprKind::Case {
                 operand,
@@ -412,6 +434,10 @@ impl Expr {
             } => vec![inner],
             ExprKind::Binary { left, right, .. } => vec![left, right],
             ExprKind::EqAny { expr, array } => vec![expr, array],
+            ExprKind::Between {
+                expr, low, high, ..
+            } => vec![expr, low, high],
+            ExprKind::Like { expr, pattern, .. } => vec![expr, pattern],
             ExprKind::In { expr, list, .. } => std::iter::once(expr).chain(list).collect(),
             ExprKind::Case {
                 operand,
@@ -461,6 +487,8 @@ pub enum BinaryOp {
     JsonGet,
     /// `->>`
     JsonGetText,
+    /// `||`
+    Concat,
 }
 
 impl BinaryOp {
@@ -481,6 +509,7 @@ impl BinaryOp {
             Self::Modulo => "%",
             Self::JsonGet => "->",
             Self::JsonGetText => "->>",
+            Self::Concat => "||",
         }
     }
 }
@@ -491,16 +520,60 @@ pub enum Function {
     Coalesce,
     JsonbSet,
     ToJsonb,
+    Nullif,
+    Greatest,
+    Least,
+    Lower,
+    Upper,
+    Length,
+    Trim,
+    Substring,
+    Round,
 }
 
 impl Function {
-    pub const ALL: &[Self] = &[Self::Coalesce, Self::JsonbSet, Self::ToJsonb];
+    pub const ALL: &[Self] = &[
+        Self::Coalesce,
+        Self::JsonbSet,
+        Self::ToJsonb,
+        Self::Nullif,
+        Self::Greatest,
+        Self::Least,
+        Self::Lower,
+        Self::Upper,
+        Self::Length,
+        Self::Trim,
+        Self::Substring,
+        Self::Round,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Coalesce => "coalesce",
             Self::JsonbSet => "jsonb_set",
             Self::ToJsonb => "to_jsonb",
+            Self::Nullif => "nullif",
+            Self::Greatest => "greatest",
+            Self::Least => "least",
+            Self::Lower => "lower",
+            Self::Upper => "upper",
+            Self::Length => "length",
+            Self::Trim => "trim",
+            Self::Substring => "substring",
+            Self::Round => "round",
+        }
+    }
+
+    /// Its arguments, as an error shows them, and whether it can take `n`.
+    pub fn takes(self, n: usize) -> (&'static str, bool) {
+        match self {
+            Self::Coalesce | Self::Greatest | Self::Least => ("(a, b, …)", n > 0),
+            Self::JsonbSet => ("(json, '{path}', value)", n == 3),
+            Self::ToJsonb => ("(value)", n == 1),
+            Self::Nullif => ("(value, null_if_it_is)", n == 2),
+            Self::Lower | Self::Upper | Self::Length | Self::Trim => ("(text)", n == 1),
+            Self::Substring => ("(text, start, length)", n == 2 || n == 3),
+            Self::Round => ("(number)", n == 1),
         }
     }
 }

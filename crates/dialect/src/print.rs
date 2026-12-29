@@ -275,7 +275,9 @@ impl Display for InsertValue {
 
 impl Display for Select {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "SELECT {} FROM {}", list(&self.items), list(&self.from))?;
+        let distinct = if self.distinct { "DISTINCT " } else { "" };
+        let (items, from) = (list(&self.items), list(&self.from));
+        write!(f, "SELECT {distinct}{items} FROM {from}")?;
         if let Some(alias) = &self.alias {
             write!(f, " AS {alias}")?;
         }
@@ -302,11 +304,17 @@ impl Display for Select {
         if !self.group_by.is_empty() {
             write!(f, " GROUP BY {}", list(&self.group_by))?;
         }
+        if let Some(having) = &self.having {
+            write!(f, " HAVING {having}")?;
+        }
         if !self.order_by.is_empty() {
             write!(f, " ORDER BY {}", list(&self.order_by))?;
         }
-        match self.limit {
-            Some(limit) => write!(f, " LIMIT {limit}"),
+        if let Some(limit) = self.limit {
+            write!(f, " LIMIT {limit}")?;
+        }
+        match self.offset {
+            Some(offset) => write!(f, " OFFSET {offset}"),
             None => Ok(()),
         }
     }
@@ -374,7 +382,10 @@ impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match &*self.kind {
             ExprKind::Column { qualifier, name } => match qualifier {
-                Some(qualifier) => write!(f, "{qualifier}.{name}"),
+                Some(qualifier) => {
+                    let parts: Vec<String> = qualifier.value.split('.').map(ident).collect();
+                    write!(f, "{}.{name}", parts.join("."))
+                }
                 None => name.fmt(f),
             },
             ExprKind::Literal(literal) => literal.fmt(f),
@@ -406,6 +417,26 @@ impl Display for Expr {
             } => {
                 let not = if *negated { "NOT " } else { "" };
                 write!(f, "{} {not}IN ({})", operand(expr), list(items))
+            }
+            ExprKind::Between {
+                expr,
+                low,
+                high,
+                negated,
+            } => {
+                let not = if *negated { "NOT " } else { "" };
+                let (low, high) = (operand(low), operand(high));
+                write!(f, "{} {not}BETWEEN {low} AND {high}", operand(expr))
+            }
+            ExprKind::Like {
+                expr,
+                pattern,
+                ignores_case,
+                negated,
+            } => {
+                let not = if *negated { "NOT " } else { "" };
+                let like = if *ignores_case { "ILIKE" } else { "LIKE" };
+                write!(f, "{} {not}{like} {}", operand(expr), operand(pattern))
             }
             ExprKind::EqAny { expr, array } => {
                 write!(f, "{} = ANY({})", operand(expr), operand(array))
@@ -445,7 +476,7 @@ fn chains(op: BinaryOp) -> bool {
     use BinaryOp::*;
     matches!(
         op,
-        Or | And | Add | Subtract | Multiply | JsonGet | JsonGetText
+        Or | And | Add | Subtract | Multiply | JsonGet | JsonGetText | Concat
     )
 }
 

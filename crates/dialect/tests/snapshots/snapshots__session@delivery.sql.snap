@@ -113,9 +113,9 @@ CREATE SUBSCRIPTION s AS SELECT * FROM job.queued COALESCE AFTER 5 FORTNIGHTS DE
 CREATE SUBSCRIPTION s AS SELECT * FROM system.keys DELIVER TO fixer WITH (prompt = 'go')
 => error: a subscription reads events, and `system.keys` is a view
 
-CREATE SUBSCRIPTION s AS SELECT upper(repo) AS r FROM job.queued PARTITION BY repo DELIVER TO fixer WITH (prompt = 'go')
-=> error: 1:33: `upper()` isn't supported
-hint: the functions are `coalesce`, `jsonb_set`, `to_jsonb`, and the aggregates `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set`
+CREATE SUBSCRIPTION s AS SELECT reverse(repo) AS r FROM job.queued PARTITION BY repo DELIVER TO fixer WITH (prompt = 'go')
+=> error: 1:33: `reverse()` isn't supported
+hint: the functions are `coalesce`, `jsonb_set`, `to_jsonb`, `nullif`, `greatest`, `least`, `lower`, `upper`, `length`, `trim`, `substring`, `round`, and the aggregates `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set`
 
 CREATE SUBSCRIPTION s AS SELECT repo, number + 1 AS next FROM job.queued WHERE number > 1 PARTITION BY repo, next DELIVER TO fixer WITH (prompt = 'go')
 => CREATE SUBSCRIPTION s AS SELECT repo, number + 1 AS "next" FROM job.queued WHERE number > 1 PARTITION BY repo, "next" MAX ATTEMPTS 5 DELIVER TO fixer WITH (prompt = 'go')
@@ -186,3 +186,22 @@ DROP TARGET fixer
 
 DROP TARGET TYPE codex
 => DROP TARGET TYPE codex
+
+CREATE SUBSCRIPTION fix AS SELECT DISTINCT repo FROM job.queued DELIVER TO fixer
+=> error: 1:35: a subscription has no `DISTINCT`
+hint: it delivers every event that matches
+
+CREATE SUBSCRIPTION fix AS SELECT * FROM job.queued a, job.done b WHERE a.repo = b.repo DELIVER TO fixer
+=> error: 1:53: a comma in FROM is a union here, not a join
+hint: a subscription can't join, but a projection can; to get the events of both, leave out the aliases
+
+CREATE SUBSCRIPTION fix AS SELECT * FROM job.queued HAVING count(*) > 1 DELIVER TO fixer
+=> error: 1:53: a subscription's query has no `HAVING`
+hint: it delivers events as they are; a projection can join or group them
+
+CREATE SUBSCRIPTION fix AS SELECT * FROM job.queued OFFSET 3 DELIVER TO fixer
+=> error: 1:53: a subscription's query has no `OFFSET`
+hint: each key gets its events in `_position` order
+
+CREATE SUBSCRIPTION matching AS SELECT *, lower(repo) || '#' || number AS k FROM job.queued WHERE repo ILIKE 'a%' AND number BETWEEN 1 AND 9 DELIVER TO fixer
+=> error: 1:153: there's no target `fixer`

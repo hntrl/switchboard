@@ -102,6 +102,16 @@ const WORDS: &[&str] = &[
     "ORDER",
     "BY",
     "LIMIT",
+    "OFFSET",
+    "HAVING",
+    "DISTINCT",
+    "BETWEEN",
+    "LIKE",
+    "ILIKE",
+    "trim",
+    "substring",
+    "round",
+    "||",
     "NOT",
     "NULL",
     "IS",
@@ -196,8 +206,11 @@ fn literal() -> impl Strategy<Value = Literal> {
 
 fn expr() -> impl Strategy<Value = Expr> {
     let leaf = prop_oneof![
-        (option::of(name()), name())
-            .prop_map(|(qualifier, name)| ExprKind::Column { qualifier, name }),
+        // The prefix keeps it from being a source's name, which a union refuses.
+        (option::of(name()), name()).prop_map(|(qualifier, name)| ExprKind::Column {
+            qualifier: qualifier.map(|it| Name::from(format!("q_{it}", it = it.value).as_str())),
+            name,
+        }),
         literal().prop_map(ExprKind::Literal),
     ]
     .prop_map(Expr::from);
@@ -215,6 +228,7 @@ fn expr() -> impl Strategy<Value = Expr> {
             BinaryOp::Modulo,
             BinaryOp::JsonGet,
             BinaryOp::JsonGetText,
+            BinaryOp::Concat,
         ]);
         let two = (inner.clone(), inner.clone());
         prop_oneof![
@@ -234,7 +248,7 @@ fn expr() -> impl Strategy<Value = Expr> {
                 .prop_map(|(expr, array)| ExprKind::EqAny { expr, array }),
             (
                 option::of(inner.clone()),
-                vec(two, 1..3),
+                vec(two.clone(), 1..3),
                 option::of(inner.clone())
             )
                 .prop_map(|(operand, branches, otherwise)| ExprKind::Case {
@@ -243,14 +257,29 @@ fn expr() -> impl Strategy<Value = Expr> {
                     otherwise,
                 }),
             (inner.clone(), ty()).prop_map(|(expr, ty)| ExprKind::Cast { expr, ty }),
-            vec(inner.clone(), 1..3).prop_map(|args| ExprKind::Call {
-                function: Function::Coalesce,
-                args,
+            (two.clone(), inner.clone(), any::<bool>()).prop_map(|((expr, low), high, negated)| {
+                ExprKind::Between {
+                    expr,
+                    low,
+                    high,
+                    negated,
+                }
             }),
-            vec(inner.clone(), 3).prop_map(|args| ExprKind::Call {
-                function: Function::JsonbSet,
-                args,
-            }),
+            (two.clone(), any::<bool>(), any::<bool>()).prop_map(
+                |((expr, pattern), ignores_case, negated)| ExprKind::Like {
+                    expr,
+                    pattern,
+                    ignores_case,
+                    negated,
+                }
+            ),
+            (select(Function::ALL), vec(inner.clone(), 1..4)).prop_filter_map(
+                "a call with its arguments",
+                |(function, args)| {
+                    let fits = function.takes(args.len()).1;
+                    fits.then_some(ExprKind::Call { function, args })
+                }
+            ),
             (
                 select(vec!["count", "latest_by_position", "my_fold"]),
                 option::of(inner)
@@ -402,15 +431,23 @@ fn read() -> impl Strategy<Value = Select> {
         projected(),
         query(),
         option::of(position.clone()),
+        option::of(position.clone()),
+        any::<bool>(),
+        option::of(expr()),
         option::of(position),
     )
-        .prop_map(|(projected, ordered, as_of, min_position)| Select {
-            as_of,
-            min_position,
-            order_by: ordered.order_by,
-            limit: ordered.limit,
-            ..projected
-        })
+        .prop_map(
+            |(projected, ordered, as_of, min_position, distinct, having, offset)| Select {
+                distinct,
+                having,
+                offset,
+                as_of,
+                min_position,
+                order_by: ordered.order_by,
+                limit: ordered.limit,
+                ..projected
+            },
+        )
 }
 
 fn projection() -> impl Strategy<Value = Statement> {

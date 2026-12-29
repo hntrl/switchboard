@@ -502,6 +502,7 @@ impl Planner {
             filter: None,
             order_by: Vec::new(),
             limit: None,
+            offset: 0,
         };
         self.node(&events, &on)
     }
