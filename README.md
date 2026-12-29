@@ -1,6 +1,6 @@
 # Switchboard
 
-Build event-driven agents. A check fails and Codex starts on the fix. Codex pushes and Claude starts the review. Each can look up what happened before.
+Build event-driven agents. When something happens, the right agent starts on its own. A check fails and Codex fixes it. Codex pushes and Claude reviews. Each can look up what happened before.
 
 Underneath is one ordered log with one SQL interface. Producers attach, subscriptions route keyed events to typed targets that workers serve by lease, and projections keep durable state.
 

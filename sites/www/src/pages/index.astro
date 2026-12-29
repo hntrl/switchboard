@@ -8,7 +8,7 @@ import Base from "../layouts/Base.astro";
 import { GITHUB, pageUrl, siteUrl } from "../lib/links.ts";
 
 const description =
-  "A check fails and Codex starts on the fix. Codex pushes and Claude starts the review. Switchboard starts the right agent when something happens, and lets it look up what happened before.";
+  "When something happens, the right agent starts on its own. A check fails and Codex fixes it. Codex pushes and Claude reviews. Each can look up what happened before.";
 ---
 
 <Base title="Switchboard: build event-driven agents" {description} home>
@@ -21,8 +21,8 @@ const description =
             Build <span class="whitespace-nowrap">event-driven</span> agents
           </h1>
           <p class="mt-5 max-w-[27rem] text-lg leading-7 md:max-w-[20rem] md:text-base md:leading-6 lg:mt-7 lg:max-w-[27rem] lg:text-xl lg:leading-8">
-            A check fails and Codex starts on the fix. Codex pushes and Claude starts the review.
-            You don't pass anything on, and each can look up what happened before.
+            When something happens, the right agent starts on its own. A check fails and Codex fixes
+            it. Codex pushes and Claude reviews. Each can look up what happened before.
           </p>
           <div class="mt-6 flex flex-wrap gap-3 lg:mt-8">
             <a href={pageUrl("guide/getting-started")} class="button button-ink">
