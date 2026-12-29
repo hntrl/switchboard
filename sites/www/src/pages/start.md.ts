@@ -15,7 +15,7 @@ You're helping someone set up Switchboard, which is for building event-driven ag
 
 1. Read [Getting started](${markdownUrl("guide/getting-started")}) and follow it: run the server, then connect this client to it.
 2. Read the server's MCP instructions, or skills/switchboard/SKILL.md in the source, before you write any SQL. The dialect looks like Postgres, but it's a small language of its own.
-3. Ask what should happen on which events. Then create the event types, targets and subscriptions for it. [Workers](${markdownUrl("workers/overview")}) says how to run Codex, Claude or LangGraph on them.
+3. Ask what should happen on which events. Then create the event types, targets and subscriptions for it. [Workers](${markdownUrl("workers/overview")}) says how to run Codex, Claude, Pi or LangGraph on them.
 
 Ask before you run a worker. It starts agents that can change files, with the login of whoever runs it.
 

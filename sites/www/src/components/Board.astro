@@ -7,10 +7,17 @@
 const agents = [
   { harness: "Codex", target: "ci_fixer", color: "#ff9a26", waiting: 3, event: 412, attempt: 1 },
   { harness: "Claude", target: "reviewer", color: "#d62c1c", waiting: 6, event: 407, attempt: 2 },
-  { harness: "LangGraph", target: "triage", color: "#0e0f16", waiting: 2, event: 415, attempt: 1 },
   {
-    harness: "Claude",
-    target: "support_agent",
+    harness: "LangGraph",
+    target: "call_notes",
+    color: "#0e0f16",
+    waiting: 2,
+    event: 415,
+    attempt: 1,
+  },
+  {
+    harness: "Pi",
+    target: "triager",
     color: "#1c45e6",
     waiting: 4,
     event: 411,
