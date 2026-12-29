@@ -1,10 +1,11 @@
 //! Target types, targets and subscriptions in the catalog.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
 
-use crate::ast::{self, DeliverTo, InsertValue, Name, OptionDef, Run, Statement};
+use crate::ast::{self, DeliverTo, InsertValue, Name, OptionDef, OptionValue, Statement};
 use crate::bind::{self, constant};
 use crate::bound::{self, View};
 use crate::catalog::{Catalog, Change, EventType, Projection};
@@ -33,10 +34,19 @@ pub struct Subscription {
     pub max_attempts: u32,
     pub deliver_to: String,
     pub options: Options,
+    /// The options that aren't constants, each with the column of the event that has its value.
+    pub option_columns: BTreeMap<String, String>,
     pub from_position: Option<u64>,
     /// The key that `DELIVER TO CURRENT` delivers to, of the subscription it was first a key
     /// of. All of this one's events go there.
-    pub origin: Option<Run>,
+    pub origin: Option<Origin>,
+}
+
+/// A key of a subscription.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub subscription: String,
+    pub key: String,
 }
 
 impl Subscription {
@@ -46,22 +56,36 @@ impl Subscription {
         origin.map_or(&self.name, |origin| &origin.subscription)
     }
 
-    /// Its query and key, against `catalog` as it is now.
+    /// The options it sets, to a constant or from a column.
+    fn set(&self) -> Vec<&String> {
+        self.options
+            .keys()
+            .chain(self.option_columns.keys())
+            .collect()
+    }
+
+    /// Its query, key and options, against `catalog` as it is now.
     pub fn bind(&self, catalog: &Catalog) -> Result<bound::Subscription> {
+        let defs = catalog.subscription_options(&self.deliver_to).iter();
+        let options = defs.filter_map(|def| {
+            let column = self.option_columns.get(&def.name.value)?;
+            Some((def, column.as_str().into()))
+        });
+        let options: Vec<(&OptionDef, Name)> = options.collect();
         if let Some(origin) = &self.origin {
             let key = Const::Text(origin.key.clone());
             let key = bound::Expr::new(bound::ExprKind::Const(key), Type::Text);
             return Ok(bound::Subscription {
                 key: vec![key],
-                ..bind::subscription(catalog, &self.query, &[])?
+                ..bind::subscription(catalog, &self.query, &[], &options)?
             });
         }
-        let key: Vec<Name> = self
+        let names: Vec<Name> = self
             .partition_by
             .iter()
             .map(|n| n.as_str().into())
             .collect();
-        bind::subscription(catalog, &self.query, &key)
+        bind::subscription(catalog, &self.query, &names, &options)
     }
 
     /// The payload of the catalog event that records it.
@@ -73,6 +97,7 @@ impl Subscription {
             "partition_by": self.partition_by,
             "deliver_to": self.deliver_to,
             "options": self.options,
+            "option_columns": self.option_columns,
             "coalesce_after": self.coalesce_after.map(interval),
             "max_attempts": self.max_attempts,
             "from_position": self.from_position,
@@ -106,10 +131,11 @@ impl Subscription {
             max_attempts: data["max_attempts"].as_u64()?.try_into().ok()?,
             deliver_to: text("deliver_to")?,
             options: data["options"].as_object()?.clone(),
+            option_columns: serde_json::from_value(data["option_columns"].clone()).ok()?,
             from_position: data["from_position"].as_u64(),
             origin: text("origin")
                 .zip(text("origin_key"))
-                .map(|(subscription, key)| Run { subscription, key }),
+                .map(|(subscription, key)| Origin { subscription, key }),
         })
     }
 }
@@ -139,6 +165,22 @@ impl Catalog {
                 false => unknown("subscription", name, known),
             }
         })
+    }
+
+    /// What a subscription to `target` can set.
+    fn subscription_options(&self, target: &str) -> &[OptionDef] {
+        &self.target_types[&self.targets[target].ty].subscription_options
+    }
+
+    /// Every option of a delivery to `target`, where `options` are the ones that are set.
+    pub fn delivery_options(&self, target: &str, options: &Options) -> Result<Json, String> {
+        let defs = self.subscription_options(target);
+        match unset(defs, &options.keys().collect::<Vec<_>>()) {
+            Some(name) => Err(format!(
+                "the option `{name}` has to be set, and its column is NULL"
+            )),
+            None => Ok(filled(defs, options)),
+        }
     }
 
     pub fn subscriptions(&self) -> impl Iterator<Item = &Arc<Subscription>> {
@@ -260,13 +302,13 @@ impl Catalog {
             still_fits(
                 &current.target_options,
                 &new.target_options,
-                &target.options,
+                &target.options.keys().collect::<Vec<_>>(),
             )
             .map_err(|problem| breaks("target", &target.name, &problem, name.at))?;
             let users = self.subscriptions.values();
             for user in users.filter(|s| s.deliver_to == target.name) {
                 let (old, new) = (&current.subscription_options, &new.subscription_options);
-                still_fits(old, new, &user.options)
+                still_fits(old, new, &user.set())
                     .map_err(|problem| breaks("subscription", &user.name, &problem, name.at))?;
             }
         }
@@ -274,7 +316,7 @@ impl Catalog {
     }
 
     fn subscribed(&self, new: &ast::Subscription) -> Result<Subscription> {
-        bind::subscription(self, &new.query, &new.partition_by)?;
+        bind::subscription(self, &new.query, &new.partition_by, &[])?;
         for (n, name) in new.partition_by.iter().enumerate() {
             if new.partition_by[..n].contains(name) {
                 return Err(Diagnostic::new(
@@ -294,23 +336,59 @@ impl Catalog {
             }
             DeliverTo::Current(Some(run)) => {
                 let running = self.subscription(&run.subscription.as_str().into())?;
-                let origin = running.origin.as_ref().unwrap_or(run);
+                let origin = running.origin.clone().unwrap_or_else(|| Origin {
+                    subscription: run.subscription.clone(),
+                    key: run.key.clone(),
+                });
                 let target = &self.targets[&running.deliver_to];
-                (target, running.options.clone(), Some(origin.clone()))
+                (target, run.options.clone(), Some(origin))
             }
         };
-        let defs = &self.target_types[&target.ty].subscription_options;
-        Ok(Subscription {
+        let defs = self.subscription_options(&target.name);
+        let mut options = inherited;
+        // An ALTER since the run started can have moved its subscription to another target.
+        options.retain(|name, _| defs.iter().any(|def| def.name.value == *name));
+        let mut columns = Vec::new();
+        for (def, value) in declared(defs, &new.options)? {
+            match value {
+                OptionValue::Constant(value) => set(&mut options, def, value)?,
+                OptionValue::Column(column) => {
+                    options.shift_remove(&def.name.value);
+                    columns.push((def, column.clone()));
+                }
+            }
+        }
+        bind::subscription(self, &new.query, &new.partition_by, &columns)?;
+        if new.coalesce_after.is_some()
+            && let Some((def, column)) = columns.iter().find(|(_, c)| !new.partition_by.contains(c))
+        {
+            return Err(Diagnostic::new(
+                format!(
+                    "`{}` can't use `{column}`: with COALESCE AFTER, one delivery can have \
+                     several values of it",
+                    def.name
+                ),
+                column.at,
+            )
+            .hint("only a PARTITION BY column is the same for all of a delivery's events"));
+        }
+        let columns = columns.iter();
+        let subscription = Subscription {
             name: new.name.value.clone(),
             query: new.query.clone(),
             partition_by: new.partition_by.iter().map(|n| n.value.clone()).collect(),
             coalesce_after: new.coalesce_after,
             max_attempts: new.max_attempts,
             deliver_to: target.name.clone(),
-            options: options(defs, inherited, &new.options, new.name.at)?,
+            options,
+            option_columns: columns
+                .map(|(def, column)| (def.name.value.clone(), column.value.clone()))
+                .collect(),
             from_position: new.from_position,
             origin,
-        })
+        };
+        has_required(defs, &subscription.set(), new.name.at)?;
+        Ok(subscription)
     }
 
     /// The part of `view` that the catalog holds.
@@ -372,10 +450,9 @@ impl Catalog {
             }
             View::Subscriptions => {
                 let row = |subscription: &Arc<Subscription>| {
-                    let target = &self.targets[&subscription.deliver_to];
-                    let defs = &self.target_types[&target.ty].subscription_options;
+                    let defs = self.subscription_options(&subscription.deliver_to);
                     let quiet = subscription.coalesce_after;
-                    let origin = |part: fn(&Run) -> &String| {
+                    let origin = |part: fn(&Origin) -> &String| {
                         let origin = subscription.origin.as_ref();
                         origin.map_or(Const::Null, |origin| text(part(origin)))
                     };
@@ -387,6 +464,7 @@ impl Catalog {
                         Const::Int(subscription.max_attempts.into()),
                         text(&subscription.deliver_to),
                         Const::Json(filled(defs, &subscription.options)),
+                        Const::Json(json!(subscription.option_columns)),
                         origin(|origin| &origin.subscription),
                         origin(|origin| &origin.key),
                     ]
@@ -404,6 +482,19 @@ fn options(
     given: &[(Name, InsertValue)],
     at: Option<Location>,
 ) -> Result<Options> {
+    for (def, value) in declared(defs, given)? {
+        set(&mut options, def, value)?;
+    }
+    has_required(defs, &options.keys().collect::<Vec<_>>(), at)?;
+    Ok(options)
+}
+
+/// What `given` sets, each with its option in `defs`.
+fn declared<'a, T>(
+    defs: &'a [OptionDef],
+    given: &'a [(Name, T)],
+) -> Result<Vec<(&'a OptionDef, &'a T)>> {
+    let mut found = Vec::new();
     for (n, (name, value)) in given.iter().enumerate() {
         if given[..n].iter().any(|(other, _)| other == name) {
             return Err(Diagnostic::new(format!("`{name}` is set twice"), name.at));
@@ -418,17 +509,27 @@ fn options(
                 ),
             );
         };
-        match typed(def, value)? {
-            Some(value) => drop(options.insert(name.value.clone(), value)),
-            None => drop(options.shift_remove(&name.value)),
-        }
+        found.push((def, value));
     }
-    match unset(defs, &options) {
+    Ok(found)
+}
+
+fn set(options: &mut Options, def: &OptionDef, value: &InsertValue) -> Result<()> {
+    let name = &def.name.value;
+    match typed(def, value)? {
+        Some(value) => drop(options.insert(name.clone(), value)),
+        None => drop(options.shift_remove(name)),
+    }
+    Ok(())
+}
+
+fn has_required(defs: &[OptionDef], set: &[&String], at: Option<Location>) -> Result<()> {
+    match unset(defs, set) {
         Some(name) => Err(Diagnostic::new(
             format!("the option `{name}` has to be set"),
             at,
         )),
-        None => Ok(options),
+        None => Ok(()),
     }
 }
 
@@ -440,12 +541,12 @@ fn typed(def: &OptionDef, value: &InsertValue) -> Result<Option<Json>> {
     Ok(value.to_json())
 }
 
-/// A required option that `options` leaves out.
-fn unset<'a>(defs: &'a [OptionDef], options: &Options) -> Option<&'a Name> {
+/// A required option that isn't in `set`.
+fn unset<'a>(defs: &'a [OptionDef], set: &[&String]) -> Option<&'a Name> {
     let mut required = defs
         .iter()
         .filter(|def| def.not_null && def.default.is_none());
-    let missing = required.find(|def| !options.contains_key(&def.name.value));
+    let missing = required.find(|def| !set.contains(&&def.name.value));
     missing.map(|def| &def.name)
 }
 
@@ -484,18 +585,18 @@ fn check_defs(defs: &[OptionDef]) -> Result<()> {
     Ok(())
 }
 
-/// Fails unless `options`, set under `old`, mean the same under `new`.
-fn still_fits(old: &[OptionDef], new: &[OptionDef], options: &Options) -> Result<(), String> {
+/// Fails unless the options in `set`, which are `old`'s, mean the same under `new`.
+fn still_fits(old: &[OptionDef], new: &[OptionDef], set: &[&String]) -> Result<(), String> {
     let ty = |defs: &[OptionDef], name: &str| {
         defs.iter()
             .find(|def| def.name.value == name)
             .map(|def| def.ty)
     };
-    let changed = options.keys().find(|name| ty(old, name) != ty(new, name));
+    let changed = set.iter().find(|name| ty(old, name) != ty(new, name));
     if let Some(name) = changed {
         return Err(format!("it sets `{}`, which would change", ident(name)));
     }
-    match unset(new, options) {
+    match unset(new, set) {
         Some(name) => Err(format!("it doesn't set `{name}`, which would be NOT NULL")),
         None => Ok(()),
     }

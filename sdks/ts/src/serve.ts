@@ -17,21 +17,13 @@ export type Target = z.infer<typeof Target>;
 
 export interface Subscription {
   name: string;
-  /**
-   * The subscription its keys belong to: itself, unless it was made with `DELIVER TO CURRENT`.
-   * A key has one session per origin.
-   */
-  origin: string;
-  options: Row;
   target: Target;
 }
 
 /** A row of `system.subscriptions`. */
 const Listed = z.object({
   name: z.string(),
-  options: Row,
   deliver_to: z.string(),
-  origin: z.string().nullable(),
 });
 
 const Change = z.object({ _position: z.number() });
@@ -116,7 +108,7 @@ async function subscriptions(
   { type, targets }: ServeOptions,
 ): Promise<Map<string, Subscription>> {
   // Before the targets, so none is paired with options its target had before it was made.
-  const query = "SELECT name, options, deliver_to, origin FROM system.subscriptions";
+  const query = "SELECT name, deliver_to FROM system.subscriptions";
   const listed = await all(layer, query, Listed);
   const served = new Map<string, Target>();
   for (const target of await all(layer, "SELECT name, type, options FROM system.targets", Target)) {
@@ -125,9 +117,9 @@ async function subscriptions(
     }
   }
   const found = new Map<string, Subscription>();
-  for (const { name, options, deliver_to, origin } of listed) {
+  for (const { name, deliver_to } of listed) {
     const target = served.get(deliver_to);
-    if (target) found.set(name, { name, origin: origin ?? name, options, target });
+    if (target) found.set(name, { name, target });
   }
   return found;
 }
@@ -278,7 +270,8 @@ class Held {
   }
 }
 
-function orAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {
+/** What `work` comes to, unless `signal` aborts first. */
+export function orAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });

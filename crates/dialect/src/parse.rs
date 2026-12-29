@@ -313,6 +313,22 @@ impl<'a, 'b> Grammar<'a, 'b> {
 
     /// `(name = value, …)`
     fn options(&mut self) -> Result<Vec<(Name, InsertValue)>> {
+        self.settings(Self::insert_value)
+    }
+
+    /// A constant, or a column of the event.
+    fn option_value(&mut self) -> Result<OptionValue> {
+        let next = self.peek();
+        let word = unquoted(&next);
+        let is_constant = matches!(word.as_deref(), Some("TRUE" | "FALSE" | "NULL" | "ARRAY"));
+        if matches!(next.token, Token::Word(_)) && !is_constant {
+            return self.column_name().map(OptionValue::Column);
+        }
+        self.insert_value().map(OptionValue::Constant)
+    }
+
+    /// `(name = …, …)`, where `value` reads what follows each `=`.
+    fn settings<T>(&mut self, value: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<(Name, T)>> {
         self.expect(&Token::LParen, "`(`")?;
         let options = self.comma_separated(|grammar| {
             let at = grammar.at();
@@ -328,7 +344,7 @@ impl<'a, 'b> Grammar<'a, 'b> {
                 .hint("`WITH (…)` holds only the target type's SUBSCRIPTION OPTIONS"));
             }
             grammar.expect(&Token::Eq, "`=`")?;
-            Ok((name, grammar.insert_value()?))
+            Ok((name, value(grammar)?))
         })?;
         self.expect(&Token::RParen, "`,` or `)`")?;
         Ok(options)
@@ -479,7 +495,7 @@ impl<'a, 'b> Grammar<'a, 'b> {
                     });
                 }
                 "WITH" => {
-                    options = Some(self.options()?);
+                    options = Some(self.settings(Self::option_value)?);
                 }
                 _ if is_new => {
                     self.expect_word("POSITION")?;

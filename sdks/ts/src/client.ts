@@ -28,6 +28,10 @@ const Lease = z
     /** For the run this delivery starts: see `mcp`. */
     token: z.string(),
     key: z.string(),
+    /** The subscription the key belongs to. It's another one after `DELIVER TO CURRENT`. */
+    origin: z.string(),
+    /** What the subscription's `WITH` comes to for these events, and defaults for the rest. */
+    options: Row,
     attempt: z.number(),
     leased_until: z.string(),
     /** Where each event is in the log. A redelivery starts with the same ones. */

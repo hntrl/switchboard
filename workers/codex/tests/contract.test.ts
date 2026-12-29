@@ -85,6 +85,22 @@ test("a run's statements are its own, and CURRENT is its thread", async (t) => {
   ]);
 });
 
+test("subscriptions that name one thread take turns in it", async (t) => {
+  const { layer, turns } = await serving(t, "named");
+  for (const name of ["one", "two"]) {
+    await layer.runStatement(
+      `CREATE SUBSCRIPTION ${name} AS SELECT pr, name FROM check.failed
+       DELIVER TO fixer WITH (prompt = 'Fix it.', thread_id = 'ci')`,
+    );
+  }
+  await fail(layer, 1, "lint");
+  await settled(layer, 2);
+  assert.deepEqual(
+    turns().map(({ prompts }) => prompts.length),
+    [1, 2],
+  );
+});
+
 test("a failed turn is tried again on its thread", async (t) => {
   const { layer, turns } = await serving(t, "retry");
   await layer.runStatement(subscribe("fail once"));

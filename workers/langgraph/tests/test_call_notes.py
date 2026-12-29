@@ -4,11 +4,10 @@ import asyncio
 import os
 import signal
 import sys
+from uuid import NAMESPACE_URL, uuid5
 
 from langgraph_sdk import get_client
 from switchboard_sdk import Switchboard
-
-from switchboard_langgraph import thread_id
 
 CALLS = """
 CREATE EVENT gong.transcript.created VERSION 1 (call_id TEXT NOT NULL, text TEXT);
@@ -54,7 +53,7 @@ async def test_a_transcript_reaches_its_calls_thread(layer_url: str, url: str) -
 
         client = get_client(url=url, api_key=None)
         for call, said in {"42": ["hello", "hello again"], "43": ["hi"]}.items():
-            thread = str(thread_id("call_notes", call))
+            thread = str(uuid5(uuid5(NAMESPACE_URL, "switchboard:call_notes"), call))
             events = (await client.threads.get(thread))["values"]["events"]
             assert [event["text"] for event in events] == said
             assert len(await client.runs.list(thread)) == len(said)

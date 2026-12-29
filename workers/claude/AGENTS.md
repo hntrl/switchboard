@@ -9,7 +9,7 @@ Postgres.
 | Switchboard | Claude |
 | --- | --- |
 | a target | a directory (`repo_path`), `allowed_tools`, a `permission_mode` and a `model` |
-| a key of a subscription | a session, `uuid5(uuid5(NAMESPACE_URL, "switchboard:<origin>"), key)`, created if missing. The origin is the subscription, or the one whose run made it with `DELIVER TO CURRENT` |
+| the SDK's `threadId(lease)`, from the option `thread_id` or else the key | the session with that id, created if missing |
 | a delivery | a query: the subscription's `prompt`, then the events as JSON |
 | the lease's token | a header of the `switchboard` MCP server, mounted for that query |
 | the query succeeds | ack |
@@ -23,6 +23,7 @@ Postgres.
 - **Nobody's there to approve anything.** By default `permission_mode` is `dontAsk`, which refuses
   what `allowed_tools` and the directory's own settings don't allow. The layer's tool is always
   allowed.
+- **One query at a time in a session**, within one process: `Turns` in sdks/ts. Claude doesn't check.
 - **One query at a time per subscription** by default, as they'd all share the same `repo_path`.
 
 ## Tests

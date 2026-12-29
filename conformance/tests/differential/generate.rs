@@ -194,7 +194,8 @@ impl Generator {
             let key = if self.chance(15) {
                 " DELIVER TO CURRENT".to_owned()
             } else {
-                format!("{key} DELIVER TO t")
+                let options = ["", " WITH (prompt = 'it')", " WITH (prompt = o)"];
+                format!("{key} DELIVER TO t{}", self.pick(&options))
             };
             let start = if self.chance(70) {
                 format!(" FROM POSITION {}", self.rng.u32(0..20))

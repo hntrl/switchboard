@@ -11,6 +11,9 @@ CREATE SUBSCRIPTION fix_ci AS
   DELIVER TO fixer WITH (prompt = 'Fix it.')
   PARTITION BY repo, number COALESCE AFTER 2 MINUTES FROM POSITION 12;
 
+CREATE SUBSCRIPTION fix_ci AS SELECT * FROM log PARTITION BY repo, number
+  DELIVER TO fixer WITH (thread_id = repo, prompt = 'Fix it.', "array" = "null");
+
 ALTER SUBSCRIPTION fix_ci AS SELECT * FROM log MAX ATTEMPTS 3 DELIVER TO fixer;
 
 CREATE SUBSCRIPTION watch AS SELECT * FROM log DELIVER TO current;

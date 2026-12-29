@@ -4,19 +4,18 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from typing import Any
-from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
 from langgraph_sdk import get_client
 from langgraph_sdk.client import LangGraphClient
-from switchboard_sdk import Lease, Subscription
+from switchboard_sdk import Lease, Subscription, thread_id
 
 logger = logging.getLogger("switchboard_langgraph")
 
 TARGET_TYPE = """
 CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 1
   TARGET OPTIONS (deployment_url TEXT NOT NULL, assistant TEXT NOT NULL)
-  SUBSCRIPTION OPTIONS (input_map JSONB)
+  SUBSCRIPTION OPTIONS (input_map JSONB, thread_id TEXT)
 """
 
 POSITIONS = "switchboard_positions"
@@ -28,11 +27,6 @@ PATIENCE = 300.0
 
 class RunFailed(Exception):
     """A run ended in anything but success."""
-
-
-def thread_id(subscription: str, key: str) -> UUID:
-    """The key's thread. Derived, so nothing has to be stored."""
-    return uuid5(uuid5(NAMESPACE_URL, f"switchboard:{subscription}"), key)
 
 
 def run_input(input_map: Any, events: list[dict[str, Any]]) -> Any:
@@ -85,7 +79,7 @@ class Worker:
 
     async def _run(self, subscription: Subscription, lease: Lease) -> None:
         client = self._client(subscription.target.options["deployment_url"])
-        thread = str(thread_id(subscription.origin, lease.key))
+        thread = thread_id(lease)
         about = {"switchboard_subscription": subscription.name, "switchboard_key": lease.key}
         await client.threads.create(thread_id=thread, if_exists="do_nothing", metadata=about)
 
@@ -115,7 +109,7 @@ class Worker:
         run = await client.runs.create(
             thread,
             subscription.target.options["assistant"],
-            input=run_input(subscription.options["input_map"], [event for _, event in left]),
+            input=run_input(lease.options["input_map"], [event for _, event in left]),
             metadata={**about, POSITIONS: [position for position, _ in left]},
             multitask_strategy="enqueue",
         )

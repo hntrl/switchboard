@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use switchboard_compiler as compiler;
 use switchboard_dialect::ast::Run;
-use switchboard_dialect::bound::Select;
+use switchboard_dialect::bound;
 use tokio_postgres::types::ToSql;
 
 use crate::error::{Error, Result};
@@ -26,6 +26,8 @@ const LAYER: &str = "switchboard";
 /// for less.
 const FORGET_AFTER: &str = "interval '1 hour'";
 
+type Object = Map<String, Value>;
+
 /// One delivery: a key's next events, held by one worker.
 #[derive(Debug, Clone)]
 pub struct Lease {
@@ -33,13 +35,17 @@ pub struct Lease {
     /// For the run the delivery starts. It shows which delivery that is, and can't end it.
     pub token: String,
     pub key: String,
+    /// The subscription the key belongs to. It's another one after `DELIVER TO CURRENT`.
+    pub origin: String,
+    /// Every option of the subscription, as it is for these events.
+    pub options: Value,
     /// 1 the first time these events are delivered.
     pub attempt: i32,
     pub leased_until: Timestamp,
     /// Where the events are in the log. A redelivery has the same ones first.
     pub positions: Vec<i64>,
     /// What the subscription's query selects from each, in `_position` order.
-    pub events: Vec<Map<String, Value>>,
+    pub events: Vec<Object>,
 }
 
 /// What a lease's token stands for.
@@ -68,15 +74,8 @@ impl Store {
         let problem = self.route(&tx, subscription).await?;
         // Read once its row is held, so an ALTER can't come between it and the queue.
         let definition = subscriptions::subscription(&self.catalog, &tx, subscription).await?;
-        let origin = definition.origin().to_owned();
-        // Subscriptions that share keys take turns here, so each sees what the last one leased.
-        let sql = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
-        tx.execute(sql, &[&origin]).await?;
         let folded = self.catalog.current(&tx).await?;
-        let sharing = folded.catalog.subscriptions();
-        let sharing = sharing.filter(|other| other.origin() == origin);
-        let sharing: Vec<&str> = sharing.map(|other| other.name.as_str()).collect();
-        let query = definition.bind(&folded.catalog)?.query;
+        let bound = definition.bind(&folded.catalog)?;
         saw(&tx, worker, &definition.deliver_to).await?;
         let quiet = definition.coalesce_after.map(f64::from);
         let taken = tx
@@ -89,9 +88,6 @@ impl Store {
                  AND next IS NOT NULL AND lease IS NULL AND NOT parked \
                  AND ($4::float8 IS NULL \
                  OR last_event <= clock_timestamp() - $4 * interval '1 second') \
-                 AND NOT EXISTS (SELECT FROM subscription_keys AS shared \
-                 WHERE shared.subscription = ANY($6) AND shared.key = waiting.key \
-                 AND shared.lease IS NOT NULL) \
                  ORDER BY next LIMIT $5 FOR UPDATE SKIP LOCKED) AS free \
                  WHERE held.subscription = $1 AND held.key = free.key \
                  RETURNING held.key, lease, leased_until, attempts, token",
@@ -101,7 +97,6 @@ impl Store {
                     &duration.as_secs_f64(),
                     &quiet,
                     &i64::from(limit),
-                    &sharing,
                 ],
             )
             .await?;
@@ -113,6 +108,8 @@ impl Store {
                 id: row.get(1),
                 token: row.get(4),
                 key: row.get(0),
+                origin: definition.origin().to_owned(),
+                options: Value::Null,
                 attempt: attempts + 1,
                 leased_until: row.get(2),
                 positions: Vec::new(),
@@ -126,13 +123,27 @@ impl Store {
             let positions: Vec<i64> = waiting.iter().map(|row| row.get(0)).collect();
             let sql = "UPDATE subscription_keys SET leased_through = $2 WHERE lease = $1";
             tx.execute(sql, &[&lease.id, &positions.last()]).await?;
-            match deliver(&tx, &query, &positions).await? {
-                Ok(events) => leases.push(Lease {
-                    positions,
-                    events,
-                    ..lease
-                }),
-                // Its own events can't be read, so only this key stops.
+            let delivered = deliver(&tx, &bound, &positions).await?;
+            let delivered = delivered.and_then(|(events, values)| {
+                let mut set = definition.options.clone();
+                set.extend(values);
+                let options = folded
+                    .catalog
+                    .delivery_options(&definition.deliver_to, &set)?;
+                Ok((events, set, options))
+            });
+            match delivered {
+                Ok((events, set, options)) => {
+                    let sql = "UPDATE subscription_keys SET options = $2 WHERE lease = $1";
+                    tx.execute(sql, &[&lease.id, &Value::Object(set)]).await?;
+                    leases.push(Lease {
+                        options,
+                        positions,
+                        events,
+                        ..lease
+                    });
+                }
+                // It's about this key's own events, so only this key stops.
                 Err(problem) => fail(&tx, &lease.id, &problem).await?,
             }
         }
@@ -153,15 +164,19 @@ impl Store {
         let sql = "SELECT subscription, key, ARRAY(SELECT events.id \
                    FROM subscription_events AS delivered JOIN events USING (position) \
                    WHERE delivered.subscription = held.subscription AND delivered.key = held.key \
-                   AND position <= leased_through ORDER BY position) \
+                   AND position <= leased_through ORDER BY position), options \
                    FROM subscription_keys AS held WHERE token = $1 AND lease IS NOT NULL";
         let row = tx.query_opt(sql, &[&token]).await?;
         let row = row.ok_or(Error::LeaseEnded)?;
         let definition = subscriptions::subscription(&self.catalog, &tx, row.get(0)).await?;
+        let Value::Object(options) = row.get(3) else {
+            unreachable!("`take` stores an object");
+        };
         Ok(Running {
             run: Run {
                 subscription: row.get(0),
                 key: row.get(1),
+                options,
             },
             target: definition.deliver_to.clone(),
             events: row.get(2),
@@ -293,17 +308,25 @@ impl Store {
     }
 }
 
-/// The rows `query` selects at `positions`, or why it can't.
+/// What `subscription` selects at `positions`, with the options that get their value
+/// there, or why it can't.
 async fn deliver(
     tx: &Transaction<'_>,
-    query: &Select,
+    subscription: &bound::Subscription,
     positions: &[i64],
-) -> Result<Result<Vec<Map<String, Value>>, String>> {
+) -> Result<Result<(Vec<Object>, Object), String>> {
     let params: &[&(dyn ToSql + Sync)] = &[&positions];
     tx.batch_execute("SAVEPOINT deliver").await?;
-    let found = tx.query(&compiler::deliver(query), params).await;
+    let found = tx.query(&compiler::deliver(subscription), params).await;
     match found.map_err(Error::from) {
-        Ok(found) => Ok(Ok(statements::rows(query, &found)?)),
+        Ok(found) => {
+            let query = &subscription.query;
+            let options = match found.last().map(|row| row.get(query.outputs.len())) {
+                Some(Value::Object(options)) => options,
+                _ => Map::new(),
+            };
+            Ok(Ok((statements::rows(query, &found)?, options)))
+        }
         Err(Error::Rejected(problem)) => {
             tx.batch_execute("ROLLBACK TO SAVEPOINT deliver").await?;
             Ok(Err(problem.message))

@@ -230,6 +230,7 @@ impl View {
                 ("max_attempts", Type::Int),
                 ("deliver_to", Type::Text),
                 ("options", Type::Jsonb),
+                ("option_columns", Type::Jsonb),
                 ("origin", Type::Text),
                 ("origin_key", Type::Text),
                 ("error", Type::Text),
@@ -261,6 +262,8 @@ impl View {
 pub struct Subscription {
     pub query: Select,
     pub key: Vec<Expr>,
+    /// The options that get their value from the event.
+    pub options: Vec<(String, Expr)>,
 }
 
 /// An event type read at one version: events written at it, and earlier ones upcast to it.

@@ -3,7 +3,7 @@ title: LangGraph
 description: Run an assistant on a LangGraph deployment, with a thread for each key and a run for each delivery.
 ---
 
-The LangGraph worker serves targets of type `langgraph`. Each key of a subscription gets a thread on your deployment, and each delivery is a run on it. The graph runs on the deployment, so the worker itself is light.
+The LangGraph worker serves targets of type `langgraph`. Each key of a subscription gets a thread on your deployment, unless the subscription [names one](overview.md#threads), and each delivery is a run on it. The graph runs on the deployment, so the worker itself is light.
 
 ## Start the worker
 
@@ -50,6 +50,7 @@ CREATE SUBSCRIPTION triage_prs AS
 | `deployment_url` | `OPTIONS` | where the deployment is. `langgraph dev` is at `http://127.0.0.1:2024`. Required |
 | `assistant` | `OPTIONS` | a graph's name or an assistant's id. Required |
 | `input_map` | `WITH` | the run's input, as a template |
+| `thread_id` | `WITH` | [the thread](overview.md#threads) to run on. One for each key by default |
 
 ## Shape the input
 
@@ -66,6 +67,7 @@ With `COALESCE AFTER`, a delivery can hold several events, and `"$title"` sees o
 
 ## How runs behave
 
+- **Runs on one thread queue.** A run that something else started finishes first.
 - **An interrupt counts as success.** When the graph stops at `interrupt()`, the key moves on, and its next event starts a new run on that thread. The worker doesn't resume the interrupt.
 - **A failed run is a failed attempt.** The error says which run and thread it was.
 - **A redelivery doesn't repeat a run.** The worker looks for a run that already has the events. It waits for one that's still going, and starts a new one only for events that no run has succeeded on.

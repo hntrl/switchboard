@@ -64,10 +64,10 @@ CREATE SUBSCRIPTION comments_on_101 AS
   DELIVER TO CURRENT;
 ```
 
-`CURRENT` is the run's own target and key, so the comment goes to the same Codex thread. Then the run can end. Nothing waits in the meantime.
+`CURRENT` is the run's own target and thread, so the comment goes to the same Codex thread. Then the run can end. Nothing waits in the meantime.
 
-- The new subscription has the same `prompt` as the one that started the run, unless you set another one with `WITH`.
-- Both subscriptions share the key's lease, so a comment waits until a running delivery is done.
+- The new subscription has the options that the run had, such as its `prompt`, unless you set others with `WITH`.
+- A comment that arrives while the run is still going waits for its turn on the thread.
 - It lasts until someone drops it. Tell the agent to `DROP SUBSCRIPTION comments_on_101` once the pull request is merged.
 - Outside a run there's no current session, so `DELIVER TO CURRENT` is refused.
 

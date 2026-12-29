@@ -93,7 +93,7 @@ WHERE (data ->> 'number')::INT = 101;
 ## What you get
 
 - **One order.** Every event has a `_position` in a single log. There are no streams to choose between, and any filter returns events in order.
-- **One run at a time per key.** A key is leased to one worker, so two workers can't both start a session for the same pull request.
+- **One run at a time per key.** A key is leased to one worker, so two workers can't both take the same pull request.
 - **Failures that stay put.** A delivery that fails is tried again. A key that runs out of attempts parks, and the other keys go on.
 - **State you can rebuild.** A projection is a query kept up to date from the log. It can be read as it was at any earlier position, and each row says which events it came from.
 - **One interface.** People and agents use the same statements, through the same tool.

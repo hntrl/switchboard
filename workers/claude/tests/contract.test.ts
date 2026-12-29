@@ -5,7 +5,7 @@ import { type TestContext, test } from "node:test";
 import { type Switchboard, serve } from "@switchboard/sdk";
 import { connect, events, until } from "@switchboard/sdk/testing";
 
-import { TARGET_TYPE, Worker, sessionId } from "../src/index.js";
+import { TARGET_TYPE, Worker } from "../src/index.js";
 import { type Harness, LIVE, harness } from "./harness.js";
 
 /** A server with a target `fixer`, and a worker that serves it until the test ends. */
@@ -47,11 +47,6 @@ const settled = (layer: Switchboard, keys: number) =>
 test("the spec declares the same target type", () => {
   const spec = readFileSync(new URL("../../../../docs/spec.md", import.meta.url), "utf8");
   assert.ok(spec.includes(TARGET_TYPE));
-});
-
-test("a key's session id is derived, as the LangGraph worker derives its thread's", () => {
-  // Python's uuid5(uuid5(NAMESPACE_URL, "switchboard:fix"), "1").
-  assert.equal(sessionId("fix", "1"), "12f332f5-3215-596d-abdd-2dbc22ecd354");
 });
 
 test("a key is a session, and a delivery is a query", async (t) => {

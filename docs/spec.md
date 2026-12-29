@@ -142,7 +142,8 @@ alter_sub    = "ALTER" "SUBSCRIPTION" name "AS" events { clause } ;
 drop_sub     = "DROP" "SUBSCRIPTION" name ;
 clause       = "PARTITION" "BY" column { "," column }
              | "COALESCE" "AFTER" duration
-             | "MAX" "ATTEMPTS" integer | "DELIVER" "TO" ( name | "CURRENT" ) | "WITH" settings ;
+             | "MAX" "ATTEMPTS" integer | "DELIVER" "TO" ( name | "CURRENT" )
+             | "WITH" "(" name "=" ( value | column ) { "," name "=" ( value | column ) } ")" ;
 resume       = "RESUME" "KEY" name string ;
 skip         = "SKIP" "EVENT" name string "AT" integer ;
 duration     = integer ( "SECONDS" | "MINUTES" | "HOURS" | "DAYS" ) ;
@@ -259,7 +260,7 @@ CREATE SUBSCRIPTION support_threads AS
 | `COALESCE AFTER d` | deliver everything pending for a key as one batch, once the key has been quiet for `d`. A batch holds at most 1000 events, and the rest are the next one |
 | `MAX ATTEMPTS n` | failed deliveries before the key parks (default 5) |
 | `DELIVER TO t` / `DELIVER TO CURRENT` | a target, or the target and key of the run issuing the statement (see Lease tokens) |
-| `WITH (…)` | only the options the target type declares as `SUBSCRIPTION OPTIONS`, checked on create |
+| `WITH (…)` | only the options the target type declares as `SUBSCRIPTION OPTIONS`, each a constant or a column of the event, checked on create (see Options) |
 | `FROM POSITION n` | the first position a new subscription reads. It defaults to now, and `0` is the whole log. `ALTER SUBSCRIPTION` keeps each key's position, and a changed `WHERE` applies from there on |
 
 `ALTER SUBSCRIPTION` states the whole definition again, and a clause left out goes back to its default. It can't change `PARTITION BY`, because the keys would be different ones. A statement that would leave a subscription's query without a column it uses is refused.
@@ -270,12 +271,32 @@ A key is the `PARTITION BY` value, such as call 42. It's the unit of:
 
 - **Order:** a key's events are delivered one at a time, in log order.
 - **Exclusivity:** a key's lease goes to one worker at a time, so two workers can't both start a session for call 42.
-- **Identity:** the worker maps a key to its harness session.
+- **Identity:** a worker gives each key a harness session of its own, unless an option says which to use (see Threads).
 - **Failure:** a bad event parks only its key, and the other keys keep flowing.
 
 As text, a key is the column's value, or a JSON array when there are several columns. NULL is the empty string, and so is the key of a subscription without `PARTITION BY`. A key over 512 bytes is cut to its first 100 characters and a hash. The one event that stops every key is one the `WHERE` or `PARTITION BY` itself fails on, such as a cast of text that isn't a number: the subscription waits there, with the reason in `system.subscriptions`, until an `ALTER` gives it a query that works.
 
 Keys belong only to subscriptions. Events don't have them, and projections don't use them.
+
+### Options
+
+An option in `WITH` is a constant, or a column that the layer reads from the event for each delivery:
+
+```sql
+-- comments go to the thread that the app opened for the ticket
+CREATE EVENT support.comment.posted VERSION 1 (ticket TEXT NOT NULL, thread TEXT, body TEXT);
+
+CREATE SUBSCRIPTION ticket_comments AS
+  SELECT * FROM support.comment.posted
+  PARTITION BY ticket
+  DELIVER TO call_notes_agent
+  WITH (thread_id = thread);
+```
+
+- **A column** is found as in `PARTITION BY`: an output of the query first, then a column of the event. It has to have the option's type, which is checked on create.
+- **NULL** in the column is as if the option weren't set, so its default applies. If it's `NOT NULL` without one, the delivery is a failed attempt.
+- **With `COALESCE AFTER`** a delivery can hold several events, so an option can only use a `PARTITION BY` column, which has the same value in all of them.
+- **The layer gives an option no meaning.** The lease carries the values, and what they do is up to the worker.
 
 ### The worker protocol
 
@@ -291,7 +312,7 @@ Workers consume through a small non-SQL protocol, wrapped by the worker SDK. The
 
 Each call is one JSON-RPC request, POSTed to `/worker`. The `Switchboard-Caller` header names the worker, and `leased_by` shows it, so each process needs its own. Times are in seconds: `lease` and `duration` up to a day, and `wait` up to 30. `limit` goes up to 100.
 
-`take` returns `{"leases": [{lease, token, key, attempt, leased_until, positions, events}]}`, where `events` holds what the subscription's query selects, and `positions` where each one is in the log. `ack`, `extend` and `release` fail with code `-32001` once the lease has ended. An `ack` that arrives late still counts, unless the key has been freed already.
+`take` returns `{"leases": [{lease, token, key, origin, options, attempt, leased_until, positions, events}]}`, where `origin` is the subscription the key belongs to, `options` has a value for every option the target type declares, `events` holds what the subscription's query selects, and `positions` where each one is in the log. `ack`, `extend` and `release` fail with code `-32001` once the lease has ended. An `ack` that arrives late still counts, unless the key has been freed already.
 
 Delivery is at-least-once: ack after the work. A worker that acks immediately gets at-most-once. To make a side effect happen at most once, the agent records its intent as an event with a `UNIQUE` constraint, for example `agent.<id>.slack_post.requested` with `UNIQUE (in_reply_to)`. Whatever performs the post subscribes to that request. A redelivered run's second insert is rejected.
 
@@ -300,7 +321,7 @@ Delivery is at-least-once: ack after the work. A worker that acks immediately ge
 Every lease carries a **token**. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. The agent inside Codex, Claude or Pi then talks to the layer on its own connection, and that gives two things:
 
 - **Provenance.** The mounted tool adds `IN RESPONSE TO (leased event ids)` to the agent's inserts, after any ids the agent names itself, and `_appended_by` is the run's target. Every delivery of a key has the same name, so an `_id` the agent repeats on a redelivery is a duplicate. The layer's insert path never looks at leases.
-- **`DELIVER TO CURRENT`.** This resolves the token to the run's own `(target, key)`, so later events come back to the same session:
+- **`DELIVER TO CURRENT`.** This resolves the token to the run's own target, key and options, so later events come back to the same session:
 
 ```sql
 -- inside a Codex run fixing PR 9945
@@ -310,7 +331,7 @@ CREATE SUBSCRIPTION watch_9945 AS
   DELIVER TO CURRENT;
 ```
 
-Such a subscription has one key, the run's own, so it takes no `PARTITION BY`. It starts with the `WITH` options of the run's subscription, and its own `WITH` replaces the ones it names. The two share the key's lease: neither delivers while the other's delivery is running, so a session never has two runs at once. `origin` and `origin_key` in `system.subscriptions` say whose key it is, and stay the same when a run it starts creates another one. It goes on until someone drops it.
+Such a subscription has one key, the run's own, so it takes no `PARTITION BY`. It starts with the options the run was delivered with, and its own `WITH` replaces the ones it names. Each has its own lease, so the thread takes their deliveries in turn, as with any two subscriptions that share one. `origin` and `origin_key` in `system.subscriptions` say whose key it is, and stay the same when a run it starts creates another one. It goes on until someone drops it.
 
 A token is the `Switchboard-Token` header of a request to `/mcp`. It works while its lease lasts, and it can't ack, extend or release that lease. It's checked at the start of each call: once the lease has ended, a call with the token is refused, so a run that lost its key can't go on writing as if it still had it.
 
@@ -340,20 +361,20 @@ Targets copy the shape of Postgres foreign data wrappers. There, a wrapper is th
 ```sql
 CREATE TARGET TYPE IF NOT EXISTS codex VERSION 1
   TARGET OPTIONS (repo_path TEXT NOT NULL, sandbox TEXT DEFAULT 'workspace-write', model TEXT)
-  SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL);
+  SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL, thread_id TEXT);
 
 CREATE TARGET TYPE IF NOT EXISTS claude VERSION 1
   TARGET OPTIONS (repo_path TEXT NOT NULL, allowed_tools TEXT[],
                   permission_mode TEXT DEFAULT 'dontAsk', model TEXT)
-  SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL);
+  SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL, thread_id TEXT);
 
 CREATE TARGET TYPE IF NOT EXISTS pi VERSION 1
   TARGET OPTIONS (repo_path TEXT NOT NULL, tools TEXT[], model TEXT)
-  SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL);
+  SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL, thread_id TEXT);
 
 CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 1
   TARGET OPTIONS (deployment_url TEXT NOT NULL, assistant TEXT NOT NULL)
-  SUBSCRIPTION OPTIONS (input_map JSONB);
+  SUBSCRIPTION OPTIONS (input_map JSONB, thread_id TEXT);
 
 CREATE TARGET langgraph_codex TYPE codex
   OPTIONS (repo_path = '/workspace/langgraph', sandbox = 'workspace-write');
@@ -371,32 +392,32 @@ A target type changes by being created again with a higher `VERSION`, which has 
 1. **Connect** to the layer (workers dial in), and declare its target type.
 2. **Watch the catalog.** Every DDL statement inserts a catalog event. The worker tails `system.subscription.*` and `system.target.*` for the targets it serves. A tail has no lease, so every instance sees every change.
 3. **Open a tunnel per subscription** that delivers to one of its targets. A tunnel is a leased consume loop, and instances of the same target split the keys between them. On `altered`, the worker reloads; on `dropped`, it closes the tunnel.
-4. **Deliver.** For each lease: map the key to a session, run the harness with the lease token, then ack.
+4. **Deliver.** For each lease: run the harness on its thread, with the lease token, then ack.
 
 ```python
 async def deliver(sub, lease):
-    session = sessions.get(sub.origin, lease.key) or codex.start_thread()      # worker-local state
-    await codex.run(session, sub.options["prompt"], lease.events,
-                    cwd=sub.target.options["repo_path"],
-                    mcp={"switchboard": layer.mcp(token=lease.token)})
-    sessions.put(sub.origin, lease.key, session.id)
+    thread = thread_id(lease)                                                  # the SDK's
+    async with turns.take(thread):                                             # one turn at a time
+        session = sessions.get(thread) or codex.start_thread()                 # worker-local state
+        sessions.put(thread, session.id)
+        await codex.run(session, lease.options["prompt"], lease.events,
+                        cwd=sub.target.options["repo_path"],
+                        mcp={"switchboard": layer.mcp(token=lease.token)})
 
 await serve(layer, deliver, type="codex")
 ```
 
-`sub.origin` is the subscription the key belongs to: `sub.name`, unless it was made with `DELIVER TO CURRENT`.
-
 `serve` is the SDK's, and does steps 2 and 3. When `deliver` returns, the SDK acks. When it raises, that's a failed attempt, with the exception as its `error`. The lease is extended for as long as `deliver` runs. If it's lost anyway, `deliver` is cancelled, because another worker may have the key. A worker that's stopped gives its keys back, which isn't a failed attempt.
 
-| target type | session per key | one delivery |
+| target type | thread | one delivery |
 | --- | --- | --- |
-| `codex` | a Codex thread, resumed by id from the worker's own map | one turn, with the events and `prompt`, in `repo_path` |
-| `claude` | a Claude Agent SDK session, `uuid5(origin, key)`, created if missing | one query, with the events and `prompt`, in `repo_path`, using the target's `allowed_tools` and `permission_mode` |
-| `pi` | a Pi session, with an id derived from the origin and key, created if missing | one prompt, with the events and `prompt`, in `repo_path`, using the target's `tools` |
-| `langgraph` | thread `uuid5(origin, key)`, created if missing | a run on `assistant`, with `multitask_strategy: "enqueue"` |
+| `codex` | a Codex thread. Codex picks its id, so the worker keeps a map from ours | one turn, with the events and `prompt`, in `repo_path` |
+| `claude` | a Claude Agent SDK session with that id, created if missing | one query, with the events and `prompt`, in `repo_path`, using the target's `allowed_tools` and `permission_mode` |
+| `pi` | a Pi session with that id, created if missing | one prompt, with the events and `prompt`, in `repo_path`, using the target's `tools` |
+| `langgraph` | the thread with that id, created if missing | a run on `assistant`, with `multitask_strategy: "enqueue"` |
 
 - **`input_map` is a template of a LangGraph run's input.** `"$*"` stands for all of the delivery's events, and `"$name"` for a column of the newest one. Anything else is itself. Without an `input_map`, the input is `{"events": [...]}`.
-- **Sessions are worker state.** Where the harness accepts a caller-chosen id, the id is derived and nothing is stored. The key's lease guarantees that only one worker ever starts a session for a key.
+- **Sessions are worker state.** Where the harness accepts a caller-chosen id, nothing is stored.
 - **There's no result event.** What matters about a run, the agent writes itself as its own events, and they carry `_in_response_to`. Chaining subscribes to those, or to world facts such as the PR push arriving from the attached GitHub server.
 
 ```sql
@@ -413,6 +434,18 @@ CREATE SUBSCRIPTION review_fixes AS
 ```
 
 - **Availability:** `SHOW TARGETS` lists each target with its type, the workers serving it, and its backlog. A target with no live workers just builds a backlog. `workers_online` counts the workers that took or extended a lease for it, or asked for one, in the last minute.
+
+### Threads
+
+A thread is where a run's history is: a LangGraph thread, or a session of Codex, Claude or Pi. `PARTITION BY` groups events for delivery, and the option `thread_id` says where they go. The worker creates a thread that doesn't exist yet. The SDKs work out its id, a UUID because that's what harnesses take:
+
+| `thread_id` | the thread's id |
+| --- | --- |
+| a UUID | itself, so a subscription can go on with a thread something else started |
+| any other text | `uuid5(uuid5(NAMESPACE_URL, "switchboard:"), text)`, the same in every subscription, so several can share one |
+| not set | `uuid5(uuid5(NAMESPACE_URL, "switchboard:<origin>"), key)`, the key's own |
+
+A lease is on a key, so deliveries of two keys can reach one thread at the same time. LangGraph queues runs itself. Codex, Claude and Pi don't, so their workers hold a delivery back until the thread is free. That holds within one worker process: two processes that serve the same target can still open one session at once, when several keys or subscriptions share it.
 
 ## Projections
 
@@ -510,7 +543,7 @@ There are two kinds. **System events** are ordinary events in the reserved `syst
 -- catalog: one per DDL statement
 CREATE EVENT system.subscription.created VERSION 1 (
   name TEXT NOT NULL, query TEXT NOT NULL, partition_by TEXT[],
-  deliver_to TEXT NOT NULL, options JSONB,
+  deliver_to TEXT NOT NULL, options JSONB, option_columns JSONB,
   coalesce_after INTERVAL, max_attempts INT NOT NULL, from_position BIGINT,
   origin TEXT, origin_key TEXT
 );
@@ -540,7 +573,7 @@ Workers write no events of their own. The worker protocol changes only lease sta
 
 The layer holds no harness credentials and never calls a harness: workers dial in. Its only outbound connections are listeners to attached MCP servers.
 
-- **LangGraph** checkpoints, threads and stores are unchanged. A subscription decides how events are grouped, and the LangGraph worker maps each key to a thread.
+- **LangGraph** checkpoints, threads and stores are unchanged. A subscription decides how events are grouped and which thread they go to.
 
 ## Where the ideas come from
 

@@ -2,6 +2,7 @@
 
 from ._client import Lease, LeaseEnded, McpServer, Refused, StatementFailed, Switchboard
 from ._serve import Deliver, Subscription, Target, serve
+from ._threads import thread_id
 
 __all__ = [
     "Deliver",
@@ -14,4 +15,5 @@ __all__ = [
     "Switchboard",
     "Target",
     "serve",
+    "thread_id",
 ]

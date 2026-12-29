@@ -12,3 +12,4 @@ export {
   Switchboard,
 } from "./client.js";
 export { type Deliver, type ServeOptions, type Subscription, type Target, serve } from "./serve.js";
+export { Turns, threadId } from "./threads.js";

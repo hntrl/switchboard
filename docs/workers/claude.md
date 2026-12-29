@@ -3,7 +3,7 @@ title: Claude
 description: Run Claude on events, with a session for each key and a query for each delivery.
 ---
 
-The Claude worker serves targets of type `claude`, using the Claude Agent SDK. Each key of a subscription gets a session, and each delivery is a query in it.
+The Claude worker serves targets of type `claude`, using the Claude Agent SDK. Each key of a subscription gets a session, unless the subscription [names one](overview.md#threads), and each delivery is a query in it.
 
 ## Start the worker
 
@@ -45,6 +45,7 @@ CREATE SUBSCRIPTION review_fixes AS
 | `permission_mode` | `OPTIONS` | a Claude Code permission mode, `dontAsk` by default |
 | `model` | `OPTIONS` | the model, or Claude's own default |
 | `prompt` | `WITH` | what to do with the events. Required |
+| `thread_id` | `WITH` | [the session](overview.md#threads) to use. One for each key by default |
 
 > Whoever can write to the log can create a target with `bypassPermissions`. Run the worker as its own user or in a container.
 
@@ -62,7 +63,7 @@ Claude gets the `prompt`, then the events as JSON, one per line, with a note tha
 
 ## Sessions
 
-A session's id is worked out from the subscription and the key, so the worker has nothing to remember. Claude keeps the sessions themselves, by directory. If you change a target's `repo_path`, its keys start new sessions.
+A session's id is [worked out from the delivery](overview.md#threads), so the worker has nothing to remember. Queries in one session wait for each other, as long as one worker process runs them. Claude keeps the sessions themselves, by directory. If you change a target's `repo_path`, its keys start new sessions.
 
 To run workers on several machines, put `CLAUDE_CONFIG_DIR` on a shared disk.
 

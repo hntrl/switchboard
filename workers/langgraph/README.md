@@ -1,6 +1,6 @@
 # switchboard-langgraph
 
-Runs LangGraph assistants on Switchboard events. Each key of a subscription is a thread, and each delivery is a run.
+Runs LangGraph assistants on Switchboard events. Each key of a subscription is a thread by default, and each delivery is a run.
 
 ```sh
 # from a checkout: it isn't on PyPI

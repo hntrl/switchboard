@@ -34,10 +34,26 @@ The query is `SELECT … FROM … [WHERE …]`, over events only. It can't read 
 | `PARTITION BY a, b` | the key. Events with the same values are delivered in order, one delivery at a time | one key for everything |
 | `COALESCE AFTER d` | wait until a key has been quiet for `d`, then deliver up to 1000 events at once | each event by itself |
 | `MAX ATTEMPTS n` | failed deliveries before the key parks | 5 |
-| `WITH (name = value)` | the target type's subscription options | the type's defaults |
+| `WITH (name = value)` | the target type's subscription options, [each a constant or a column](#with) | the type's defaults |
 | `FROM POSITION n` | where to start. `0` is the whole log | from now on |
 
 A duration is a whole number of `SECONDS`, `MINUTES`, `HOURS` or `DAYS`.
+
+### WITH
+
+`WITH` takes [the options that the target's type declares](targets.md). Each is a constant, or a column of the event:
+
+| `prompt =` | value |
+| --- | --- |
+| `'Fix it.'` | the same for every delivery |
+| `task` | what the column `task` holds in the event that's delivered |
+| `NULL`, or not set | the type's default |
+
+- A column's type has to be the option's. To turn a number into text, select it as `number::TEXT AS n` and use `n`.
+- NULL in the column counts as not set. If the option is `NOT NULL` and has no default, that delivery is a failed attempt.
+- With `COALESCE AFTER`, a delivery can hold several events, so the column has to be one of `PARTITION BY`.
+
+The types of the four workers here all have the option [`thread_id`](../../workers/overview.md#threads), which says which thread or session a delivery goes to.
 
 ### Keys as text
 
@@ -67,7 +83,7 @@ State the whole definition. A clause you leave out goes back to its default. Eac
 
 ## DELIVER TO CURRENT
 
-Inside a run that a worker started with a lease token, `CURRENT` is that run's own target and key:
+Inside a run that a worker started with a lease token, `CURRENT` is that run's own target and thread:
 
 ```sql title="From inside the run for pull request 101"
 CREATE EVENT review.comment.posted VERSION 1 (repo TEXT NOT NULL, number INT NOT NULL, body TEXT);
@@ -77,7 +93,7 @@ CREATE SUBSCRIPTION comments_on_101 AS
   DELIVER TO CURRENT;
 ```
 
-It takes no `PARTITION BY`. It has the `WITH` options of the subscription that started the run, except for the ones you set. Anywhere else, it's refused.
+It takes no `PARTITION BY`. It has the options that the run was delivered with, except for the ones you set in `WITH`. Anywhere else, it's refused.
 
 ## DROP SUBSCRIPTION
 

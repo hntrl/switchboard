@@ -3,7 +3,7 @@ title: Pi
 description: Run Pi on events, with a session for each key and a prompt for each delivery.
 ---
 
-The Pi worker serves targets of type `pi`, using [Pi](https://pi.dev)'s SDK. Each key of a subscription gets a session, and each delivery is a prompt in it.
+The Pi worker serves targets of type `pi`, using [Pi](https://pi.dev)'s SDK. Each key of a subscription gets a session, unless the subscription [names one](overview.md#threads), and each delivery is a prompt in it.
 
 ## Start the worker
 
@@ -44,6 +44,7 @@ CREATE SUBSCRIPTION triage_checks AS
 | `tools` | `OPTIONS` | the only tools Pi gets, by Pi's names for them. Its usual ones by default |
 | `model` | `OPTIONS` | the model as Pi's `--model` takes it, such as `anthropic/claude-opus-4-5`, or your default in Pi |
 | `prompt` | `WITH` | what to do with the events. Required |
+| `thread_id` | `WITH` | [the session](overview.md#threads) to use. One for each key by default |
 
 ## What Pi may do
 
@@ -59,7 +60,7 @@ Pi gets the `prompt`, then the events as JSON, one per line, with a note that th
 
 ## Sessions
 
-A session's id is worked out from the subscription and the key, so the worker has nothing to remember. Pi keeps the sessions themselves, by directory. If you change a target's `repo_path`, its keys start new sessions.
+A session's id is [worked out from the delivery](overview.md#threads), so the worker has nothing to remember. Prompts in one session wait for each other, as long as one worker process runs them. Pi keeps the sessions themselves, by directory. If you change a target's `repo_path`, its keys start new sessions.
 
 To run workers on several machines, put `PI_CODING_AGENT_DIR` on a shared disk.
 

@@ -70,6 +70,22 @@ CREATE SUBSCRIPTION s AS SELECT repo, number + 1 AS next FROM job.queued WHERE n
 
 CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = 'go')
 
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = title)
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = number)
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = repo, prompt = 'go')
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued PARTITION BY number COALESCE AFTER 5 SECONDS DELIVER TO fixer WITH (prompt = repo)
+
+CREATE SUBSCRIPTION t AS SELECT number FROM job.queued PARTITION BY number DELIVER TO fixer WITH (prompt = repo)
+
+SELECT name, options, option_columns FROM system.subscriptions WHERE name = 't'
+
+ALTER SUBSCRIPTION t AS SELECT number FROM job.queued PARTITION BY number DELIVER TO fixer
+
+DROP SUBSCRIPTION t
+
 ALTER SUBSCRIPTION s AS SELECT repo, number AS next FROM job.queued PARTITION BY repo, next DELIVER TO fixer WITH (prompt = 'go')
 
 ALTER SUBSCRIPTION s AS SELECT *, number + 1 AS n FROM job.queued PARTITION BY repo, n DELIVER TO fixer WITH (prompt = 'go')

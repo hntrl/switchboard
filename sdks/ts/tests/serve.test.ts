@@ -6,7 +6,15 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { ZodError } from "zod";
 
-import { type Deliver, LeaseEnded, StatementFailed, Switchboard, serve } from "../src/index.js";
+import {
+  type Deliver,
+  LeaseEnded,
+  StatementFailed,
+  Switchboard,
+  Turns,
+  serve,
+  threadId,
+} from "../src/index.js";
 import * as testing from "./testing.js";
 import { callTool, until } from "./testing.js";
 
@@ -53,7 +61,7 @@ async function serving(
 test("it follows the catalog", async (t) => {
   const layer = await connect(t, "catalog");
   const delivered: unknown[] = [];
-  const deliver: Deliver = async ({ name, options, target }, { events }) => {
+  const deliver: Deliver = async ({ name, target }, { options, events }) => {
     delivered.push([name, options.command, target.options.path, events[0]?.n]);
   };
   const next = () => until(() => delivered.shift());
@@ -203,23 +211,66 @@ test("a run's own statements come back to its key", async (t) => {
   await layer.runStatement("CREATE EVENT job.checked VERSION 1 (n INT)");
   await layer.runStatement(subscribe("s"));
   const delivered: unknown[] = [];
-  const deliver: Deliver = async ({ name, origin }, { key, token, events }) => {
+  const threads = new Set<string>();
+  const deliver: Deliver = async ({ name }, lease) => {
+    const { key, token, events } = lease;
     if (name === "s") {
       const sql = `CREATE SUBSCRIPTION watch AS SELECT n FROM job.checked DELIVER TO CURRENT;
                    INSERT INTO job.checked (n) VALUES (2)`;
       assert.equal((await callTool(layer.mcp({ token }), sql)).isError, false);
     }
-    delivered.push([name, origin, key, events[0]?.n]);
+    threads.add(await threadId(lease));
+    delivered.push([name, key, events[0]?.n]);
   };
   await serving(layer, deliver, {}, async () => {
     await queue(layer, "a", 1);
     await until(() => delivered.length === 2);
   });
   assert.deepEqual(delivered, [
-    ["s", "s", "a", 1],
-    ["watch", "s", "a", 2],
+    ["s", "a", 1],
+    ["watch", "a", 2],
   ]);
+  assert.equal(threads.size, 1);
   const [checked] = await layer.select("SELECT _appended_by, _in_response_to FROM job.checked");
   const [job] = await layer.select("SELECT _id FROM job.queued");
   assert.deepEqual(checked, { _appended_by: "box", _in_response_to: [job?._id] });
+});
+
+test("a thread is one caller's at a time", async () => {
+  const turns = new Turns();
+  const never = new AbortController().signal;
+  const order: string[] = [];
+  const end = await turns.take("a", never);
+  const second = turns.take("a", never).then((end) => {
+    order.push("second");
+    end();
+  });
+  const stop = new AbortController();
+  const stopped = assert.rejects(turns.take("a", stop.signal));
+  const last = turns.take("a", never).then((end) => {
+    order.push("last");
+    end();
+  });
+  (await turns.take("b", never))();
+  stop.abort();
+  await stopped;
+  assert.deepEqual(order, [], "the first still has it");
+  end();
+  await Promise.all([second, last]);
+  assert.deepEqual(order, ["second", "last"]);
+});
+
+test("a thread's id is the option's, or stands for it, or is the key's own", async () => {
+  const id = (origin: string, thread_id: string | null) => {
+    const rest = { attempt: 1, leasedUntil: "", positions: [], events: [] };
+    return threadId({ id: "", token: "", key: "a", origin, options: { thread_id }, ...rest });
+  };
+  // Python's uuid5(uuid5(NAMESPACE_URL, "switchboard:s"), "a").
+  assert.equal(await id("s", null), "8bc23dbc-50ba-5b7e-aa70-a61ad2a8b2df");
+  assert.equal(await id("s", "a"), "21b3c78f-ba06-5a22-899e-018d75b22097");
+  assert.equal(await id("other", "a"), await id("s", "a"));
+  assert.equal(
+    await id("s", "0197A3C0-7E1D-7C0B-8F0E-3B1F2A4C5D6E"),
+    "0197a3c0-7e1d-7c0b-8f0e-3b1f2a4c5d6e",
+  );
 });

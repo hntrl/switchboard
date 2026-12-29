@@ -26,19 +26,37 @@ CREATE SUBSCRIPTION answer_threads AS
 
 It covers what happens from now on. Add `FROM POSITION 0` to start from the beginning of the log.
 
-`WITH` holds the options that the target's type asks for. `SHOW TARGET TYPES` lists them.
+`WITH` holds the options that the target's type asks for. `SHOW TARGET TYPES` lists them. An option is a constant, as here, or the name of a column of the event, which gives each delivery its own value.
 
 ## Choose the key
 
 `PARTITION BY` is the most important choice you make here. Each different value is a key, and each key has:
 
-- **its own session,** such as one Claude session for each support thread
 - **its own order,** with one delivery at a time
 - **its own failures,** so one bad event doesn't hold up the rest
+- **its own session,** such as one Claude session for each support thread, unless you [choose another](#choose-the-thread)
 
-Pick what the agent should remember together. For pull requests that's `repo, number`, and for support it's the thread. Without `PARTITION BY` there's a single key, so everything goes to one session, one at a time.
+Pick what the agent should remember together. For pull requests that's `repo, number`, and for support it's the thread. Without `PARTITION BY` there's a single key, so everything goes one at a time.
 
 You can't change the key later. Create a new subscription instead.
+
+## Choose the thread
+
+`PARTITION BY` groups events for delivery. `thread_id` says where they go. Without it, each key has a session of its own, which the worker creates the first time. To use one that already exists, or to share one between subscriptions, name it:
+
+```sql title="Go on with the thread your app opened"
+CREATE EVENT support.ticket.updated VERSION 1 (ticket TEXT NOT NULL, thread TEXT, status TEXT NOT NULL);
+
+CREATE SUBSCRIPTION follow_tickets AS
+  SELECT * FROM support.ticket.updated
+  PARTITION BY ticket
+  DELIVER TO support_agent
+  WITH (prompt = 'Tell the customer what changed.', thread_id = thread);
+```
+
+It's a column of the event, or text such as `'daily-triage'` for one thread that gets everything. A UUID is the id of the session itself. Any other text gets a UUID of its own, the same in every subscription, so two that say `'daily-triage'` share a session. When the column is NULL, the event goes to its key's own session.
+
+Only a key's own deliveries are sure to come one at a time. When several keys or subscriptions share a thread, LangGraph queues their runs, and a Codex, Claude or Pi worker runs them in turn. Two worker processes don't know of each other's turns, so run one for a target whose threads are shared.
 
 ## Wait for a burst to end
 

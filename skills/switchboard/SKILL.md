@@ -15,7 +15,7 @@ to use instead.
 | --- | --- | --- |
 | `PARTITION BY call_id` | `KEY BY call_id` | `PARTITION BY` is the subscription's key |
 | `COALESCE AFTER 5 SECONDS` as a clause | `COALESCE AFTER` inside `WITH (…)` | `WITH (…)` holds only the target type's `SUBSCRIPTION OPTIONS` |
-| `DELIVER TO CURRENT` inside a leased run | a hard-coded thread or session id | the layer resolves the run's lease token to its own target and key |
+| `DELIVER TO CURRENT` inside a leased run | a hard-coded thread or session id | the layer resolves the run's lease token to its own target, key and options |
 | `INSERT INTO agent.<id>.<thing> …` for a result | waiting on a `delivery.completed` event | there's no result event. The agent writes what matters as its own events |
 | `CREATE EVENT` before inserting | inserting into an undefined event | nothing is inferred from a first insert |
 | `UNIQUE (…)` on the event definition | read, then insert if missing | when two writers race, the second insert fails and names the existing event |
@@ -134,7 +134,7 @@ is the key: one key's events come one at a time and in order, and keys run in pa
 ```sql
 CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 1
   TARGET OPTIONS (deployment_url TEXT NOT NULL, assistant TEXT NOT NULL)
-  SUBSCRIPTION OPTIONS (input_map JSONB);
+  SUBSCRIPTION OPTIONS (input_map JSONB, thread_id TEXT);
 CREATE TARGET triage TYPE langgraph
   OPTIONS (deployment_url = 'https://triage.example.com', assistant = 'triage');
 ```
@@ -153,10 +153,14 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
 - Only `DELIVER TO` is required. Without `PARTITION BY`, everything is one key, so serial.
 - It starts from now. `FROM POSITION 0` starts from the beginning.
 - `COALESCE AFTER` sends a burst as one delivery, once the key has been quiet that long.
-- `WITH (…)` takes the options its target's type declares. For `langgraph`, `input_map` is the
+- `WITH (…)` takes the options its target's type declares, each a constant or a column of the event
+  (with `COALESCE AFTER`, a `PARTITION BY` column). For `langgraph`, `input_map` is the
   run's input as JSON, where `"$name"` is a column of the newest event and `"$*"` is all of
   them: `WITH (input_map = '{"messages": [{"role": "user", "content": "$branch"}]}')`. Without
   it the input is `{"events": [...]}`.
+- `PARTITION BY` groups events for delivery, and `thread_id` says which agent thread they go to, as in
+  `WITH (thread_id = thread)`. A UUID is the thread's id, and subscriptions with the same text share
+  one. Without it each key has its own. A thread that's missing is created.
 - `ALTER SUBSCRIPTION x AS SELECT …` repeats every clause you want to keep. The key can't change.
 - `ALTER TARGET x OPTIONS (…)` changes only the options you name.
 - After `MAX ATTEMPTS` failures the key parks and `system.key.parked` says why. Then

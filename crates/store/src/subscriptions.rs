@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS subscription_keys (
   error text,
   lease text UNIQUE,
   token text UNIQUE,
+  options jsonb,
   leased_by text,
   leased_until timestamptz,
   leased_through bigint,

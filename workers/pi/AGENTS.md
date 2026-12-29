@@ -9,7 +9,7 @@ Postgres.
 | Switchboard | Pi |
 | --- | --- |
 | a target | a directory (`repo_path`), the names of its `tools`, and a `model` as Pi's `--model` takes it |
-| a key of a subscription | a session, whose id is a hash of the origin and the key, created if missing. The origin is the subscription, or the one whose run made it with `DELIVER TO CURRENT` |
+| the SDK's `threadId(lease)`, from the option `thread_id` or else the key | the session with that id, created if missing |
 | a delivery | a prompt: the subscription's `prompt`, then the events as JSON |
 | the lease's token | a header of the `switchboard_run` MCP server, registered for that prompt |
 | the run ends by itself | ack |
@@ -27,6 +27,7 @@ Postgres.
 - **The user's own MCP servers and extensions load too.** One named `switchboard` in their mcp.json
   would replace a server the worker gave that name, so the worker's has another.
 - **`AgentSessionRuntime` ends a delivery**, as `session.dispose()` alone leaves MCP connections open.
+- **One prompt at a time in a session**, within one process: `Turns` in sdks/ts. Pi doesn't check.
 - **One prompt at a time per subscription** by default, as they'd all share the same `repo_path`.
 
 ## Tests

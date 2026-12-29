@@ -117,9 +117,11 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
             options: [
                 (
                     `prompt`,
-                    Literal(
-                        String(
-                            "Fix it.",
+                    Constant(
+                        Literal(
+                            String(
+                                "Fix it.",
+                            ),
                         ),
                     ),
                 ),
@@ -127,6 +129,65 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
             from_position: Some(
                 12,
             ),
+        },
+    ),
+    CreateSubscription(
+        Subscription {
+            name: `fix_ci`,
+            query: Select {
+                distinct: false,
+                items: [
+                    Wildcard,
+                ],
+                from: [
+                    Log,
+                ],
+                alias: None,
+                join: None,
+                as_of: None,
+                min_position: None,
+                session: None,
+                filter: None,
+                group_by: [],
+                having: None,
+                order_by: [],
+                limit: None,
+                offset: None,
+            },
+            partition_by: [
+                `repo`,
+                `number`,
+            ],
+            coalesce_after: None,
+            max_attempts: 5,
+            deliver_to: Target(
+                `fixer`,
+            ),
+            options: [
+                (
+                    `thread_id`,
+                    Column(
+                        `repo`,
+                    ),
+                ),
+                (
+                    `prompt`,
+                    Constant(
+                        Literal(
+                            String(
+                                "Fix it.",
+                            ),
+                        ),
+                    ),
+                ),
+                (
+                    `array`,
+                    Column(
+                        `null`,
+                    ),
+                ),
+            ],
+            from_position: None,
         },
     ),
     AlterSubscription(

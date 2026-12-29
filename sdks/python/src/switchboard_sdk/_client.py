@@ -30,6 +30,10 @@ class Lease:
     token: str
     """For the run this delivery starts: see `Switchboard.mcp`."""
     key: str
+    origin: str
+    """The subscription the key belongs to. It's another one after `DELIVER TO CURRENT`."""
+    options: dict[str, Any]
+    """What the subscription's `WITH` comes to for these events, and defaults for the rest."""
     attempt: int
     leased_until: str
     positions: list[int]

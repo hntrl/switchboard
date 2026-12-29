@@ -8,7 +8,7 @@ and runs Codex with `@openai/codex-sdk`. It never parses SQL or touches Postgres
 | Switchboard | Codex |
 | --- | --- |
 | a target | a directory (`repo_path`), a `sandbox` and a `model` |
-| a key of a subscription | a thread. Codex picks the id, so the worker keeps it in a file of `--state`, by the subscription's origin and the key |
+| the SDK's `threadId(lease)`, from the option `thread_id` or else the key | a thread. Codex picks its own id, so the worker keeps that in a file of `--state` |
 | a delivery | a turn: the subscription's `prompt`, then the events as JSON |
 | the lease's token | a header of the `switchboard` MCP server, mounted for that turn |
 | the turn completes | ack |
@@ -20,12 +20,13 @@ and runs Codex with `@openai/codex-sdk`. It never parses SQL or touches Postgres
   says it, so a crash in the first turn doesn't lose it.
 - **The state and Codex's own threads belong together.** `--state` is one directory per server,
   and the threads are in `CODEX_HOME`. A thread that's in the first and not in the second fails
-  every attempt with "no rollout found", so the key parks. Delete the key's file to start over.
+  every attempt with "no rollout found", so the key parks. Delete the thread's file to start over.
   Workers on several machines need both on a shared disk.
 - **Nobody's there to approve anything.** The approval policy is `never`: what the sandbox
   refuses, fails. Codex would cancel calls to the layer too, so its server is set to `approve`.
 - **The token is passed in the environment**, because anyone on the machine can read a command
   line.
+- **One turn at a time on a thread**, within one process: `Turns` in sdks/ts. Codex doesn't check.
 - **One turn at a time per subscription** by default, as they'd all edit the same `repo_path`.
 
 ## Tests

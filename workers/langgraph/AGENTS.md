@@ -9,7 +9,7 @@ Postgres.
 | Switchboard | LangGraph |
 | --- | --- |
 | a target | a `deployment_url`, and an `assistant` on it: a graph's name or an assistant's id |
-| a key of a subscription | a thread, `uuid5(uuid5(NAMESPACE_URL, "switchboard:<origin>"), key)`, created if missing. The origin is the subscription, or the one whose run made it with `DELIVER TO CURRENT` |
+| the SDK's `thread_id(lease)`, from the option `thread_id` or else the key | the thread with that id, created if missing |
 | a delivery | a run with `multitask_strategy: "enqueue"`, so it waits for a run someone else started |
 | the run succeeds | ack |
 | the run ends any other way | a failed attempt, with the run's id and the thread's error |

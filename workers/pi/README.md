@@ -1,6 +1,6 @@
 # switchboard-pi
 
-Runs [Pi](https://pi.dev) on Switchboard events. Each key of a subscription is a session, and each delivery is a prompt. It needs Node 22.19 or newer.
+Runs [Pi](https://pi.dev) on Switchboard events. Each key of a subscription is a session by default, and each delivery is a prompt. It needs Node 22.19 or newer.
 
 ```sh
 pnpm --filter "@switchboard/pi..." install    # not on npm

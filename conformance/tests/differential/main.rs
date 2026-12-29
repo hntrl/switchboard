@@ -70,6 +70,7 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
             *run = Some(Run {
                 subscription: "s0".to_owned(),
                 key: "a".to_owned(),
+                options: Map::new(),
             });
         }
         let expected = log.execute(caller, &statement[0]);

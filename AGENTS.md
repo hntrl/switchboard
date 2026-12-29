@@ -48,7 +48,7 @@ before merging.
 
 - **Layering:** events know nothing of subscriptions, leases, targets or MCP; keys and leases
   exist only on subscriptions; the layer never calls a harness (only MCP listeners call out);
-  harness concepts (threads, sessions) live only in workers/. Enforced by `cargo xtask gate`
+  harness concepts (threads, sessions) live only in workers/ and sdks/. Enforced by `cargo xtask gate`
   where a check exists; docs/invariants.md says which.
 - **One canonical thing:** one parser (crates/dialect), one catalog, one insert path, one
   lease implementation. Extend the owner; never parse SQL or touch Postgres from a worker.

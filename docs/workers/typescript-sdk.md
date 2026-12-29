@@ -84,17 +84,33 @@ Resolve when the work is done, and reject when it failed. `signal` aborts when t
 | `subscription` | |
 | --- | --- |
 | `name` | the subscription |
-| `origin` | the subscription its keys belong to. The same as `name`, except after `DELIVER TO CURRENT` |
-| `options` | what its `WITH` set, and defaults for the rest |
 | `target` | the target's `name`, `type` and `options` |
 
 | `lease` | |
 | --- | --- |
 | `key` | the key, as text |
+| `options` | what the subscription's `WITH` comes to for these events, and defaults for the rest |
+| `origin` | the subscription the key belongs to. It's another one after `DELIVER TO CURRENT` |
 | `events` | what the subscription's query selects, oldest first |
 | `positions` | where each event is in the log |
 | `attempt` | 1 on the first try |
 | `id`, `token`, `leasedUntil` | the lease itself, the token for `mcp`, and when it ends unless it's extended |
+
+## Threads
+
+`threadId(lease)` resolves to the UUID of the thread to deliver to, for a target type with the option `thread_id TEXT`. [The rules](overview.md#threads) are the ones our own workers have.
+
+`Turns` makes deliveries to one thread wait for each other, within one process:
+
+```ts
+const turns = new Turns();
+const end = await turns.take(await threadId(lease), signal);
+try {
+  // run the agent
+} finally {
+  end();
+}
+```
 
 ## Errors
 

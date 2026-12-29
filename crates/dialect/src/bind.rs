@@ -622,12 +622,13 @@ pub fn select(catalog: &Catalog, select: &ast::Select) -> Result<Select> {
     Ok(bound)
 }
 
-/// Binds a subscription's query, with the columns of its key. As in ORDER BY, a name is an
-/// output first, then a column.
+/// Binds a subscription's query, with the columns of its key and of its options. As in ORDER BY,
+/// a name is an output first, then a column.
 pub fn subscription(
     catalog: &Catalog,
     query: &ast::Select,
     partition_by: &[ast::Name],
+    options: &[(&ast::OptionDef, ast::Name)],
 ) -> Result<Subscription> {
     let (query, scope) = scoped(catalog, query)?;
     let what = match &query.relation {
@@ -644,11 +645,12 @@ pub fn subscription(
             None,
         ));
     }
+    let column = |name: &ast::Name| match query.outputs.iter().find(|o| o.name == name.value) {
+        Some(output) => Ok(output.expr.clone()),
+        None => scope.column(None, name),
+    };
     let key = partition_by.iter().map(|name| {
-        let expr = match query.outputs.iter().find(|o| o.name == name.value) {
-            Some(output) => output.expr.clone(),
-            None => scope.column(None, name)?,
-        };
+        let expr = column(name)?;
         if !expr.ty.is_ordered() {
             return Err(Diagnostic::new(
                 format!("PARTITION BY can't use `{name}`: it's {}", expr.ty),
@@ -658,7 +660,18 @@ pub fn subscription(
         Ok(expr)
     });
     let key = key.collect::<Result<_>>()?;
-    Ok(Subscription { query, key })
+    let options = options.iter().map(|(def, name)| {
+        let expr = column(name)?;
+        let problem = format!("`{}` is {}, and `{name}` is {}", def.name, def.ty, expr.ty);
+        let expr = coerce(expr, def.ty, name.at).map_err(|_| Diagnostic::new(problem, name.at))?;
+        Ok((def.name.value.clone(), expr))
+    });
+    let options = options.collect::<Result<_>>()?;
+    Ok(Subscription {
+        query,
+        key,
+        options,
+    })
 }
 
 /// Binds a projection's query, without an order.

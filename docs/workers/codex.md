@@ -3,7 +3,7 @@ title: Codex
 description: Run Codex on events, with a thread for each key and a turn for each delivery.
 ---
 
-The Codex worker serves targets of type `codex`. Each key of a subscription gets a Codex thread, and each delivery is a turn on it.
+The Codex worker serves targets of type `codex`. Each key of a subscription gets a Codex thread, unless the subscription [names one](overview.md#threads), and each delivery is a turn on it.
 
 ## Start the worker
 
@@ -19,7 +19,7 @@ It needs Node 20 or newer, and uses your Codex login or API key.
 | --- | --- |
 | `--url` | the Switchboard server. `SWITCHBOARD_URL` works too |
 | `--target` | serve only this target. Repeat it for more. All `codex` targets by default |
-| `--state` | where it remembers each key's thread, `~/.switchboard/codex` by default. Use one directory per server |
+| `--state` | where it remembers each thread's id in Codex, `~/.switchboard/codex` by default. Use one directory per server |
 | `--concurrency` | turns at once for each subscription, 1 by default |
 
 ## Create a target
@@ -45,6 +45,7 @@ CREATE SUBSCRIPTION fix_checks AS
 | `sandbox` | `OPTIONS` | `read-only`, `workspace-write` (the default) or `danger-full-access` |
 | `model` | `OPTIONS` | the model, or Codex's own default |
 | `prompt` | `WITH` | what to do with the events. Required |
+| `thread_id` | `WITH` | [the thread](overview.md#threads) to use. One for each key by default |
 
 > Whoever can write to the log can create a target with `danger-full-access`. Run the worker as its own user or in a container.
 
@@ -58,10 +59,16 @@ Nobody is there to approve anything, so the approval policy is `never`: what the
 
 Every turn of a target works in the same directory, which is why the worker takes one at a time. With a higher `--concurrency`, turns for different keys would change the same files. Raise it only for work that doesn't write, or have the prompt tell Codex to use a separate Git worktree.
 
+## Threads
+
+Codex picks the id of a new thread, so the worker keeps a file in `--state` for each thread, with Codex's id in it. That means `thread_id` can't name a thread that Codex already had.
+
+Turns on one thread wait for each other, whichever subscription they come from, as long as one worker process runs them.
+
 ## When something goes wrong
 
 - **A turn fails, or Codex exits early.** That's a failed attempt. The next one continues on the same thread, and is told which attempt it is.
 - **The worker stops.** The turn is aborted and the key goes back, which doesn't count as a failure.
-- **Every attempt says "no rollout found".** The worker knows the thread, but Codex no longer has it. Delete that key's file in `--state` and resume the key.
+- **Every attempt says "no rollout found".** The worker knows the thread, but Codex no longer has it. Delete that thread's file in `--state` and resume the key.
 
 To run workers on several machines, put both `--state` and `CODEX_HOME` on a shared disk.

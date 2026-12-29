@@ -46,7 +46,7 @@ CREATE SUBSCRIPTION bursts AS SELECT * FROM job.queued WHERE wanted
   PARTITION BY k COALESCE AFTER 1 SECOND MAX ATTEMPTS 3 DELIVER TO pool;
 INSERT INTO job.queued (_id, k, wanted, poison) VALUES ('first', 'a', TRUE, FALSE);
 ";
-/// Made by a run of `each` on key `a`, so what it delivers shares that key's lease.
+/// Made by a run of `each` on key `a`, so what it delivers has that key too.
 const SHARES: &str = "CREATE SUBSCRIPTION shares AS SELECT * FROM job.queued
   WHERE wanted AND k = 'b' MAX ATTEMPTS 3 DELIVER TO CURRENT";
 
@@ -421,10 +421,6 @@ async fn check(world: &World) -> Result<(), String> {
         let lane = lanes.entry((delivery.subscription, delivery.key.clone()));
         lane.or_default().push(delivery);
     }
-    let sharing = ["each", "shares"].map(|name| lanes.get(&(name, "a".to_owned())));
-    let mut sharing: Vec<_> = sharing.into_iter().flatten().flatten().cloned().collect();
-    sharing.sort_by_key(|delivery| delivery.granted);
-    check_holders(&sharing)?;
     for subscription in ["each", "bursts", "shares"] {
         let mut queued: BTreeMap<String, Vec<(i64, bool)>> = BTreeMap::new();
         for event in events.iter().filter(|event| event["wanted"] == true) {

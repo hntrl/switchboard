@@ -6,7 +6,15 @@ from typing import Any
 import httpx
 import pytest
 
-from switchboard_sdk import Lease, LeaseEnded, StatementFailed, Subscription, Switchboard, serve
+from switchboard_sdk import (
+    Lease,
+    LeaseEnded,
+    StatementFailed,
+    Subscription,
+    Switchboard,
+    serve,
+    thread_id,
+)
 
 SETUP = """
 CREATE EVENT job.queued VERSION 1 (k TEXT, n INT);
@@ -62,7 +70,7 @@ async def test_it_follows_the_catalog(layer: Switchboard) -> None:
     delivered: list[Any] = []
 
     async def deliver(subscription: Subscription, lease: Lease) -> None:
-        about = (subscription.name, subscription.options["command"])
+        about = (subscription.name, lease.options["command"])
         delivered.append((*about, subscription.target.options["path"], lease.events))
 
     async def next_delivery() -> Any:
@@ -206,6 +214,7 @@ async def test_a_runs_own_statements_come_back_to_its_key(layer: Switchboard) ->
     await layer.run_statement("CREATE EVENT job.checked VERSION 1 (n INT)")
     await layer.run_statement(subscribe("s"))
     delivered: list[Any] = []
+    threads: set[str] = set()
 
     async def deliver(subscription: Subscription, lease: Lease) -> None:
         if subscription.name == "s":
@@ -220,12 +229,14 @@ async def test_a_runs_own_statements_come_back_to_its_key(layer: Switchboard) ->
             async with httpx.AsyncClient(headers=server["headers"] | accept) as http:
                 answer = (await http.post(server["url"], json=request)).json()
             assert not answer["result"]["isError"]
-        delivered.append((subscription.name, subscription.origin, lease.key, lease.events[0]["n"]))
+        threads.add(thread_id(lease))
+        delivered.append((subscription.name, lease.key, lease.events[0]["n"]))
 
     async with serving(layer, deliver):
         await queue(layer, "a", 1)
         await until(lambda: asyncio.sleep(0, len(delivered) == 2))
-    assert delivered == [("s", "s", "a", 1), ("watch", "s", "a", 2)]
+    assert delivered == [("s", "a", 1), ("watch", "a", 2)]
+    assert len(threads) == 1
     [checked] = await layer.select("SELECT _appended_by, _in_response_to FROM job.checked")
     [job] = await layer.select("SELECT _id FROM job.queued")
     assert checked == {"_appended_by": "box", "_in_response_to": [job["_id"]]}

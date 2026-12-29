@@ -35,6 +35,8 @@ Leases keys that have events waiting. While a key is leased, nobody else can tak
       "lease": "c3fe39b1-e05c-4540-8e62-deca828afb1f",
       "token": "cf17ac93-0659-4cec-b22d-e8971e73d654",
       "key": "api",
+      "origin": "announce_deploys",
+      "options": { "prompt": "Check the deploy.", "thread_id": null },
       "attempt": 1,
       "leased_until": "2026-01-31T09:31:00.067714Z",
       "positions": [5],
@@ -49,6 +51,8 @@ Leases keys that have events waiting. While a key is leased, nobody else can tak
 | `lease` | the lease's id, for the other calls |
 | `token` | for the run you start, [see below](#give-the-run-its-token) |
 | `key` | the key, [as text](sql/subscriptions.md#keys-as-text) |
+| `origin` | the subscription that the key belongs to. It's another one if this one was made with `DELIVER TO CURRENT` |
+| `options` | every option that the target type declares for subscriptions, as [`WITH`](sql/subscriptions.md#with) sets it for these events, or its default |
 | `attempt` | 1 on the first try |
 | `positions`, `events` | where each event is in the log, and what the subscription's query selects |
 
