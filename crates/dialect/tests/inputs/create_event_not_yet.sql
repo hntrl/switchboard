@@ -1,0 +1,1 @@
+CREATE EVENT note VERSION 1 (body TEXT);
