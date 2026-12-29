@@ -12,7 +12,8 @@ const USAGE: &str = "usage: cargo xtask <command>
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files on SWITCHBOARD_DATABASE_URL
   db                    start a local Postgres in Docker
-  repro <seed>          replay a failure of the differential suite";
+  sdks [name]           run the suites of sdks/ and workers/: ts, python, langgraph
+  repro <seed>          replay a failure of the differential suite or the lease checker";
 
 const DATABASE_URL: &str = "SWITCHBOARD_DATABASE_URL";
 const LOCAL_DATABASE_URL: &str = "postgres://postgres:switchboard@localhost:5432/postgres";
@@ -34,6 +35,8 @@ fn main() -> Result<()> {
             filter,
         ),
         ["db"] => db(),
+        ["sdks"] => sdks(&["ts", "python", "langgraph"]),
+        ["sdks", name] => sdks(&[name]),
         ["repro", seed] => run(Command::new(cargo_bin())
             .args([
                 "test",
@@ -41,6 +44,8 @@ fn main() -> Result<()> {
                 "switchboard-conformance",
                 "--test",
                 "differential",
+                "--test",
+                "leases",
             ])
             .env("SWITCHBOARD_SEED", seed)),
         _ => bail!("{USAGE}"),
@@ -72,8 +77,64 @@ fn gate() -> Result<()> {
     run(Command::new(cargo_bin())
         .args(["test", "--workspace", "--locked"])
         .env("INSTA_UPDATE", "no"))?;
+    sdks(&["ts", "python", "langgraph"])?;
     println!("gate: green");
     Ok(())
+}
+
+/// Runs the suites that aren't Rust. They start a server on a fresh log for each test.
+fn sdks(names: &[&str]) -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    cargo(
+        &[
+            "build",
+            "--locked",
+            "-p",
+            "switchboard-conformance",
+            "--bin",
+            "serve",
+        ],
+        &[],
+    )?;
+    for name in names {
+        match *name {
+            "ts" => {
+                let npm = |args: &[&str]| {
+                    let dir = root.join("sdks/ts");
+                    run(Command::new("npm").args(args).current_dir(dir))
+                };
+                npm(&["ci", "--no-audit", "--no-fund"])?;
+                npm(&["test"])?;
+            }
+            "python" => python(&root, "sdks/python")?,
+            "langgraph" => python(&root, "workers/langgraph")?,
+            _ => bail!("there's no suite `{name}`\n\n{USAGE}"),
+        }
+    }
+    Ok(())
+}
+
+/// Checks and tests a Python package, in an environment they all share.
+fn python(root: &Path, package: &str) -> Result<()> {
+    let bin = root.join("target/python/bin");
+    if !bin.exists() {
+        run(Command::new("python3")
+            .args(["-m", "venv", "target/python"])
+            .current_dir(root))?;
+    }
+    run(Command::new(bin.join("pip"))
+        .args(["install", "--quiet", "--disable-pip-version-check"])
+        .args(["-r", "tools/python-requirements.txt"])
+        .args(["-e", "sdks/python", "-e", "workers/langgraph"])
+        .current_dir(root))?;
+    let tool = |name: &str, args: &[&str]| {
+        let dir = root.join(package);
+        run(Command::new(bin.join(name)).args(args).current_dir(dir))
+    };
+    tool("ruff", &["format", "--check", "."])?;
+    tool("ruff", &["check", "."])?;
+    tool("mypy", &["src"])?;
+    tool("pytest", &["-q"])
 }
 
 /// Which workspace crates each crate may depend on. Dependencies only point inward.
