@@ -182,7 +182,7 @@ const agents = example.agents.map((name, seat) => {
 
     /* One thing at a time: a line reaches an agent before the agent turns to its work. */
     .dot.working,
-    .dot.working ~ .note.on,
+    .dot.working ~ .note,
     .agent.on {
       transition-delay: 1s;
     }
