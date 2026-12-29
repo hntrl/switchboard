@@ -2,4 +2,8 @@ packages:
   - sdks/ts
   - workers/codex
   - workers/claude
+  - workers/pi
   - sites/www
+allowBuilds:
+  # It only prints a warning.
+  protobufjs: false

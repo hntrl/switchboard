@@ -24,6 +24,7 @@ export const sections: Section[] = [
       { id: "workers/overview", label: "Overview" },
       { id: "workers/codex", label: "Codex" },
       { id: "workers/claude", label: "Claude" },
+      { id: "workers/pi", label: "Pi" },
       { id: "workers/langgraph", label: "LangGraph" },
       { id: "workers/custom", label: "Write a worker" },
       { id: "workers/typescript-sdk", label: "TypeScript SDK" },

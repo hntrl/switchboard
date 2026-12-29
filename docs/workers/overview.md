@@ -1,21 +1,22 @@
 ---
 title: Workers
-description: How events reach Codex, Claude and LangGraph, and how to run the worker for each.
+description: How events reach Codex, Claude, Pi and LangGraph, and how to run the worker for each.
 ---
 
 The server never calls an agent. A worker does: it connects to the server, takes events from the subscriptions it serves, and runs an agent on them. Workers hold the agents' credentials, so the server doesn't have to.
 
-Switchboard comes with three:
+Switchboard comes with four:
 
 | worker | target type | a key is | a delivery is |
 | --- | --- | --- | --- |
 | [Codex](codex.md) | `codex` | a Codex thread | a turn |
 | [Claude](claude.md) | `claude` | a Claude session | a query |
+| [Pi](pi.md) | `pi` | a Pi session | a prompt |
 | [LangGraph](langgraph.md) | `langgraph` | a thread on a deployment | a run |
 
 ## Run one
 
-None of them are published yet, so build them from the repo. Codex and Claude need Node 20 or newer, and use the login or API key of whoever runs the worker:
+None of them are published yet, so build them from the repo. Codex and Claude need Node 20 or newer, and Pi needs 22.19. They use the login or API key of whoever runs the worker:
 
 ```sh title="Codex"
 pnpm --filter "@switchboard/codex..." install
@@ -29,6 +30,12 @@ pnpm --filter "@switchboard/claude..." build
 node workers/claude/dist/src/main.js --url http://127.0.0.1:7922
 ```
 
+```sh title="Pi"
+pnpm --filter "@switchboard/pi..." install
+pnpm --filter "@switchboard/pi..." build
+node workers/pi/dist/src/main.js --url http://127.0.0.1:7922
+```
+
 LangGraph needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer:
 
 ```sh title="LangGraph"
@@ -37,7 +44,7 @@ uv run --package switchboard-langgraph switchboard-langgraph --url http://127.0.
 
 A worker creates its target type when it connects, and serves every target of that type. `--target` limits it to the ones you name.
 
-> Anyone who can write to the log can create a target, which picks the directory and what the agent may do there. Give a Codex or Claude worker its own user or container.
+> Anyone who can write to the log can create a target, which picks the directory and what the agent may do there. Give a Codex, Claude or Pi worker its own user or container. Pi has no sandbox and asks for no permission, so what you run it in is its only limit.
 
 ## Give it work
 
@@ -63,7 +70,7 @@ CREATE SUBSCRIPTION fix_checks AS
 
 1. The worker takes a key's next event, or a batch of them with `COALESCE AFTER`. The key is leased, so nobody else gets it.
 2. It finds the key's session, or starts one, and gives the agent the events.
-3. Codex and Claude get `run_statement` for that run, and what they insert names the events they were given. The LangGraph worker doesn't pass it on, so a graph that writes events has to connect to the server itself.
+3. Codex, Claude and Pi get `run_statement` for that run, and what they insert names the events they were given. The LangGraph worker doesn't pass it on, so a graph that writes events has to connect to the server itself.
 4. When the run succeeds, the key moves on. When it fails, that's a failed attempt, and the same events are delivered again.
 5. After five failed attempts, or your `MAX ATTEMPTS`, the key parks. `RESUME KEY` tries again and `SKIP EVENT` moves past the event.
 

@@ -221,6 +221,6 @@ If you have the `swb` command, `swb docs read guide/events` prints a page, and
 Switchboard, the pages are in docs/.
 
 - `guide/`: getting-started, why-switchboard, events, mcp-servers, subscriptions, agent-runs, projections, running-the-server
-- `workers/`: overview, codex, claude, langgraph, custom, typescript-sdk, python-sdk
+- `workers/`: overview, codex, claude, pi, langgraph, custom, typescript-sdk, python-sdk
 - `reference/`: run-statement, sql/overview, sql/events, sql/insert, sql/select, sql/mcp-servers, sql/subscriptions, sql/targets, sql/projections, system-objects, worker-protocol, mcp-events, spec
 - `cli/`: overview, docs

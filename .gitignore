@@ -5,6 +5,7 @@ node_modules/
 /sdks/ts/dist/
 /workers/codex/dist/
 /workers/claude/dist/
+/workers/pi/dist/
 __pycache__/
 *.egg-info/
 .pytest_cache/

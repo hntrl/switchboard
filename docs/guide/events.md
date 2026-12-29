@@ -54,7 +54,7 @@ INSERT INTO agent.triage.owner_paged IN RESPONSE TO ('triage-101')
 VALUES ('2026-01-31T09:30:00Z', 'grace');
 ```
 
-An agent that a Codex or Claude [worker](../workers/overview.md) started doesn't need `IN RESPONSE TO`. The events it was given are filled in.
+An agent that a Codex, Claude or Pi [worker](../workers/overview.md) started doesn't need `IN RESPONSE TO`. The events it was given are filled in.
 
 ## Read them
 
