@@ -1,5 +1,5 @@
 ---
-/** The usage examples of src/data/examples.ts. */
+/** The examples of src/data/examples.ts, told step by step. */
 import { Code } from "astro:components";
 
 import { examples } from "../data/examples.ts";
@@ -7,40 +7,255 @@ import { dialect } from "../lib/dialect.ts";
 import { getSnippet } from "../lib/docs.ts";
 import { pageUrl } from "../lib/links.ts";
 import { theme } from "../lib/theme.ts";
-import Text from "./Text.astro";
+import Picture from "./Picture.astro";
+
+type Row = Record<string, unknown>;
+
+async function getRows(page: string, block: string): Promise<Row[]> {
+  return (JSON.parse(await getSnippet(page, block)) as { rows: Row[] }).rows;
+}
 
 const items = await Promise.all(
-  examples.map(async ({ steps, ...example }) => ({
-    ...example,
+  examples.map(async (example) => ({
+    example,
     steps: await Promise.all(
-      steps.map(async ({ text, sql }) => ({ text, code: await getSnippet(example.page, sql) })),
+      example.steps.map(async ({ code, result, ...step }) => {
+        const source = code && (await getSnippet(example.page, code.block));
+        return {
+          ...step,
+          code: source && {
+            by: code.by,
+            source,
+            lang: source.startsWith("{") ? ("json" as const) : dialect,
+          },
+          rows: result && (await getRows(example.page, result)),
+        };
+      }),
     ),
   })),
 );
 ---
 
-{items.map(({ title, text, page, steps }) => (
-  <section class="band">
-    <h2 class="heading">{title}</h2>
-    <div class="min-w-0">
-      <p class="text-lg leading-7.5">
-        <Text {text} />
-      </p>
+{items.map(({ example, steps }) => (
+  <section class="py-12 lg:py-20">
+    <h2 class="heading">{example.title}</h2>
+    <p class="mt-6 max-w-[38rem] text-lg leading-7.5">{example.text}</p>
+    <div class="story" data-story>
+      <div class="stage">
+        <Picture {example} at={0} />
+      </div>
       <ol>
-        {steps.map(({ text, code }) => (
-          <li class="mt-8">
-            <p>
-              <Text {text} />
-            </p>
-            <div class="code mt-3">
-              <Code {code} lang={dialect} {theme} />
+        {steps.map(({ text, ask, code, rows, answer }, at) => (
+          <li class="step">
+            <div>
+              <p class="font-mono text-sm text-soft">
+                {at + 1}/{steps.length}
+              </p>
+              <h3 class="mt-2 text-xl leading-7.5 font-semibold text-balance">{text}</h3>
+            </div>
+            <div class="still">
+              <Picture {example} {at} />
+            </div>
+            <div class="grid content-start gap-5">
+              {ask && <p class="ask">{ask}</p>}
+              {code && (
+                <figure class="code">
+                  <figcaption>{code.by}</figcaption>
+                  <Code code={code.source} lang={code.lang} {theme} />
+                </figure>
+              )}
+              {rows && (
+                <table class="result">
+                  <thead>
+                    <tr>
+                      {Object.keys(rows[0]!).map((name) => (
+                        <th>{name}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row) => (
+                      <tr>
+                        {Object.values(row).map((value) => (
+                          <td>{value}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {answer && (
+                <p class="text-lg leading-7.5">
+                  <span class="text-soft">Your agent says:</span> {answer}
+                </p>
+              )}
             </div>
           </li>
         ))}
       </ol>
-      <a href={pageUrl(page)} class="link mt-7 inline-block">
-        Read the whole walkthrough
-      </a>
     </div>
+    <a href={pageUrl(example.page)} class="link mt-10 inline-block">
+      Read the whole walkthrough
+    </a>
   </section>
 ))}
+
+<style>
+  /* What a person says, with the same dot as theirs in the picture. */
+  .ask {
+    position: relative;
+    padding-left: 2rem;
+    font-size: 1.375rem;
+    line-height: 1.875rem;
+    text-wrap: balance;
+
+    &::before {
+      content: "";
+      position: absolute;
+      top: 0.4375rem;
+      left: 0;
+      width: 1rem;
+      height: 1rem;
+      border: 2px solid #1c2f66;
+      border-radius: 50%;
+    }
+  }
+
+  /* Code wraps, so that all of it shows on a phone. */
+  .step :global(pre) {
+    white-space: pre-wrap;
+  }
+  .step :global(.line) {
+    display: inline-block;
+    padding-left: 4ch;
+    text-indent: -4ch;
+  }
+
+  .result {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+
+    tr {
+      border-bottom: 1px solid var(--color-line);
+    }
+    :is(th, td) {
+      padding: 0.375rem 1.25rem 0.375rem 0;
+      text-align: left;
+      vertical-align: top;
+      font-weight: 400;
+    }
+    th {
+      color: var(--color-soft);
+    }
+    td:not(:last-child) {
+      white-space: nowrap;
+    }
+  }
+
+  .stage {
+    display: none;
+  }
+  .step {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.25rem;
+    margin-top: 5rem;
+  }
+  .still {
+    max-width: 26rem;
+    margin-block: 1rem;
+  }
+
+  @media (width < 40rem) {
+    .result :is(th, td) {
+      display: block;
+      padding-block: 0.125rem;
+    }
+  }
+
+  @media (width >= 64rem) {
+    .step {
+      grid-template-columns: minmax(0, 12fr) minmax(0, 9fr);
+      grid-template-rows: auto 1fr;
+      column-gap: 3.5rem;
+    }
+    .still {
+      grid-area: 1 / 2 / 3;
+      max-width: none;
+    }
+  }
+
+  /* On a wide screen one picture stays in view and changes, which takes JavaScript. */
+  @media (width >= 64rem) and (scripting: enabled) {
+    .story {
+      display: grid;
+      grid-template-columns: minmax(0, 12fr) minmax(0, 9fr);
+      gap: 3.5rem;
+    }
+    .stage {
+      position: sticky;
+      top: 3.5rem;
+      display: grid;
+      align-items: center;
+      height: calc(100svh - 3.5rem);
+      order: 1;
+    }
+    .step {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: none;
+      align-content: center;
+      min-height: 75svh;
+      margin-top: 0;
+    }
+    .still {
+      display: none;
+    }
+  }
+</style>
+
+<script>
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+  /** Turns one picture into another. They have the same elements, in the same order. */
+  function turn(picture: Element, into: Element[]) {
+    picture.querySelectorAll("*").forEach((element, at) => {
+      element.setAttribute("class", into[at]?.getAttribute("class") ?? "");
+    });
+  }
+
+  for (const story of document.querySelectorAll("[data-story]")) {
+    const [stage, ...stills] = story.querySelectorAll(".picture");
+    const steps = [...story.querySelectorAll(".step")];
+    const pictures = stills.map((picture) =>
+      [...picture.querySelectorAll("*")].map((element) => element.cloneNode() as Element),
+    );
+
+    // The step in the middle of the window is the one that the stage shows.
+    const middle = new IntersectionObserver(
+      (entries) => {
+        for (const { target, isIntersecting } of entries)
+          if (isIntersecting) turn(stage!, pictures[steps.indexOf(target)]!);
+      },
+      { rootMargin: "-50% 0px" },
+    );
+    for (const step of steps) middle.observe(step);
+
+    // On a phone each step has a picture of its own. It starts as the one before left off.
+    if (still.matches) continue;
+    const seen = new IntersectionObserver(
+      (entries) => {
+        for (const { target, isIntersecting } of entries) {
+          if (!isIntersecting) continue;
+          turn(target, pictures[stills.indexOf(target)]!);
+          seen.unobserve(target);
+        }
+      },
+      { threshold: 0.5 },
+    );
+    stills.forEach((picture, at) => {
+      if (at > 0) turn(picture, pictures[at - 1]!);
+      seen.observe(picture);
+    });
+  }
+</script>

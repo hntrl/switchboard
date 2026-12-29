@@ -1,0 +1,196 @@
+---
+/**
+ * The picture of an example at one of its steps: you and your agent, Switchboard and what it has on
+ * record, and the agents it starts. Every step has the same elements and differs only in which are `on`,
+ * so that one picture can turn into the next.
+ */
+import type { Example } from "../data/examples.ts";
+
+interface Props {
+  example: Example;
+  /** The step, from 0. */
+  at: number;
+}
+
+const { example, at } = Astro.props;
+
+const you = { x: 24, y: 40 };
+const yours = { x: 168, y: 40 };
+const switchboard = { x: 24, y: 134 };
+const seats = [
+  { x: 96, y: 264 },
+  { x: 288, y: 264 },
+];
+/** The rest of the ensemble, in the rows behind them. */
+const others = [
+  { y: 382, seats: [0, 96, 192, 288, 384], shade: 0.2 },
+  { y: 434, seats: [48, 144, 240, 336], shade: 0.1 },
+].flatMap(({ y, seats, shade }) => seats.map((x) => ({ x, y: y - ((x - 192) / 48) ** 2, shade })));
+
+const before = example.steps.slice(0, at + 1).map(({ picture }) => picture);
+const now = before.at(-1)!;
+/** An event is new until the next one, and all of them are read when you ask about them. */
+const recorded = before.filter(({ event }) => event).length;
+const reading = now.asking && recorded > 0;
+const events = example.steps.flatMap(({ picture }) => (picture.event ? [picture.event] : []));
+
+const agents = example.agents.map((name, seat) => {
+  const { x, y } = seats[seat]!;
+  const notes = example.steps.map(({ picture }) => picture.agents?.[name]?.note);
+  const latest = before.findLastIndex(({ agents }) => agents?.[name]);
+  return {
+    name,
+    x,
+    y,
+    notes: notes.map((note, step) => ({ note, on: step === latest })).filter(({ note }) => note),
+    here: latest >= 0,
+    working: before[latest]?.agents?.[name]?.working,
+    line: `M${switchboard.x} ${switchboard.y}Q${switchboard.x + (x - switchboard.x) * 0.2} ${y - 30} ${x} ${y}`,
+  };
+});
+---
+
+<svg class="picture" viewBox="0 0 400 452" aria-hidden="true">
+  {others.map(({ x, y, shade }) => (
+    <circle class="dot" cx={x} cy={y} r="18" opacity={shade} />
+  ))}
+
+  <path
+    class:list={["line", { on: now.asking }]}
+    pathLength="1"
+    d={`M${you.x} ${you.y}H${yours.x}`}
+  />
+  {agents.map(({ line, working }) => (
+    <path class:list={["line", { on: working }]} pathLength="1" d={line} />
+  ))}
+
+  <circle class="dot you" cx={you.x} cy={you.y} r="10" />
+  <text class="name" x={you.x - 12} y={you.y - 21}>
+    You
+  </text>
+  <circle class:list={["dot", { working: now.asking }]} cx={yours.x} cy={yours.y} r="13" />
+  <text class="name" x={yours.x - 13} y={yours.y - 21}>
+    Your agent
+  </text>
+
+  <circle class="dot switchboard" cx={switchboard.x} cy={switchboard.y} r="24" />
+  <text class="name" x="64" y={events.length ? 116 : 139}>
+    Switchboard
+  </text>
+  {events.map(([what, detail], row) => (
+    <text
+      class:list={["event", { on: row < recorded, new: reading || row === recorded - 1 }]}
+      x="64"
+      y={139 + row * 21}
+    >
+      {what}
+      <tspan class="detail" dx="5">
+        {detail}
+      </tspan>
+    </text>
+  ))}
+
+  {agents.map(({ name, x, y, notes, here, working }) => (
+    <g class:list={["agent", { on: here }]}>
+      <circle class:list={["dot", { working }]} cx={x} cy={y} r="18" />
+      <text class="name" {x} y={y + 37} text-anchor="middle">
+        {name}
+      </text>
+      {notes.map(({ note, on }) => (
+        <text class:list={["note", { on }]} {x} y={y + 55} text-anchor="middle">
+          {note}
+        </text>
+      ))}
+    </g>
+  ))}
+</svg>
+
+<style is:global>
+  .picture {
+    display: block;
+    width: 100%;
+    overflow: visible;
+    font-size: 14px;
+
+    /* How every dot looks. */
+    .dot {
+      fill: #1c2f66;
+      transition: fill 0.3s;
+    }
+    .dot.working {
+      fill: var(--color-orange);
+    }
+    .dot.switchboard {
+      fill: #1257ff;
+    }
+    .dot.you {
+      fill: var(--color-paper);
+      stroke: #1c2f66;
+      stroke-width: 2;
+    }
+
+    .line {
+      fill: none;
+      stroke: #75829b;
+      stroke-width: 1.25;
+      stroke-dasharray: 1 1;
+      stroke-dashoffset: 1;
+      opacity: 0;
+      transition:
+        opacity 0.3s,
+        stroke-dashoffset 0s 0.3s;
+    }
+    .line.on {
+      stroke-dashoffset: 0;
+      opacity: 1;
+      transition: stroke-dashoffset 0.6s 0.45s ease-in-out;
+    }
+
+    .name {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .note,
+    .event {
+      fill: var(--color-soft);
+      opacity: 0;
+      transition:
+        opacity 0.3s,
+        fill 0.3s;
+    }
+    .note {
+      transition-duration: 0s;
+    }
+    .event.on,
+    .note.on {
+      opacity: 1;
+    }
+    .event.new {
+      fill: var(--color-ink);
+    }
+    .event.new .detail {
+      fill: var(--color-blue);
+    }
+
+    .agent {
+      opacity: 0;
+      transition: opacity 0.4s;
+    }
+    .agent.on {
+      opacity: 1;
+    }
+
+    /* One thing at a time: a line reaches an agent before the agent turns to its work. */
+    .dot.working,
+    .dot.working ~ .note.on,
+    .agent.on {
+      transition-delay: 1s;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .picture * {
+      transition: none !important;
+    }
+  }
+</style>

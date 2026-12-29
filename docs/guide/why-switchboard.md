@@ -23,31 +23,26 @@ CREATE EVENT agent.ci_fixer.fix_pushed VERSION 1 (
 );
 ```
 
-Your CI inserts the first. If the source is an MCP server that offers events, `ATTACH MCP SERVER` creates its event types and listens to them instead.
+Your CI inserts the first, as you'll see below. If the source is an MCP server that offers events, `ATTACH MCP SERVER` creates its event types and listens to them instead.
 
 Next, who hears about it. A target is a place that can do work, here Codex in one checkout. A subscription sends it events:
 
-```sql title="Codex fixes failed checks"
+```sql title="Where Codex works"
 CREATE TARGET ci_fixer TYPE codex OPTIONS (repo_path = '/workspace/app');
+```
 
+```sql title="Fix every failed check"
 CREATE SUBSCRIPTION fix_checks AS
   SELECT * FROM ci.check.failed
   PARTITION BY repo, number
   MAX ATTEMPTS 3
   DELIVER TO ci_fixer
-  WITH (prompt = 'Fix the failed check, push, and record a fix_pushed event.');
+  WITH (prompt = 'Fix it, push, and record a fix_pushed event.');
 ```
 
 `PARTITION BY` is the key. Each pull request gets its own Codex thread, which sees that pull request's failures in order and one at a time. Different keys can run in parallel. The Codex and Claude workers still take one at a time unless you raise `--concurrency`, because their runs share a checkout.
 
-When Codex is done, it says so in the log:
-
-```sql title="Codex records the fix"
-INSERT INTO agent.ci_fixer.fix_pushed (repo, number, sha, summary)
-VALUES ('acme/app', 101, 'c0ffee1', 'Pinned the fixture that raced.');
-```
-
-That event is all Claude needs. Codex doesn't need to know that a reviewer exists:
+A fix is an event too, so Claude can hear about it the same way. Codex doesn't need to know that a reviewer exists:
 
 ```sql title="Where Claude works"
 CREATE TARGET reviewer TYPE claude
@@ -62,7 +57,61 @@ CREATE SUBSCRIPTION review_fixes AS
   WITH (prompt = 'Review this fix. Blocking issues only.');
 ```
 
-Later, anyone can ask what happened and why:
+That's the setup. Now a check fails, and your CI says so:
+
+```sql title="A check fails"
+INSERT INTO ci.check.failed (_id, repo, number, name)
+VALUES ('run-7731', 'acme/app', 101, 'unit tests');
+```
+
+Codex starts. When it's done, it says what it did:
+
+```sql title="Codex records the fix"
+INSERT INTO agent.ci_fixer.fix_pushed (repo, number, sha, summary)
+VALUES ('acme/app', 101, 'c0ffee1', 'Pinned the fixture that raced.');
+```
+
+That event is all Claude needs. It starts with your prompt and the event, so it already knows what was fixed. Here's the event, without its ids and times:
+
+```json title="What the reviewer gets"
+{
+  "_event": "agent.ci_fixer.fix_pushed",
+  "_appended_by": "ci_fixer",
+  "repo": "acme/app",
+  "number": 101,
+  "sha": "c0ffee1",
+  "summary": "Pinned the fixture that raced."
+}
+```
+
+Later, anyone can ask what happened:
+
+```sql title="What happened to pull request 101?"
+SELECT _event, _appended_by,
+  coalesce(data ->> 'summary', data ->> 'name') AS detail
+FROM log
+WHERE (data ->> 'number')::INT = 101;
+```
+
+```json title="What happened"
+{
+  "rows": [
+    {
+      "_event": "ci.check.failed",
+      "_appended_by": "github-actions",
+      "detail": "unit tests"
+    },
+    {
+      "_event": "agent.ci_fixer.fix_pushed",
+      "_appended_by": "ci_fixer",
+      "detail": "Pinned the fixture that raced."
+    }
+  ],
+  "truncated": false
+}
+```
+
+And what led to what:
 
 ```sql title="Trace it back"
 SELECT _position, _event, _appended_by, _in_response_to
@@ -74,13 +123,13 @@ WHERE (data ->> 'number')::INT = 101;
 {
   "rows": [
     {
-      "_position": 10,
+      "_position": 9,
       "_event": "ci.check.failed",
       "_appended_by": "github-actions",
       "_in_response_to": []
     },
     {
-      "_position": 11,
+      "_position": 10,
       "_event": "agent.ci_fixer.fix_pushed",
       "_appended_by": "ci_fixer",
       "_in_response_to": ["run-7731"]
@@ -90,7 +139,7 @@ WHERE (data ->> 'number')::INT = 101;
 }
 ```
 
-`run-7731` is the `_id` your CI gave the failed check. An insert made during a delivery names the events that started it in `_in_response_to`. The Codex and Claude [workers](../workers/overview.md) set that up, so the agent doesn't have to.
+An insert made during a delivery names the events that started it in `_in_response_to`. The Codex and Claude [workers](../workers/overview.md) set that up, so the agent doesn't have to.
 
 ## What you get
 
