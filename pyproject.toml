@@ -4,7 +4,7 @@
 members = ["sdks/python", "workers/langgraph"]
 
 [dependency-groups]
-dev = ["mypy", "pytest>=9", "pytest-asyncio>=1", "ruff"]
+dev = ["deepagents>=0.7.58", "mypy", "pytest>=9", "pytest-asyncio>=1", "ruff"]
 # What the langgraph worker's suite needs to run against `langgraph dev`.
 live = ["langgraph-cli[inmem]"]
 

@@ -73,6 +73,10 @@ Call `await lease.ack()` once the events are accepted, and return when the run i
 
 `thread_id(lease)` is the UUID of the thread to deliver to, for a target type with the option `thread_id TEXT`. [The rules](overview.md#threads) are the ones our own workers have.
 
+## Deep agents
+
+`switchboard_sdk.deepagents` has a middleware that records when a deep agent starts and finishes. It needs the `deepagents` extra. [Live agent cards](../guide/live-agent-cards.md) shows how to use it.
+
 ## Errors
 
 | exception | when |

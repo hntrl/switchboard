@@ -57,4 +57,19 @@ export const examples: Example[] = [
       },
     ],
   },
+  {
+    title: "See which agents are running, on a page that updates itself",
+    text: "A middleware records when each deep agent starts and finishes. The page follows a query, so cards come and go without polling.",
+    page: "guide/live-agent-cards",
+    steps: [
+      {
+        text: "The two events become one row for each run.",
+        sql: "A row for each run",
+      },
+      {
+        text: "The page follows this one, and draws a card for each row.",
+        sql: "Which ones, and since when?",
+      },
+    ],
+  },
 ];
