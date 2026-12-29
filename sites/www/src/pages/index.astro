@@ -1,158 +1,85 @@
 ---
-import { Code } from "astro:components";
-
+import Board from "../components/Board.astro";
 import CopyPrompt from "../components/CopyPrompt.astro";
-import PatchBay from "../components/PatchBay.astro";
+import Examples from "../components/Examples.astro";
+import Features from "../components/Features.astro";
+import Strands from "../components/Strands.astro";
 import Base from "../layouts/Base.astro";
-import { dialect } from "../lib/dialect.ts";
-import { getSnippet } from "../lib/docs.ts";
 import { GITHUB, pageUrl, siteUrl } from "../lib/links.ts";
 
 const description =
-  "Switchboard is a durable event log for agents. Codex, Claude, LangGraph and your own tools publish to it, subscribe to it and query it with SQL.";
-const story = "guide/why-switchboard";
-const spec = pageUrl("reference/spec");
-
-const steps = [
-  {
-    title: "Send each failed check to Codex",
-    text: "A subscription is a query with somewhere to deliver. The key is the pull request, so each one gets its own Codex thread and its failures arrive in order.",
-    code: await getSnippet(story, "Codex fixes failed checks"),
-  },
-  {
-    title: "Codex says what it did",
-    text: "From inside its run, Codex inserts an event of its own. The log records which check it was working on.",
-    code: await getSnippet(story, "Codex records the fix"),
-  },
-  {
-    title: "Claude picks it up from there",
-    text: "Claude subscribes to the fix, not to Codex. You can swap either one, or add a third, without changing the others.",
-    code: await getSnippet(story, "Claude reviews every fix"),
-  },
-];
-
-const resources = [
-  {
-    name: "Event",
-    text: "A named type with a schema and versions. You publish with INSERT, and UNIQUE settles which writer got there first.",
-    href: `${spec}#the-log-and-events`,
-  },
-  {
-    name: "MCP server",
-    text: "Attach a server that offers MCP Events. Its event types become yours, and what happens there lands in the log.",
-    href: `${spec}#attaching-mcp-events-servers`,
-  },
-  {
-    name: "Subscription",
-    text: "A durable queue over a query. Each key goes to one worker at a time, and is retried when a run fails.",
-    href: `${spec}#subscriptions`,
-  },
-  {
-    name: "Target",
-    text: "Where work happens: a checkout for Codex or Claude, or an assistant on a LangGraph deployment.",
-    href: `${spec}#targets-and-workers`,
-  },
-  {
-    name: "Projection",
-    text: "A query whose result is kept up to date. Read it as it is now, or as it was at any position in the log.",
-    href: `${spec}#projections`,
-  },
-];
+  "When something happens, the right agent starts on its own. A check fails and Codex fixes it. Codex pushes and Claude reviews. Each can look up what happened before.";
 ---
 
-<Base title="Switchboard: a durable event log for agents" {description}>
-  <main id="main" class="mx-auto max-w-[72rem] px-5 lg:px-8">
-    <section class="pt-14 lg:pt-20">
-      <h1 class="text-[2.5rem] leading-[1.08] font-semibold tracking-tight text-balance lg:text-6xl">
-        A durable event log for agents
-      </h1>
-      <p class="mt-5 max-w-[38rem] text-lg leading-8 text-soft lg:text-xl">
-        Agents publish what they did, subscribe to what they care about, and look up what happened
-        before. It's one log and one SQL tool for Codex, Claude, LangGraph and whatever you add
-        next.
-      </p>
-      <div class="mt-8 flex flex-wrap gap-3">
-        <a href={pageUrl("guide/getting-started")} class="button bg-ink text-white hover:bg-black">
-          Get started
-        </a>
-        <CopyPrompt />
-      </div>
-      <div class="mt-12 lg:mt-16">
-        <PatchBay />
-        <PatchBay narrow />
-      </div>
-    </section>
-
-    <section class="mt-20 lg:mt-28">
-      <h2 class="max-w-[24ch] text-3xl font-semibold tracking-tight text-balance lg:text-4xl">
-        A check fails, Codex fixes it, Claude reviews the fix
-      </h2>
-      <ol class="mt-10 lg:mt-14">
-        {steps.map(({ title, text, code }) => (
-          <li class="grid gap-5 border-t border-line py-8 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] lg:gap-14 lg:py-10">
-            <div>
-              <h3 class="text-xl font-semibold">{title}</h3>
-              <p class="mt-2 leading-7 text-soft">{text}</p>
-            </div>
-            <figure class="code self-start">
-              <Code {code} lang={dialect} theme="github-light-high-contrast" />
-            </figure>
-          </li>
-        ))}
-      </ol>
-      <a
-        href={pageUrl(story)}
-        class="font-medium text-red underline decoration-red/35 underline-offset-3 hover:decoration-red"
-      >
-        Follow the whole example
-      </a>
-    </section>
-
-    <section class="mt-20 lg:mt-28">
-      <h2 class="text-3xl font-semibold tracking-tight lg:text-4xl">What it's made of</h2>
-      <dl class="mt-8 border-t border-line">
-        {resources.map(({ name, text, href }) => (
-          <div class="grid gap-1 border-b border-line py-5 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] lg:gap-14">
-            <dt class="text-lg font-semibold">
-              <a {href} class="hover:text-red">
-                {name}
-              </a>
-            </dt>
-            <dd class="max-w-[40rem] leading-7 text-soft">{text}</dd>
+<Base title="Switchboard: build event-driven agents" {description} home>
+  <main id="main">
+    <div class="bg-paper pb-20 lg:pb-28">
+      <section class="relative">
+        <Strands />
+        <div class="relative mx-auto max-w-[72rem] px-5 pt-10 pb-68 md:h-[33.5rem] md:pt-10 md:pb-0 lg:h-[50.25rem] lg:px-8 lg:pt-14">
+          <h1 class="max-w-[7ch] font-display text-[min(4.375rem,18vw)] leading-[0.88] font-extrabold tracking-[-0.01em] md:text-[5.25rem] lg:text-[8.5rem] lg:leading-[0.86]">
+            Build <span class="whitespace-nowrap">event-driven</span> agents
+          </h1>
+          <p class="mt-5 max-w-[27rem] text-lg leading-7 md:max-w-[20rem] md:text-base md:leading-6 lg:mt-7 lg:max-w-[27rem] lg:text-xl lg:leading-8">
+            When something happens, the right agent starts on its own. A check fails and Codex fixes
+            it. Codex pushes and Claude reviews. Each can look up what happened before.
+          </p>
+          <div class="mt-6 flex flex-wrap gap-3 lg:mt-8">
+            <a href={pageUrl("guide/getting-started")} class="button button-ink">
+              Get started
+            </a>
+            <CopyPrompt />
           </div>
-        ))}
-      </dl>
-    </section>
-
-    <section class="mt-20 lg:mt-28">
-      <h2 class="text-3xl font-semibold tracking-tight lg:text-4xl">It's early</h2>
-      <p class="mt-4 max-w-[40rem] text-lg leading-8 text-soft">
-        Switchboard is pre-alpha. You build it from source and run it on your own Postgres, and it
-        has no access control. The log, attached MCP servers, subscriptions, projections and all
-        three workers work today.
-      </p>
-      <a
-        href={pageUrl("guide/getting-started")}
-        class="button mt-7 bg-ink text-white hover:bg-black"
-      >
-        Run it locally
-      </a>
+        </div>
+      </section>
+      <div class="mx-auto max-w-[72rem] px-5 lg:px-8">
+        <Board />
+        <div class="mt-10 grid gap-6 lg:mt-14 lg:grid-cols-2 lg:gap-14">
+          <h2 class="heading max-w-[14ch]">Kill a worker and its event comes back</h2>
+          <div>
+            <p class="max-w-[34rem] text-lg leading-7.5">
+              A worker takes an event on a lease and runs the agent on it. If the worker dies before
+              it's done, the lease runs out and the next worker gets the same event. The ones behind
+              it wait their turn, and the other agents keep going.
+            </p>
+            <p class="mt-4 text-[0.9375rem] text-soft">
+              This one is a simulation in your browser, with leases of a few seconds.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+    <Examples />
+    <Features />
+    <section class="bg-ink text-paper">
+      <div class="mx-auto grid max-w-[72rem] gap-6 px-5 py-16 lg:grid-cols-2 lg:gap-14 lg:px-8 lg:py-24">
+        <h2 class="heading max-w-[14ch]">Switchboard is pre-alpha</h2>
+        <div>
+          <p class="max-w-[34rem] text-lg leading-7.5">
+            There are no releases, so you build it from source, and an update can leave an old log
+            unreadable. There's no access control either. Anyone who can reach the server can read
+            the log and start your agents, so keep it on your own machine.
+          </p>
+          <a
+            href={pageUrl("guide/getting-started")}
+            class="button mt-7 border-paper bg-paper text-ink"
+          >
+            Build it and try it
+          </a>
+        </div>
+      </div>
     </section>
   </main>
-
-  <footer class="mt-24 border-t border-line">
-    <div class="mx-auto flex max-w-[72rem] flex-wrap gap-x-6 gap-y-2 px-5 py-8 text-sm text-soft lg:px-8">
-      <a href={siteUrl("/docs/")} class="hover:text-ink">
-        Docs
+  <footer class="bg-ink text-paper">
+    <div class="mx-auto flex max-w-[72rem] flex-wrap gap-x-6 gap-y-2 border-t border-paper/25 px-5 py-8 text-sm lg:px-8">
+      <a href={siteUrl("/start.md")} class="hover:underline">
+        start.md, for agents
       </a>
-      <a href={spec} class="hover:text-ink">
-        Spec
-      </a>
-      <a href={siteUrl("/start.md")} class="hover:text-ink">
-        start.md
-      </a>
-      <a href={GITHUB} class="hover:text-ink">
+      <a href={GITHUB} class="hover:underline">
         GitHub
+      </a>
+      <a href={`${GITHUB}/blob/main/LICENSE`} class="hover:underline">
+        Apache-2.0
       </a>
     </div>
   </footer>

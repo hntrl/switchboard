@@ -1,17 +1,15 @@
 @import "tailwindcss";
-@import "@fontsource-variable/ibm-plex-sans/wght.css";
-@import "@fontsource/ibm-plex-mono/400.css";
-@import "@fontsource/ibm-plex-mono/500.css";
 
 @theme {
-  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --font-display: var(--face-display);
+  --font-sans: var(--face-text);
+  --font-mono: var(--face-mono);
   --color-ink: #16181d;
   --color-soft: #545a68;
   --color-line: #e0e3e9;
   --color-wash: #f5f6f8;
-  /* The colors of the patch cords. */
-  --color-red: #c93a24;
+  --color-paper: #fff3e2;
+  --color-red: #c0321d;
   --color-amber: #f0a92e;
 }
 
@@ -32,7 +30,7 @@
 
 @layer components {
   .code {
-    @apply overflow-hidden rounded-md border border-line bg-white;
+    @apply overflow-hidden rounded-xs border border-line bg-white;
 
     figcaption {
       @apply border-b border-line bg-wash px-4 py-2 text-[0.8125rem] text-soft;
@@ -43,7 +41,19 @@
   }
 
   .button {
-    @apply inline-flex h-11 cursor-pointer items-center rounded-md border border-ink px-5 font-medium transition-colors;
+    @apply inline-flex h-11 cursor-pointer items-center rounded-xs border border-ink px-5 font-medium transition-colors;
+  }
+
+  .button-ink {
+    @apply bg-ink text-white hover:bg-black;
+  }
+
+  .heading {
+    @apply font-display text-5xl leading-[0.95] font-extrabold text-balance lg:text-6xl;
+  }
+
+  .link {
+    @apply font-medium text-red underline decoration-red/35 underline-offset-3 hover:decoration-red;
   }
 
   .prose {
@@ -80,7 +90,7 @@
       @apply font-semibold;
     }
     blockquote {
-      @apply rounded-md border border-amber/60 bg-amber/10 px-4 py-3 text-[0.9375rem] leading-6;
+      @apply rounded-xs border border-amber/60 bg-amber/10 px-4 py-3 text-[0.9375rem] leading-6;
     }
     :not(pre) > code {
       @apply rounded-sm bg-wash px-1 py-0.5 font-mono text-[0.86em] wrap-break-word;

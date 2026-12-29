@@ -11,7 +11,7 @@ use switchboard_mcp_events::{Config, Listeners};
 use switchboard_store::Store;
 use tokio_util::sync::CancellationToken;
 
-/// Serves a durable event log over MCP at `/mcp`.
+/// Serves Switchboard: MCP at `/mcp`, and workers at `/worker`.
 #[derive(Parser)]
 #[command(name = "switchboard-server", version)]
 struct Args {
