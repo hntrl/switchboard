@@ -286,7 +286,7 @@ Delivery is at-least-once: ack after the work. A worker that acks immediately ge
 
 ### Lease tokens and `DELIVER TO CURRENT`
 
-Every lease carries a **token**. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. The agent inside Codex or Claude then talks to the layer on its own connection, and that gives two things:
+Every lease carries a **token**. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. The agent inside Codex, Claude or Pi then talks to the layer on its own connection, and that gives two things:
 
 - **Provenance.** The mounted tool adds `IN RESPONSE TO (leased event ids)` to the agent's inserts, after any ids the agent names itself, and `_appended_by` is the run's target. Every delivery of a key has the same name, so an `_id` the agent repeats on a redelivery is a duplicate. The layer's insert path never looks at leases.
 - **`DELIVER TO CURRENT`.** This resolves the token to the run's own `(target, key)`, so later events come back to the same session:
@@ -336,6 +336,10 @@ CREATE TARGET TYPE IF NOT EXISTS claude VERSION 1
                   permission_mode TEXT DEFAULT 'dontAsk', model TEXT)
   SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL);
 
+CREATE TARGET TYPE IF NOT EXISTS pi VERSION 1
+  TARGET OPTIONS (repo_path TEXT NOT NULL, tools TEXT[], model TEXT)
+  SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL);
+
 CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 1
   TARGET OPTIONS (deployment_url TEXT NOT NULL, assistant TEXT NOT NULL)
   SUBSCRIPTION OPTIONS (input_map JSONB);
@@ -377,6 +381,7 @@ await serve(layer, deliver, type="codex")
 | --- | --- | --- |
 | `codex` | a Codex thread, resumed by id from the worker's own map | one turn, with the events and `prompt`, in `repo_path` |
 | `claude` | a Claude Agent SDK session, `uuid5(origin, key)`, created if missing | one query, with the events and `prompt`, in `repo_path`, using the target's `allowed_tools` and `permission_mode` |
+| `pi` | a Pi session, with an id derived from the origin and key, created if missing | one prompt, with the events and `prompt`, in `repo_path`, using the target's `tools` |
 | `langgraph` | thread `uuid5(origin, key)`, created if missing | a run on `assistant`, with `multitask_strategy: "enqueue"` |
 
 - **`input_map` is a template of a LangGraph run's input.** `"$*"` stands for all of the delivery's events, and `"$name"` for a column of the newest one. Anything else is itself. Without an `input_map`, the input is `{"events": [...]}`.

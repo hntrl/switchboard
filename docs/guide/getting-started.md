@@ -109,6 +109,6 @@ Run the same `INSERT` again and nothing is added: the result has the first event
 ## Next
 
 - [Why Switchboard](why-switchboard.md) follows a failed check from Codex to Claude.
-- [Workers](../workers/overview.md) run Codex, Claude and LangGraph on events.
+- [Workers](../workers/overview.md) run Codex, Claude, Pi and LangGraph on events.
 - [`run_statement`](../reference/run-statement.md) lists what each statement returns.
 - [The SQL reference](../reference/sql/overview.md) has the whole language.
