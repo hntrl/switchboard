@@ -123,4 +123,4 @@ SELECT name, status, position, lag, error FROM system.projections;
 
 A projection that's `stopped` met an event its query fails on, such as a cast of text that isn't a number. It stays there until you `ALTER` it to a query that handles that event. It never skips one, because then it couldn't be rebuilt to the same result.
 
-[The spec](../spec.md#projections) has every limit on what a projection can contain.
+[The reference](../reference/sql/projections.md) has every limit on what a projection can contain.
