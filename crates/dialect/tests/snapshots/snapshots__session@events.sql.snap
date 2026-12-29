@@ -25,7 +25,7 @@ CREATE EVENT agent.a.woke VERSION 1 ()
 => CREATE EVENT agent.a.woke VERSION 1 ()
 
 CREATE EVENT "Agent"."Weird Name"."select" VERSION 1 ("threadTs" TEXT, "case" INT)
-=> CREATE EVENT "Agent"."Weird Name".select VERSION 1 ("threadTs" TEXT, case INT)
+=> CREATE EVENT "Agent"."Weird Name".select VERSION 1 ("threadTs" TEXT, "case" INT)
 
 CREATE EVENT agent.a."b.c" VERSION 1 ()
 => error: 1:22: a quoted part of an event name can't hold a dot

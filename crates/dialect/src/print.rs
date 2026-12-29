@@ -3,8 +3,7 @@
 
 use std::fmt::{self, Display, Formatter, Write};
 
-use sqlparser::dialect::PostgreSqlDialect;
-use sqlparser::parser::Parser;
+use sqlparser::keywords::ALL_KEYWORDS;
 
 use crate::ast::*;
 
@@ -169,6 +168,10 @@ impl Display for Expr {
             },
             ExprKind::Literal(literal) => literal.fmt(f),
             ExprKind::Not(expr) => write!(f, "NOT {}", operand(expr)),
+            // `-5` is a literal, so negating one takes parentheses.
+            ExprKind::Negate(expr) if matches!(&*expr.kind, ExprKind::Literal(_)) => {
+                write!(f, "-({expr})")
+            }
             ExprKind::Negate(expr) => write!(f, "-{}", operand(expr)),
             ExprKind::Binary { op, left, right } => {
                 // A chain like `a AND b AND c` nests to the left. Printing it flat keeps
@@ -193,7 +196,9 @@ impl Display for Expr {
                 let not = if *negated { "NOT " } else { "" };
                 write!(f, "{} {not}IN ({})", operand(expr), list(items))
             }
-            ExprKind::EqAny { expr, array } => write!(f, "{} = ANY({array})", operand(expr)),
+            ExprKind::EqAny { expr, array } => {
+                write!(f, "{} = ANY({})", operand(expr), operand(array))
+            }
             ExprKind::Case {
                 operand,
                 branches,
@@ -250,7 +255,7 @@ impl Display for Name {
 
 /// An identifier, quoted only when it has to be.
 pub fn ident(name: &str) -> String {
-    if is_plain(name) && reads_as_column(name) {
+    if is_plain(name) && !is_keyword(name) {
         name.to_owned()
     } else {
         quoted(name)
@@ -279,26 +284,27 @@ fn is_plain(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Whether the parser takes the bare word as a column wherever an expression can start.
-/// `case`, `interval` and `null` are among those it doesn't.
-fn reads_as_column(name: &str) -> bool {
-    use sqlparser::ast::Expr as Parsed;
-    let parses = |sql: &str, wanted: fn(&Parsed) -> bool| {
-        Parser::new(&PostgreSqlDialect {})
-            .try_with_sql(sql)
-            .and_then(|mut parser| {
-                let expr = parser.parse_expr()?;
-                parser.expect_token(&sqlparser::tokenizer::Token::EOF)?;
-                Ok(expr)
-            })
-            .is_ok_and(|expr| wanted(&expr))
-    };
-    !name.eq_ignore_ascii_case("unique")
-        && parses(name, |e| matches!(e, Parsed::Identifier(_)))
-        && parses(&format!("({name} = 1)"), |e| {
-            matches!(e, Parsed::Nested(inner) if matches!(&**inner,
-                Parsed::BinaryOp { left, .. } if matches!(**left, Parsed::Identifier(_))))
-        })
+/// Keywords that are common column names, and that the parser reads as one anywhere. It
+/// takes most others too, but only in some places, so those get quotes.
+const COLUMN_KEYWORDS: [&str; 12] = [
+    "action",
+    "data",
+    "description",
+    "key",
+    "message",
+    "name",
+    "number",
+    "source",
+    "state",
+    "type",
+    "value",
+    "version",
+];
+
+fn is_keyword(name: &str) -> bool {
+    // The list is sorted, in upper case.
+    let keyword = name.to_ascii_uppercase();
+    ALL_KEYWORDS.binary_search(&keyword.as_str()).is_ok() && !COLUMN_KEYWORDS.contains(&name)
 }
 
 fn quoted(name: &str) -> String {

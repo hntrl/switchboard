@@ -28,10 +28,13 @@ impl From<Diagnostic> for Error {
 
 impl From<tokio_postgres::Error> for Error {
     /// SQLSTATE class 22 is a value the statement can't handle, such as text that isn't a
-    /// number in a cast, or a division by zero.
+    /// number in a cast, or a division by zero. Class 54 is one of Postgres's size limits,
+    /// such as text too long for a `UNIQUE` index.
     fn from(error: tokio_postgres::Error) -> Self {
         match error.as_db_error() {
-            Some(db) if db.code().code().starts_with("22") => Self::rejected(db.message()),
+            Some(db) if matches!(&db.code().code()[..2], "22" | "54") => {
+                Self::rejected(db.message())
+            }
             _ => Self::Database(error),
         }
     }

@@ -1,0 +1,340 @@
+//! Evaluates bound expressions. Values are `Const`s, with SQL's three-valued logic.
+
+use std::cmp::Ordering;
+
+use serde_json::{Number, Value};
+use switchboard_dialect::ast::BinaryOp;
+use switchboard_dialect::bound::{Expr, ExprKind};
+use switchboard_dialect::types::{Const, Type};
+
+use crate::{Error, Result, Row};
+
+/// Every operand is evaluated, even ones SQL could skip, so an error anywhere is reported.
+pub fn eval(expr: &Expr, row: &Row) -> Result<Const> {
+    Ok(match &*expr.kind {
+        ExprKind::Column(key) => row[key].clone(),
+        ExprKind::Const(value) => value.clone(),
+        ExprKind::Not(inner) => boolean(holds(inner, row)?.map(|value| !value)),
+        ExprKind::Negate(inner) => match eval(inner, row)? {
+            Const::Int(value) => integer(value.checked_neg(), expr.ty)?,
+            Const::Double(value) => Const::Double(-value),
+            other => other,
+        },
+        ExprKind::Binary { op, left, right } => {
+            binary(*op, &eval(left, row)?, &eval(right, row)?, expr.ty)?
+        }
+        ExprKind::IsNull { expr, negated } => {
+            Const::Bool((eval(expr, row)? == Const::Null) != *negated)
+        }
+        ExprKind::In {
+            expr,
+            list,
+            negated,
+        } => {
+            let value = eval(expr, row)?;
+            let items = list.iter().map(|item| eval(item, row));
+            let found = any_equal(&value, &items.collect::<Result<Vec<_>>>()?);
+            boolean(found.map(|found| found != *negated))
+        }
+        ExprKind::EqAny { expr, array } => match (eval(expr, row)?, eval(array, row)?) {
+            (value, Const::Array(items)) => boolean(any_equal(&value, &items)),
+            _ => Const::Null,
+        },
+        ExprKind::Case {
+            branches,
+            otherwise,
+        } => {
+            let mut result = None;
+            for (when, then) in branches {
+                let (when, then) = (holds(when, row)?, eval(then, row)?);
+                if when == Some(true) && result.is_none() {
+                    result = Some(then);
+                }
+            }
+            let otherwise = eval(otherwise, row)?;
+            result.unwrap_or(otherwise)
+        }
+        ExprKind::Cast(inner) => cast(eval(inner, row)?, expr.ty)?,
+        ExprKind::Coalesce(args) => {
+            let args = args.iter().map(|arg| eval(arg, row));
+            let args = args.collect::<Result<Vec<_>>>()?;
+            let first = args.into_iter().find(|arg| *arg != Const::Null);
+            first.unwrap_or(Const::Null)
+        }
+    })
+}
+
+/// A condition. `None` is NULL.
+pub fn holds(expr: &Expr, row: &Row) -> Result<Option<bool>> {
+    Ok(truth(&eval(expr, row)?))
+}
+
+fn truth(value: &Const) -> Option<bool> {
+    match value {
+        Const::Bool(value) => Some(*value),
+        Const::Null => None,
+        other => unreachable!("the binder checked this is a condition, got {other:?}"),
+    }
+}
+
+fn boolean(value: Option<bool>) -> Const {
+    value.map_or(Const::Null, Const::Bool)
+}
+
+fn binary(op: BinaryOp, left: &Const, right: &Const, ty: Type) -> Result<Const> {
+    use BinaryOp as Op;
+    match op {
+        Op::And => {
+            return Ok(boolean(match (truth(left), truth(right)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            }));
+        }
+        Op::Or => {
+            return Ok(boolean(match (truth(left), truth(right)) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            }));
+        }
+        _ => {}
+    }
+    if matches!(left, Const::Null) || matches!(right, Const::Null) {
+        return Ok(Const::Null);
+    }
+    Ok(match op {
+        Op::Eq => Const::Bool(equal(left, right)),
+        Op::NotEq => Const::Bool(!equal(left, right)),
+        Op::Lt => Const::Bool(compare(left, right).is_lt()),
+        Op::LtEq => Const::Bool(compare(left, right).is_le()),
+        Op::Gt => Const::Bool(compare(left, right).is_gt()),
+        Op::GtEq => Const::Bool(compare(left, right).is_ge()),
+        Op::JsonGet => {
+            json_get(left, right).map_or(Const::Null, |value| Const::Json(value.clone()))
+        }
+        Op::JsonGetText => match json_get(left, right) {
+            None | Some(Value::Null) => Const::Null,
+            Some(Value::String(text)) => Const::Text(text.clone()),
+            Some(value) => Const::Text(json_text(value)?),
+        },
+        Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::Modulo => {
+            arithmetic(op, left, right, ty)?
+        }
+        Op::And | Op::Or => unreachable!("returned above"),
+    })
+}
+
+fn arithmetic(op: BinaryOp, left: &Const, right: &Const, ty: Type) -> Result<Const> {
+    use BinaryOp as Op;
+    match (left, right) {
+        (Const::Int(left), Const::Int(right)) => {
+            let result = match op {
+                Op::Add => left.checked_add(*right),
+                Op::Subtract => left.checked_sub(*right),
+                Op::Multiply => left.checked_mul(*right),
+                Op::Divide => left.checked_div(*right),
+                _ => left.checked_rem(*right),
+            };
+            integer(result, ty)
+        }
+        (Const::Double(left), Const::Double(right)) => {
+            let result = match op {
+                Op::Add => left + right,
+                Op::Subtract => left - right,
+                Op::Multiply => left * right,
+                _ => left / right,
+            };
+            // Postgres refuses results that overflow, underflow or divide by zero.
+            let underflows = result == 0.0
+                && *left != 0.0
+                && matches!(op, Op::Multiply | Op::Divide)
+                && *right != 0.0;
+            if !result.is_finite() || underflows {
+                return Err(fails(format!("{left} {} {right}", op.sql())));
+            }
+            Ok(Const::Double(result))
+        }
+        _ => unreachable!("the binder made both sides the same number type"),
+    }
+}
+
+fn integer(value: Option<i64>, ty: Type) -> Result<Const> {
+    value
+        .filter(|value| ty == Type::BigInt || i32::try_from(*value).is_ok())
+        .map(Const::Int)
+        .ok_or_else(|| fails(format!("no {ty} holds the result")))
+}
+
+fn fails(problem: String) -> Error {
+    Error::MayFail(problem)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "what the casts mean"
+)]
+fn cast(value: Const, to: Type) -> Result<Const> {
+    let text = match value {
+        Const::Null => return Ok(Const::Null),
+        Const::Int(value) if to == Type::Double => return Ok(Const::Double(value as f64)),
+        Const::Int(value) if to == Type::Text => return Ok(Const::Text(value.to_string())),
+        Const::Int(value) => return integer(Some(value), to),
+        Const::Bool(value) if to == Type::Text => return Ok(Const::Text(value.to_string())),
+        // 2^63 is exact as a double, and the first one no BIGINT holds.
+        Const::Double(value) if value.abs() < 9_223_372_036_854_775_808.0 => {
+            return integer(Some(value.round_ties_even() as i64), to);
+        }
+        Const::Text(text) => text,
+        other => return Err(fails(format!("{other:?} as {to}"))),
+    };
+    // Postgres reads more spellings than these, so anything else may work.
+    let read = match to {
+        Type::Int | Type::BigInt => match text.parse() {
+            Ok(value) => return integer(Some(value), to),
+            Err(_) => None,
+        },
+        Type::Double => text
+            .parse()
+            .ok()
+            .filter(|v: &f64| v.is_finite())
+            .map(Const::Double),
+        Type::Boolean => text.parse().ok().map(Const::Bool),
+        _ => Const::from_text(&text, to).ok(),
+    };
+    read.ok_or_else(|| fails(format!("'{text}' as {to}")))
+}
+
+/// `value` as one of `items`, where a NULL might be a match.
+fn any_equal(value: &Const, items: &[Const]) -> Option<bool> {
+    if items.is_empty() {
+        return Some(false);
+    }
+    if *value == Const::Null {
+        return None;
+    }
+    if items.iter().any(|i| *i != Const::Null && equal(value, i)) {
+        return Some(true);
+    }
+    (!items.contains(&Const::Null)).then_some(false)
+}
+
+fn equal(left: &Const, right: &Const) -> bool {
+    match (left, right) {
+        (Const::Json(left), Const::Json(right)) => json_equal(left, right),
+        _ => compare(left, right).is_eq(),
+    }
+}
+
+/// Orders two values of one type. Text goes by bytes.
+pub fn compare(left: &Const, right: &Const) -> Ordering {
+    match (left, right) {
+        (Const::Bool(left), Const::Bool(right)) => left.cmp(right),
+        (Const::Int(left), Const::Int(right)) | (Const::Interval(left), Const::Interval(right)) => {
+            left.cmp(right)
+        }
+        (Const::Double(left), Const::Double(right)) => {
+            left.partial_cmp(right).expect("doubles are finite")
+        }
+        (Const::Text(left), Const::Text(right)) => left.cmp(right),
+        (Const::Timestamptz(left), Const::Timestamptz(right)) => left.cmp(right),
+        _ => unreachable!("the binder checked these compare: {left:?}, {right:?}"),
+    }
+}
+
+/// Whether two JSON values are the same, with `1` and `1.0` the same number.
+pub fn json_equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(left), Value::Number(right)) => {
+            left.as_i64().zip(right.as_i64()).map_or_else(
+                || left.as_f64() == right.as_f64(),
+                |(left, right)| left == right,
+            )
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| json_equal(l, r))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .all(|(key, l)| right.get(key).is_some_and(|r| json_equal(l, r)))
+        }
+        _ => left == right,
+    }
+}
+
+fn json_get<'a>(value: &'a Const, key: &Const) -> Option<&'a Value> {
+    let Const::Json(value) = value else {
+        unreachable!("the binder checked this is JSONB");
+    };
+    match key {
+        Const::Text(key) => value.as_object()?.get(key),
+        Const::Int(index) => {
+            // As in Postgres, a value on its own reads as an array of one.
+            let items = match value {
+                Value::Array(items) => items.as_slice(),
+                Value::Object(_) => return None,
+                alone => std::slice::from_ref(alone),
+            };
+            // A negative index counts from the end.
+            let len = i64::try_from(items.len()).ok()?;
+            let index = if *index < 0 { index + len } else { *index };
+            items.get(usize::try_from(index).ok()?)
+        }
+        _ => unreachable!("the binder only lets a string or a number through"),
+    }
+}
+
+/// A JSON value as `jsonb` prints it: keys ordered by length, then by bytes.
+fn json_text(value: &Value) -> Result<String> {
+    Ok(match value {
+        Value::Number(number) => number_text(number)?,
+        Value::Array(items) => {
+            let items = items.iter().map(json_text).collect::<Result<Vec<_>>>()?;
+            format!("[{}]", items.join(", "))
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by_key(|(key, _)| (key.len(), *key));
+            let entries = entries.into_iter().map(|(key, value)| {
+                let key = Value::from(key.as_str());
+                Ok(format!("{key}: {}", json_text(value)?))
+            });
+            format!("{{{}}}", entries.collect::<Result<Vec<_>>>()?.join(", "))
+        }
+        other => other.to_string(),
+    })
+}
+
+fn number_text(number: &Number) -> Result<String> {
+    let text = number.to_string();
+    if text.contains('e') {
+        // Postgres writes every digit out, which nothing here needs.
+        return Err(fails(format!("the text of {text}")));
+    }
+    Ok(text)
+}
+
+/// A stored value, read back as its column's type.
+pub fn from_json(value: &Value, ty: Type) -> Const {
+    let read = match (value, ty) {
+        (_, Type::Jsonb) => Some(Const::Json(value.clone())),
+        (Value::Bool(value), Type::Boolean) => Some(Const::Bool(*value)),
+        (Value::Number(value), Type::Int | Type::BigInt) => value.as_i64().map(Const::Int),
+        (Value::Number(value), Type::Double) => value.as_f64().map(Const::Double),
+        (Value::String(text), Type::Text) => Some(Const::Text(text.clone())),
+        (Value::String(text), Type::Timestamptz) => Const::from_text(text, ty).ok(),
+        (Value::String(text), Type::Interval) => text
+            .strip_prefix("PT")
+            .and_then(|text| text.strip_suffix('S')?.parse().ok())
+            .map(Const::Interval),
+        (Value::Array(items), Type::Array(item)) => {
+            let items = items.iter().map(|value| from_json(value, item.into()));
+            Some(Const::Array(items.collect()))
+        }
+        _ => None,
+    };
+    read.unwrap_or_else(|| unreachable!("INSERT stored {value} as {ty}"))
+}

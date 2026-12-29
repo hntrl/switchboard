@@ -21,7 +21,10 @@ tokio-postgres.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+fastrand.workspace = true
 libtest-mimic.workspace = true
+switchboard-dialect.workspace = true
+switchboard-reference.workspace = true
 tower.workspace = true
 
 [[test]]

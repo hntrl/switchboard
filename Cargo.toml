@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "conformance", "tools/xtask"]
+members = ["crates/*", "conformance", "reference", "tools/xtask"]
+exclude = ["crates/dialect/fuzz"]
 
 [workspace.package]
 version = "0.0.0"
@@ -16,18 +17,21 @@ cargo_metadata = "0.23.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 deadpool-postgres = "0.15.0"
 insta = { version = "1.49.0", features = ["glob"] }
+fastrand = "2.5.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 libtest-mimic = "0.8.2"
 rmcp = { version = "3.17.1", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
-# Rows and payloads keep the order they were written in.
-serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# Rows and payloads keep the order they were written in, and every digit of a double.
+serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
 # Pinned exactly: its AST changes between releases, so upgrades are deliberate.
 sqlparser = "=0.64.0"
 sqllogictest = "0.29.1"
 strsim = "0.11.1"
 switchboard-compiler = { path = "crates/compiler" }
 switchboard-dialect = { path = "crates/dialect" }
+switchboard-reference = { path = "reference" }
 switchboard-server = { path = "crates/server" }
 switchboard-store = { path = "crates/store" }
 tokio = { version = "1.55.1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }

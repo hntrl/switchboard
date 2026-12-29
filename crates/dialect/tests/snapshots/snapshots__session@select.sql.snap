@@ -5,7 +5,7 @@ input_file: crates/dialect/tests/inputs/session/select.sql
 ---
 CREATE EVENT github.pr.opened VERSION 1 (repo TEXT, number INT, title TEXT, open BOOLEAN, at TIMESTAMPTZ, body JSONB, tags TEXT[]);
 CREATE EVENT github.pr.closed VERSION 1 (repo TEXT, number BIGINT, reason TEXT);
-=> CREATE EVENT github.pr.opened VERSION 1 (repo TEXT, number INT, title TEXT, open BOOLEAN, at TIMESTAMPTZ, body JSONB, tags TEXT[]);
+=> CREATE EVENT github.pr.opened VERSION 1 (repo TEXT, number INT, title TEXT, "open" BOOLEAN, "at" TIMESTAMPTZ, body JSONB, tags TEXT[]);
 CREATE EVENT github.pr.closed VERSION 1 (repo TEXT, number BIGINT, reason TEXT)
 
 SELECT * FROM log
@@ -24,16 +24,16 @@ SELECT number FROM github.*
 => error: 1:8: there's no column `number`
 
 SELECT p.repo FROM github.pr.opened AS p WHERE p.number IN (1, 2) ORDER BY p.at DESC
-=> SELECT p.repo FROM github.pr.opened AS p WHERE p.number IN (1, 2) ORDER BY p.at DESC
+=> SELECT p.repo FROM github.pr.opened AS p WHERE p.number IN (1, 2) ORDER BY p."at" DESC
 
 SELECT CASE WHEN open THEN 'open' ELSE 'closed' END AS state, coalesce(title, repo) AS label, number * 1.5 AS more FROM github.pr.opened
-=> SELECT CASE WHEN open THEN 'open' ELSE 'closed' END AS state, coalesce(title, repo) AS label, number * 1.5 AS more FROM github.pr.opened
+=> SELECT CASE WHEN "open" THEN 'open' ELSE 'closed' END AS state, coalesce(title, repo) AS label, number * 1.5 AS more FROM github.pr.opened
 
 SELECT _id FROM log WHERE 'e1' = ANY(_in_response_to)
 => SELECT _id FROM log WHERE 'e1' = ANY(_in_response_to)
 
 SELECT repo FROM github.pr.opened WHERE at > '2026-01-01'
-=> SELECT repo FROM github.pr.opened WHERE at > '2026-01-01'
+=> SELECT repo FROM github.pr.opened WHERE "at" > '2026-01-01'
 
 SELECT data FROM github.pr.opened
 => error: 1:8: there's no column `data`
