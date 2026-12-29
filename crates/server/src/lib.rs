@@ -1,6 +1,7 @@
-//! The Switchboard service: the `run_statement` MCP tool, the read-only MCP Events surface and the
-//! worker protocol (JSON-RPC over HTTP).
+//! The Switchboard service: the `run_statement` MCP tool, the read-only MCP Events surface, the
+//! worker protocol (JSON-RPC over HTTP) and live reads.
 
+mod live;
 mod mcp;
 pub mod sql;
 mod worker;
@@ -16,6 +17,8 @@ use axum::response::{IntoResponse, Response};
 use switchboard_mcp_events::Listeners;
 use switchboard_store::Store;
 use tokio_util::sync::CancellationToken;
+
+pub use live::origin;
 
 /// Names the caller, recorded as `_appended_by` and `leased_by`. It's taken on trust.
 const CALLER_HEADER: &str = "switchboard-caller";
@@ -34,12 +37,14 @@ const EXPIRE_EVERY: Duration = Duration::from_secs(1);
 const PROJECT_EVERY: Duration = Duration::from_secs(1);
 
 /// The service's routes. `/mcp` serves the `run_statement` tool and the read-only MCP Events
-/// surface, and `/worker` the worker protocol. Both answer only requests whose
-/// `Host` is loopback or in `allowed_hosts`. `/webhooks/mcp` takes signed deliveries from
-/// attached MCP servers. `stopping` ends the open event streams and waiting workers' calls.
+/// surface, `/worker` the worker protocol, and `/live` live reads. They answer only requests whose
+/// `Host` is loopback or in `allowed_hosts`. `/live` also answers web pages, from
+/// `allowed_origins`. `/webhooks/mcp` takes signed deliveries from attached MCP servers.
+/// `stopping` ends the open streams and waiting workers' calls.
 pub fn router(
     listeners: Arc<Listeners>,
     allowed_hosts: Vec<String>,
+    allowed_origins: Vec<String>,
     stopping: CancellationToken,
 ) -> Router {
     let hosts = Arc::new(allowed_hosts.clone());
@@ -48,8 +53,9 @@ pub fn router(
         async move { check_host(&hosts, request, next).await }
     });
     let worker = worker::routes(listeners.clone(), stopping.clone());
+    let live = live::routes(listeners.clone(), allowed_origins, stopping.clone());
     Router::new()
-        .merge(worker.layer(known_host))
+        .merge(worker.merge(live).layer(known_host))
         .route_service(
             "/mcp",
             mcp::service(listeners.clone(), allowed_hosts, stopping),

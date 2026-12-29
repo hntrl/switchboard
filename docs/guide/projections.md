@@ -44,6 +44,23 @@ A projection is updated just after the event is added, so it can be a moment beh
 SELECT number, last_event FROM prs WITH (MIN_POSITION = 5);
 ```
 
+## Show it on a web page
+
+A page can follow a query with the [TypeScript SDK](../workers/typescript-sdk.md#live). It gets the rows now, and again each time they change:
+
+```ts title="Pull requests that are open right now"
+import { Switchboard } from "@switchboard/sdk";
+
+const layer = new Switchboard("http://127.0.0.1:7922");
+const open = "SELECT count(*) AS n FROM prs WHERE last_event = 'code.pr.opened'";
+
+for await (const [row] of layer.live(open)) {
+  document.title = `${row?.n} open`;
+}
+```
+
+The server answers a page only if you [allow its origin](running-the-server.md#let-a-web-page-read-it). There's no login, so any page on that origin can read everything in the log. Don't do this on the public internet.
+
 ## Go back in time
 
 Add `AS OF POSITION` to see the result as it was then. Before position 5, pull request 101 was still open:

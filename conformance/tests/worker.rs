@@ -29,7 +29,7 @@ async fn service(database: &str, clauses: &str) -> Service {
     let log = fresh_log(&url, database).await.expect("a fresh log");
     let stopping = CancellationToken::new();
     let service = Service {
-        router: switchboard_server::router(log.clone(), Vec::new(), stopping.clone()),
+        router: switchboard_server::router(log.clone(), Vec::new(), Vec::new(), stopping.clone()),
         log,
         stopping,
     };

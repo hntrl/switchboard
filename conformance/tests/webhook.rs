@@ -123,7 +123,12 @@ async fn deliveries_are_checked_and_stored() {
         ..Config::default()
     };
     let log = Arc::new(Listeners::new(Arc::new(store), config));
-    let router = switchboard_server::router(log.clone(), Vec::new(), CancellationToken::new());
+    let router = switchboard_server::router(
+        log.clone(),
+        Vec::new(),
+        Vec::new(),
+        CancellationToken::new(),
+    );
     let service = Service { log, router };
     service
         .rows(&format!("ATTACH MCP SERVER up URL 'http://{address}/mcp'"))

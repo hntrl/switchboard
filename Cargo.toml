@@ -13,7 +13,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.95"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23.1"
 cargo_metadata = "0.23.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }

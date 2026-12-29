@@ -5,7 +5,7 @@ How docs/spec.md is built. The spec is normative; this page explains where each 
 ## Components
 
 - **Core (pure and storage):** `switchboard-dialect` (sqlparser-rs dialect, typed AST, agent-facing diagnostics, binder; no IO), `switchboard-compiler` (AST to Postgres SQL: event views with upcasts, prefix unions, AS OF filters, subscription predicates, projection fold plans), `switchboard-store` (schema, the single-writer insert path, catalog folding, leases, listener cursors, projection state).
-- **Service:** `switchboard-server`, one static binary: the `run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
+- **Service:** `switchboard-server`, one static binary: the `run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, live reads, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
 - **Edge (dials in):** thin worker SDKs (`sdks/ts`, `sdks/python`), the workers (`workers/langgraph` in Python, `workers/codex`, `workers/claude` and `workers/pi` in TypeScript), and the `swb` CLI.
 
 Dependencies only point inward: edge → service → core. `dialect` imports nothing of ours, and no core package imports a worker or knows about threads or sessions.
@@ -20,6 +20,7 @@ Dependencies only point inward: edge → service → core. `dialect` imports not
 | `SELECT`, unions, `AS OF POSITION` | compiled to Postgres SQL over the `events` table, with `_position <= n` for as-of reads. A projection as of `n` is its query worked out over those events |
 | `ATTACH MCP SERVER` | our own SEP-3415 client (`events/list`, poll, stream, webhook receiver). Its cursor is written in the same transaction as each appended batch. It prefers push, then poll, then webhook |
 | Read-only MCP Events surface | our own `events/list`, `events/poll` and `events/stream` handlers over the log. A stream wakes when this process appends, and checks for other processes' appends every second |
+| Live reads | `GET /live`, as server-sent events. A read of projections waits for `Store::project` to move one, and any other for the log to grow, so nothing polls for each client. The projector's pass every second also finds what other processes did. Each client keeps its last result, and a new one is sent only if it differs |
 | Subscriptions and leases | `subscription_events` queues each key's events, and `subscription_keys` holds its position and lease. `take` first queues what the subscription hasn't read, then leases free keys with `SELECT … FOR UPDATE SKIP LOCKED`. A lock per origin keeps subscriptions that share a key from leasing it at once |
 | Lease tokens | a random `token` on `subscription_keys`, set by `take` and separate from the lease's id. On `/mcp` it says which run is asking, and gives no power over the lease |
 | Worker protocol | JSON-RPC over HTTP on the service (`subscriptions/take`, `/ack`, `/extend`, `/release`), with long-polling `take` |

@@ -16,6 +16,7 @@ Each thing below has exactly one owner. Before adding a helper, parser, table or
 | Projector state | switchboard-store | advance a projector's position outside the transaction that writes its state |
 | MCP listeners and the read-only Events surface | switchboard-mcp-events (crates/mcp-events) | an outbound connection from any other crate |
 | The `run_statement` MCP tool and the worker protocol | switchboard-server (crates/server) | a protocol call that writes events |
+| Following a query's rows | switchboard-store, `live` module. switchboard-server serves it at `/live` | a loop that polls for each client |
 | The CLI (`swb`) | switchboard-cli (crates/cli) | logic another crate should own; the CLI is a client |
 | Conformance | switchboard-conformance (conformance/) | state shared between .slt files |
 | What a statement should do, without SQL | switchboard-reference (reference/) | code shared with the compiler or the store |
@@ -66,6 +67,7 @@ All of these run inside `cargo xtask gate`.
 | A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |
 | A projection's rows are what its query gives over the log up to its position | the differential suite reads every projection after each statement and compares it with the reference interpreter, which works it out from the start |
 | A projection's position moves only with its rows | `Store::advance` is the only code that moves it, in one transaction; the conformance `projections` test runs several projectors at once |
+| A web page gets live reads only, and only from an allowed origin. A live read runs one `SELECT` | the conformance `live` test, and a real browser in sdks/ts's `live` test |
 | Ack writes nothing | the conformance `worker` test checks that the log doesn't grow |
 | One worker holds a key at a time, and gets its events in order | the lease fault checker (conformance `leases` test): seeded crashes, cut-off calls and expired leases |
 | A session never has two runs at once, also when several subscriptions deliver to it | they share its origin, and `Store::take` locks by origin; the lease fault checker |
