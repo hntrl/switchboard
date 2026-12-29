@@ -24,7 +24,7 @@ cargo check -p switchboard-<crate>            # while editing
 cargo test -p switchboard-dialect -- name     # inner loop
 cargo insta review                            # accept dialect snapshot changes
 cargo xtask conformance subscriptions/        # .slt scenarios on real Postgres
-cargo xtask sdks langgraph                    # one suite of sdks/ or workers/: ts, python, langgraph
+cargo xtask sdks langgraph                    # or ts, python, codex, claude: one suite of sdks/ or workers/
 cargo xtask gate                              # finish: fmt, clippy, boundaries, deny, every suite
 cargo xtask repro <seed>                      # replay a randomized failure (SWITCHBOARD_SEED=<n>)
 cargo run -p switchboard-server               # the switchboard_run_statement tool, at http://127.0.0.1:7922/mcp

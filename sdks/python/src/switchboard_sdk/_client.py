@@ -2,7 +2,7 @@ import os
 import socket
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Literal, Self, TypedDict
 from uuid import uuid4
 
 import httpx
@@ -27,12 +27,22 @@ class Lease:
     """A key that's this worker's until `leased_until`, and what to deliver for it."""
 
     id: str
+    token: str
+    """For the run this delivery starts: see `Switchboard.mcp`."""
     key: str
     attempt: int
     leased_until: str
     positions: list[int]
     """Where each event is in the log. A redelivery starts with the same ones."""
     events: list[dict[str, Any]]
+
+
+class McpServer(TypedDict):
+    """An MCP server, as harnesses take it."""
+
+    type: Literal["http"]
+    url: str
+    headers: dict[str, str]
 
 
 class Switchboard:
@@ -66,6 +76,15 @@ class Switchboard:
 
     async def close(self) -> None:
         await self._http.aclose()
+
+    def mcp(self, *, token: str) -> McpServer:
+        """The layer's MCP server for one run, to mount in the harness. `token` is the lease's.
+
+        What the run writes through it says which events it's in response to, and
+        `DELIVER TO CURRENT` comes back to its key.
+        """
+        url = str(self._http.base_url.join("/mcp"))
+        return {"type": "http", "url": url, "headers": {"Switchboard-Token": token}}
 
     async def run_statement(self, sql: str) -> list[dict[str, Any]]:
         """Runs statements, and returns the result of each."""

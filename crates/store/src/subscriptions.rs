@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS subscription_keys (
   parked boolean NOT NULL DEFAULT FALSE,
   error text,
   lease text UNIQUE,
+  token text UNIQUE,
   leased_by text,
   leased_until timestamptz,
   leased_through bigint,

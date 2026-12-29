@@ -171,6 +171,7 @@ impl Worker {
 fn to_json(lease: Lease) -> Value {
     json!({
         "lease": lease.id,
+        "token": lease.token,
         "key": lease.key,
         "attempt": lease.attempt,
         "leased_until": lease.leased_until.to_string(),

@@ -80,7 +80,9 @@ impl Service {
     }
 
     async fn rows(&self, select: &str) -> Vec<Map<String, Value>> {
-        let outcomes = sql::run(&self.log, "test", select).await.expect(select);
+        let outcomes = sql::run(&self.log, "test", None, select)
+            .await
+            .expect(select);
         match outcomes.into_iter().last() {
             Some(Outcome::Rows { rows, .. }) => rows,
             _ => Vec::new(),

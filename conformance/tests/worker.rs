@@ -47,7 +47,7 @@ async fn service(database: &str, clauses: &str) -> Service {
 
 impl Service {
     async fn sql(&self, text: &str) -> Vec<Value> {
-        let ran = sql::run(&self.log, "tester", text).await;
+        let ran = sql::run(&self.log, "tester", None, text).await;
         match ran.expect("runs").pop() {
             Some(Outcome::Rows { rows, .. }) => rows.into_iter().map(Value::Object).collect(),
             _ => Vec::new(),
@@ -81,9 +81,37 @@ impl Service {
         }
     }
 
-    /// Takes with a lease of a minute, and returns each lease.
+    /// Runs `text` through the tool as a run holding `token` does. Returns what it answers, or
+    /// why it's refused.
+    async fn as_run(&self, token: &Value, text: &str) -> Result<Value, String> {
+        let params = json!({ "name": "switchboard_run_statement", "arguments": { "sql": text } });
+        let body = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params });
+        let request = Request::post("/mcp")
+            .header(header::HOST, "localhost:7922")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("switchboard-caller", "someone else")
+            .header("switchboard-token", token.as_str().expect("a token"))
+            .body(Body::from(body.to_string()))
+            .expect("valid");
+        let response = self.router.clone().oneshot(request).await;
+        let body = to_bytes(response.expect("infallible").into_body(), usize::MAX).await;
+        let body: Value = serde_json::from_slice(&body.expect("a body")).expect("JSON");
+        let result = &body["result"];
+        if result["isError"] == true {
+            return Err(result["content"][0]["text"].to_string());
+        }
+        Ok(result["structuredContent"]["results"].clone())
+    }
+
     async fn take(&self, limit: u32, wait: f64) -> Vec<Value> {
-        let params = json!({ "subscription": "s", "limit": limit, "lease": 60, "wait": wait });
+        self.take_from("s", limit, wait).await
+    }
+
+    /// Takes with a lease of a minute, and returns each lease.
+    async fn take_from(&self, subscription: &str, limit: u32, wait: f64) -> Vec<Value> {
+        let params =
+            json!({ "subscription": subscription, "limit": limit, "lease": 60, "wait": wait });
         let taken = self.call("subscriptions/take", params).await;
         let taken = taken.expect("takes");
         taken["leases"].as_array().expect("leases").clone()
@@ -385,4 +413,108 @@ async fn an_event_queued_during_an_ack_is_still_delivered() {
         let (acked, _) = tokio::join!(ack, service.sql("SELECT * FROM system.keys"));
         acked.expect("acks");
     }
+}
+
+#[tokio::test]
+async fn what_a_run_writes_says_what_it_responds_to() {
+    let service = service("swb_worker_token", "COALESCE AFTER 1 SECOND").await;
+    service.sql("CREATE EVENT job.done VERSION 1 (n INT)").await;
+    service.queue("a", 1).await;
+    service.queue("a", 2).await;
+    let delivered = service.sql("SELECT _id FROM job.queued").await;
+    let (first, second) = (&delivered[0]["_id"], &delivered[1]["_id"]);
+    let lease = service.take(1, 5.0).await.remove(0);
+    let token = &lease["token"];
+    // One that came while it runs isn't what it responds to.
+    service.queue("a", 3).await;
+    let done = "INSERT INTO job.done (_id, n) VALUES ('d1', 1);
+                INSERT INTO job.done IN RESPONSE TO ('other') (_id, n) VALUES ('d2', 1)";
+    service.as_run(token, done).await.expect("inserts");
+    let written = "SELECT _id, _appended_by, _in_response_to FROM job.done";
+    let row =
+        |id: &str, to: Value| json!({ "_id": id, "_appended_by": "pool", "_in_response_to": to });
+    let expected = [
+        row("d1", json!([first, second])),
+        row("d2", json!(["other", first, second])),
+    ];
+    assert_eq!(service.sql(written).await, expected);
+
+    // It isn't the lease, so a run can't end its own delivery.
+    for method in ["subscriptions/ack", "subscriptions/release"] {
+        let ended = service.call(method, json!({ "lease": token })).await;
+        assert_eq!(ended, Err(LEASE_ENDED));
+    }
+    let release = service.on("subscriptions/release", &lease).await;
+    release.expect("releases");
+    let again = service.take(1, 5.0).await.remove(0);
+    let late = service.as_run(token, done).await.expect_err("it ended");
+    assert!(late.contains("this lease has ended"), "{late}");
+    // The next delivery is the same caller, so a repeated id adds nothing.
+    let repeated = service.as_run(&again["token"], done).await;
+    let repeated = repeated.expect("inserts");
+    assert_eq!(repeated[0]["inserted"][0]["duplicate"], true);
+}
+
+#[tokio::test]
+async fn deliver_to_current_comes_back_to_the_runs_key() {
+    let service = service("swb_worker_current", "").await;
+    service
+        .sql(
+            "CREATE EVENT check.failed VERSION 1 (n INT);
+             CREATE TARGET TYPE agent VERSION 1 SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL, m INT);
+             CREATE TARGET fixer TYPE agent;
+             CREATE SUBSCRIPTION fix AS SELECT k FROM job.queued PARTITION BY k
+             DELIVER TO fixer WITH (prompt = 'go', m = 1)",
+        )
+        .await;
+    service.queue("a", 1).await;
+    service.queue("b", 1).await;
+    let mut leases = service.take_from("fix", 2, 0.0).await;
+    let (b, a) = (leases.pop().expect("b"), leases.pop().expect("a"));
+    let watch = |name: &str, clauses: &str| {
+        format!(
+            "CREATE SUBSCRIPTION {name} AS SELECT n FROM check.failed DELIVER TO CURRENT {clauses}"
+        )
+    };
+    let text = watch("watch", "WITH (m = 2)");
+    service.as_run(&a["token"], &text).await.expect("creates");
+    let shown = "SELECT deliver_to, options, partition_by, origin, origin_key
+                 FROM system.subscriptions WHERE name = 'watch'";
+    let row = json!({
+        "deliver_to": "fixer", "options": { "prompt": "go", "m": 2 }, "partition_by": [],
+        "origin": "fix", "origin_key": "a",
+    });
+    assert_eq!(service.sql(shown).await, [row]);
+
+    // The run is still going, so what comes for its key waits, and then comes in order.
+    let fail = |n: u32| format!("INSERT INTO check.failed (n) VALUES ({n})");
+    service.sql(&fail(1)).await;
+    let none = [] as [Value; 0];
+    assert_eq!(service.take_from("watch", 5, 0.0).await, none);
+    service.on("subscriptions/ack", &a).await.expect("acks");
+    let watched = service.take_from("watch", 5, 0.0).await.remove(0);
+    assert_eq!(watched["key"], "a");
+    assert_eq!(watched["events"], json!([{ "n": 1 }]));
+    service.queue("a", 2).await;
+    service.queue("c", 1).await;
+    let others = service.take_from("fix", 5, 0.0).await;
+    assert_eq!(others.len(), 1, "`a` is with `watch`");
+    assert_eq!(others[0]["key"], "c");
+
+    // A run that `watch` started is `fix`'s too.
+    let text = watch("again", "");
+    let created = service.as_run(&watched["token"], &text).await;
+    created.expect("creates");
+    let shown = "SELECT origin, origin_key FROM system.subscriptions WHERE name = 'again'";
+    let row = json!({ "origin": "fix", "origin_key": "a" });
+    assert_eq!(service.sql(shown).await, [row]);
+
+    // Only a run of the same key can say `CURRENT` again.
+    let alter = "ALTER SUBSCRIPTION watch AS SELECT n FROM check.failed WHERE n > 1
+                 DELIVER TO CURRENT";
+    let refused = service.as_run(&b["token"], alter).await;
+    let refused = refused.expect_err("another key");
+    assert!(refused.contains("can't change which key"), "{refused}");
+    let altered = service.as_run(&watched["token"], alter).await;
+    altered.expect("alters");
 }

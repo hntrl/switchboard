@@ -94,8 +94,12 @@ CREATE SUBSCRIPTION s AS SELECT * FROM job.queued PARTITION BY repo
 => error: expected DELIVER TO and a target, found the end
 
 CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO CURRENT
-=> error: 1:51: `DELIVER TO CURRENT` isn't supported yet
+=> error: 1:21: `DELIVER TO CURRENT` works only in a run that a subscription started
 hint: name a target: `SHOW TARGETS` lists them
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued PARTITION BY repo DELIVER TO CURRENT
+=> error: 1:64: `DELIVER TO CURRENT` takes no `PARTITION BY`: every event goes to the run's own key
+hint: name a target to give the events keys of their own
 
 CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO fixer DELIVER TO fixer
 => error: 1:68: `DELIVER` is written twice

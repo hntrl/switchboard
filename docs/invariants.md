@@ -64,6 +64,8 @@ All of these run inside `cargo xtask gate`.
 | A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |
 | Ack writes nothing | the conformance `worker` test checks that the log doesn't grow |
 | One worker holds a key at a time, and gets its events in order | the lease fault checker (conformance `leases` test): seeded crashes, cut-off calls and expired leases |
+| A session never has two runs at once, also when several subscriptions deliver to it | they share its origin, and `Store::take` locks by origin; the lease fault checker |
+| A run that lost its key can't go on writing as if it had it | each call with a lease's token checks the lease before it runs anything; the conformance `worker` test |
 | One canonical thing: one parser, one catalog, one insert path | now: `cargo deny check` keeps sqlparser in the dialect, bans other parsers and keeps the Postgres driver in store and conformance. Workers using the SDK, never Postgres, is a review-bar rule: workers aren't in the Cargo workspace |
 | Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md and SKILL.md, with a ratchet for pending blocks. The conformance `docs` test then runs each one that parses |
 | Harness concepts (threads, sessions) live only in workers/ | review bar. Not tool-enforced yet |

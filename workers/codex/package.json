@@ -1,0 +1,25 @@
+{
+  "name": "@switchboard/codex",
+  "version": "0.1.0",
+  "description": "Run Codex on Switchboard events",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "bin": { "switchboard-codex": "dist/src/main.js" },
+  "exports": {
+    ".": "./dist/src/index.js",
+    "./testing": "./dist/tests/harness.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test dist/tests/contract.test.js"
+  },
+  "dependencies": {
+    "@openai/codex-sdk": "0.180.0",
+    "@switchboard/sdk": "file:../../sdks/ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

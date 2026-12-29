@@ -6,6 +6,7 @@ mod generate;
 use generate::Generator;
 use serde_json::{Map, Value};
 use switchboard_conformance::{DATABASE_URL, fresh_store};
+use switchboard_dialect::ast::{DeliverTo, Run, Statement};
 use switchboard_dialect::parse;
 use switchboard_reference::{self as reference, GENERATED, Log, json_equal};
 use switchboard_store::{Error, Outcome, Store};
@@ -55,7 +56,17 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
     for _ in 0..STATEMENTS {
         let caller = generator.caller();
         let text = generator.statement();
-        let statement = parse(&text).map_err(|e| format!("doesn't parse: {e}\n{text}"))?;
+        let mut statement = parse(&text).map_err(|e| format!("doesn't parse: {e}\n{text}"))?;
+        if let Statement::CreateSubscription(new) | Statement::AlterSubscription(new) =
+            &mut statement[0]
+            && let DeliverTo::Current(run) = &mut new.deliver_to
+        {
+            // As if a delivery of this key ran it.
+            *run = Some(Run {
+                subscription: "s0".to_owned(),
+                key: "a".to_owned(),
+            });
+        }
         let expected = log.execute(caller, &statement[0]);
         let actual = store.execute(caller, &statement[0]).await;
         let difference = match (&expected, &actual) {

@@ -370,14 +370,11 @@ impl Grammar<'_> {
                 }
                 "DELIVER" => {
                     self.expect_word("TO")?;
-                    if self.at_word("CURRENT") {
-                        return Err(Diagnostic::new(
-                            "`DELIVER TO CURRENT` isn't supported yet",
-                            at,
-                        )
-                        .hint("name a target: `SHOW TARGETS` lists them"));
-                    }
-                    deliver_to = Some(self.event_segment()?);
+                    deliver_to = Some(if self.eat_word("CURRENT") {
+                        DeliverTo::Current(None)
+                    } else {
+                        DeliverTo::Target(self.event_segment()?)
+                    });
                 }
                 "WITH" => {
                     options = Some(self.options()?);
@@ -396,6 +393,15 @@ impl Grammar<'_> {
             }
         }
         let deliver_to = deliver_to.ok_or_else(|| self.unexpected("DELIVER TO and a target"))?;
+        if matches!(deliver_to, DeliverTo::Current(_))
+            && let Some([first, ..]) = partition_by.as_deref()
+        {
+            return Err(Diagnostic::new(
+                "`DELIVER TO CURRENT` takes no `PARTITION BY`: every event goes to the run's own key",
+                first.at,
+            )
+            .hint("name a target to give the events keys of their own"));
+        }
         Ok(Subscription {
             name,
             query,

@@ -39,7 +39,7 @@ impl Client {
     }
 
     async fn sql(&self, text: &str) {
-        sql::run(&self.log, "test", text).await.expect(text);
+        sql::run(&self.log, "test", None, text).await.expect(text);
     }
 
     async fn send(&self, method: &str, mut params: Value) -> Body {

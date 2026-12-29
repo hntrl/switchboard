@@ -1,5 +1,4 @@
 # Blocks the dialect can't parse yet: `<file>#<n> | <first line>`. Delete a line when its
 # block parses; the drift test fails until you do.
-docs/spec.md#4 | -- inside a Codex run fixing PR 9945
 docs/spec.md#8 | -- PR state: an ordered reduce, applied in _position order
 docs/spec.md#9 | CREATE AGGREGATE pr_lifecycle(e github.*) (

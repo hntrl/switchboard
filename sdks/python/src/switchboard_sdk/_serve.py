@@ -29,6 +29,9 @@ class Target:
 @dataclass(frozen=True)
 class Subscription:
     name: str
+    origin: str
+    """The subscription its keys belong to: itself, unless it was made with `DELIVER TO CURRENT`.
+    A key has one session per origin."""
     options: dict[str, Any]
     target: Target
 
@@ -96,14 +99,21 @@ async def _last_change(layer: Switchboard, since: int) -> int | None:
 async def _subscriptions(
     layer: Switchboard, type: str, targets: Collection[str] | None
 ) -> dict[str, Subscription]:
+    # Before the targets, so none is paired with options its target had before it was made.
+    rows = await _all(layer, "SELECT name, options, deliver_to, origin FROM system.subscriptions")
     served = {
         row["name"]: Target(**row)
         for row in await _all(layer, "SELECT name, type, options FROM system.targets")
         if row["type"] == type and (targets is None or row["name"] in targets)
     }
     return {
-        row["name"]: Subscription(row["name"], row["options"], served[row["deliver_to"]])
-        for row in await _all(layer, "SELECT name, options, deliver_to FROM system.subscriptions")
+        row["name"]: Subscription(
+            name=row["name"],
+            origin=row["origin"] or row["name"],
+            options=row["options"],
+            target=served[row["deliver_to"]],
+        )
+        for row in rows
         if row["deliver_to"] in served
     }
 
