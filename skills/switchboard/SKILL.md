@@ -24,6 +24,7 @@ to use instead. Subscriptions, targets and projections don't run yet.
 
 | `'5 minutes'` compared with a column | `INTERVAL '5 minutes'` | a string takes the type of what it's compared with |
 | `FROM a.x, a.y` for both types' events | `UNION`, or expecting a join | commas are a union with the columns both share |
+| `ALTER MCP SERVER x REFRESH` | `ALTER EVENT x.…` | an attached server defines its own events |
 | `WHERE _position > 1849302` for the next page | `OFFSET` | results stop at 1000 rows and say `truncated` |
 | `x = 'a' OR x = 'b'`, `x IN ('a', 'b')` | `LIKE`, `BETWEEN`, `now()` | `coalesce` is the only function |
 | `count` the rows you get back | `count(*)`, `GROUP BY` | there are no aggregates yet |
@@ -84,6 +85,27 @@ LIMIT 20;
 
 `FROM system.event.created` lists the event types, each with the statement that made it in
 `definition`.
+
+## Attach an MCP server
+
+One statement turns the event types an MCP Events server offers into events named
+`<server>.<event>`, and appends each one as it happens, from now on:
+
+```sql
+ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
+  LISTEN incident.triggered (priority = 'P1'), incident.resolved;
+
+SELECT event, status, error FROM system.mcp_servers WHERE server = 'pagerduty';
+SELECT * FROM pagerduty.incident.triggered;
+
+ALTER MCP SERVER pagerduty REFRESH;
+DETACH MCP SERVER pagerduty;
+```
+
+- Without `LISTEN` it takes every type. The arguments are the server's own filters.
+- Quote names that aren't lower case or have a hyphen: `LISTEN "clock-tick" ("everyNth" = 5)`.
+- `REFRESH` picks up new types and columns. `DETACH` keeps the history.
+- To change what it listens to, detach it and attach it again.
 
 ## Example
 

@@ -18,8 +18,8 @@ Dependencies only point inward: edge → service → core. `dialect` imports not
 | `EVENT` and versions | each version is a typed view over `events`. `UPCAST` compiles to the view for the older version, and `x@1` picks a specific view |
 | `UNIQUE` | a partial unique index per event type on the `data` expressions |
 | `SELECT`, unions, `AS OF POSITION` | compiled to Postgres SQL over the `events` table, with `_position <= n` for as-of reads on events |
-| `ATTACH MCP SERVER` | our own SEP-3415 client (`events/list`, poll, stream, webhook receiver). Its cursor is written in the same transaction as each appended batch |
-| Read-only MCP Events surface | our own `events/list`, `events/poll` and `events/stream` handlers over the log, checked against the MCP conformance Events suite |
+| `ATTACH MCP SERVER` | our own SEP-3415 client (`events/list`, poll, stream, webhook receiver). Its cursor is written in the same transaction as each appended batch. It prefers push, then poll, then webhook |
+| Read-only MCP Events surface | our own `events/list`, `events/poll` and `events/stream` handlers over the log. A stream wakes when this process appends, and checks for other processes' appends every second |
 | Subscriptions and leases | a `subscription_keys` table. `take` is `SELECT … FOR UPDATE SKIP LOCKED` on the head event of each unleased key |
 | Worker protocol | JSON-RPC over HTTP on the service (`subscriptions/take`, `/ack`, `/extend`, `/release`), with long-polling `take` |
 | Catalog events and live tails | catalog DDL inserts `system.*` events. Tails use `LISTEN/NOTIFY` plus position catch-up |
@@ -84,7 +84,7 @@ Each suite is part of the codebase it covers. `AGENTS.md` asks contributors to r
 | reference interpreter plus differential runner (`reference/`) | an in-memory interpreter of our AST agrees with Postgres running the compiled SQL, over generated logs and queries |
 | conformance (`sqllogictest` on real Postgres) | the system matches the spec end to end. Every SQL block in `docs/spec.md` and `SKILL.md` is extracted into it |
 | lease fault checker | per-key order, one holder per key, at-least-once delivery, and no lost or duplicated appends, under killed workers, server crashes and expired leases |
-| MCP Events conformance | our listener against the `everything` server, and our read-only surface against the MCP conformance Events suite |
+| MCP Events conformance | one Switchboard attached to another, in the gate. The `everything` server and the MCP conformance Events suite run by hand (docs/workflow.md) |
 | worker contract suites | each worker against recorded harness behavior, with live harness runs opt-in |
 | agent evals | agents writing correct statements from `SKILL.md` alone, tracked in LangSmith |
 

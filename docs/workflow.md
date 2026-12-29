@@ -34,6 +34,8 @@ cargo xtask conformance subscriptions/        # files matching the filter; no fi
 
 Statements go through the `switchboard_run_statement` tool's own path. Each named `connection` in a file is another caller: `caller-1`, `caller-2` and so on, in order of first use. `statement count` counts the events an insert added, so not duplicates.
 
+**MCP Events.** The gate attaches one Switchboard to another. After changing crates/mcp-events, also run the parts that need Node and the network: attach the reference server (`npx @modelcontextprotocol/server-everything streamableHttp`), and run the MCP conformance suite's `events-*` scenarios against `/mcp`. The suite fails rows it can't provoke, and says "Not testable".
+
 ## Drift ratchet
 
 The drift test parses every `sql` code block in docs/spec.md and skills/switchboard/SKILL.md with the dialect. Blocks it can't parse yet are listed in crates/dialect/tests/drift.pending, one per line as `<file>#<n> | <first line of the block>`. The test fails on a non-pending block that fails, a pending block that now parses, or a stale entry. Landing a statement means deleting its entries.
@@ -77,3 +79,5 @@ cargo run -p switchboard-server            # http://127.0.0.1:7922/mcp
 ```
 
 It needs `SWITCHBOARD_DATABASE_URL` and creates its tables. Point an MCP client at the URL, with a `Switchboard-Caller` header to name the caller.
+
+For attached MCP servers, `--mcp-tokens` names a JSON file of bearer tokens by server URL, and `--public-url` is where servers that deliver by webhook can reach `/webhooks/mcp`.

@@ -5,7 +5,7 @@ mod tasks;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use switchboard_conformance::fresh_store;
+use switchboard_conformance::fresh_log;
 use switchboard_server::sql;
 use switchboard_store::Outcome;
 
@@ -35,19 +35,19 @@ pub fn answer(reply: &str) -> &str {
 
 /// Fails, saying why, unless `answer` does what `task` asks.
 pub async fn grade(url: &str, task: &Task, answer: &str) -> Result<()> {
-    let store = fresh_store(url, &format!("swb_eval_{}", task.name)).await?;
+    let log = fresh_log(url, &format!("swb_eval_{}", task.name)).await?;
     if !task.setup.is_empty() {
-        sql::run(&store, "setup", task.setup).await?;
+        sql::run(&log, "setup", task.setup).await?;
     }
-    let mut outcomes = sql::run(&store, "agent", answer).await?;
+    let mut outcomes = sql::run(&log, "agent", answer).await?;
     if let Some(refused) = task.refused {
         ensure!(
-            sql::run(&store, "rival", refused).await.is_err(),
+            sql::run(&log, "rival", refused).await.is_err(),
             "this should have been refused: {refused}"
         );
     }
     if let Some(check) = task.check {
-        outcomes = sql::run(&store, "check", check).await?;
+        outcomes = sql::run(&log, "check", check).await?;
     }
     let Some(Outcome::Rows { rows, .. }) = outcomes.pop() else {
         anyhow::bail!("the last statement returned no rows");

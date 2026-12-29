@@ -25,6 +25,13 @@ pub enum Outcome {
         version: u32,
         position: i64,
     },
+    /// An MCP server was attached, refreshed or detached, recorded at `position`.
+    McpServer {
+        server: String,
+        /// The events it writes, or wrote until now.
+        events: Vec<String>,
+        position: i64,
+    },
     Inserted(Vec<Appended>),
     Rows {
         rows: Vec<Map<String, Value>>,
@@ -42,6 +49,13 @@ impl Store {
             Statement::CreateEvent { .. }
             | Statement::AddVersion { .. }
             | Statement::DropEvent { .. } => self.change(caller, statement).await,
+            Statement::DetachMcpServer { .. } => self.detach(caller, statement).await,
+            Statement::AttachMcpServer { server, .. } | Statement::RefreshMcpServer { server } => {
+                Err(Error::Rejected(Diagnostic::new(
+                    "only the service can call an MCP server",
+                    server.at,
+                )))
+            }
         }
     }
 
@@ -105,7 +119,7 @@ impl Store {
             };
             appended.push(writer.append(event).await?);
         }
-        writer.commit().await?;
+        self.commit(writer).await?;
         Ok(Outcome::Inserted(appended))
     }
 
@@ -114,40 +128,62 @@ impl Store {
         let mut writer = Writer::begin(client.transaction().await?, caller).await?;
         let folded = self.catalog.current(&writer.tx).await?;
         let change = folded.catalog.change(statement)?;
-        let event = match &change {
-            Change::Created(event) => {
-                create_indexes(&writer, event).await?;
-                event
-            }
-            Change::Altered(event) => {
-                verify_upcast(&writer, event).await?;
-                drop_indexes(&writer, &folded, &event.name).await?;
-                create_indexes(&writer, event).await?;
-                event
-            }
-            Change::Dropped(event) => {
-                drop_indexes(&writer, &folded, &event.name).await?;
-                event
-            }
-        };
-        let (name, data) = catalog::event(statement, &change)?;
-        let recorded = writer
-            .append(NewEvent {
-                event: name,
-                version: 1,
-                id: None,
-                data,
-                occurred_at: None,
-                in_response_to: &[],
-            })
-            .await?;
-        writer.commit().await?;
+        let (event, position) = define(&mut writer, &folded, statement, &change).await?;
+        self.commit(writer).await?;
         Ok(Outcome::Changed {
             event: event.name.clone(),
             version: event.latest().number,
-            position: recorded.position,
+            position,
         })
     }
+}
+
+/// Makes an event type's change to the indexes, and records it.
+pub(crate) async fn define<'c>(
+    writer: &mut Writer<'_>,
+    folded: &Folded,
+    statement: &Statement,
+    change: &'c Change,
+) -> Result<(&'c EventType, i64)> {
+    let event = match change {
+        Change::Created(event) => {
+            create_indexes(writer, event).await?;
+            event
+        }
+        Change::Altered(event) => {
+            verify_upcast(writer, event).await?;
+            drop_indexes(writer, folded, &event.name).await?;
+            create_indexes(writer, event).await?;
+            event
+        }
+        Change::Dropped(event) => {
+            drop_indexes(writer, folded, &event.name).await?;
+            event
+        }
+        Change::Attached(_) | Change::Detached(_) => unreachable!("not an event type's change"),
+    };
+    let position = record(writer, statement, change).await?;
+    Ok((event, position))
+}
+
+/// Appends the catalog event for `change`, and returns its position.
+pub(crate) async fn record(
+    writer: &mut Writer<'_>,
+    statement: &Statement,
+    change: &Change,
+) -> Result<i64> {
+    let (name, data) = catalog::event(statement, change)?;
+    let recorded = writer
+        .append(NewEvent {
+            event: name,
+            version: 1,
+            id: None,
+            data,
+            occurred_at: None,
+            in_response_to: &[],
+        })
+        .await?;
+    Ok(recorded.position)
 }
 
 async fn check(writer: &Writer<'_>, version: &Version, data: &Value) -> Result<()> {

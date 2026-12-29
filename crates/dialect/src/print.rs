@@ -25,9 +25,39 @@ impl Display for Statement {
                 Ok(())
             }
             Self::DropEvent { event } => write!(f, "DROP EVENT {}", event_name(&event.value)),
+            Self::AttachMcpServer {
+                server,
+                url,
+                listen,
+            } => {
+                let server = event_name(&server.value);
+                write!(f, "ATTACH MCP SERVER {server} URL {}", string(url))?;
+                if !listen.is_empty() {
+                    write!(f, " LISTEN {}", list(listen))?;
+                }
+                Ok(())
+            }
+            Self::RefreshMcpServer { server } => {
+                write!(f, "ALTER MCP SERVER {} REFRESH", event_name(&server.value))
+            }
+            Self::DetachMcpServer { server } => {
+                write!(f, "DETACH MCP SERVER {}", event_name(&server.value))
+            }
             Self::Insert(insert) => insert.fmt(f),
             Self::Select(select) => select.fmt(f),
         }
+    }
+}
+
+impl Display for Listen {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&event_name(&self.event.value))?;
+        if self.arguments.is_empty() {
+            return Ok(());
+        }
+        let arguments = self.arguments.iter();
+        let arguments: Vec<String> = arguments.map(|(n, v)| format!("{n} = {v}")).collect();
+        write!(f, " ({})", list(&arguments))
     }
 }
 

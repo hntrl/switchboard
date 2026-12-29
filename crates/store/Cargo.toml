@@ -15,5 +15,6 @@ deadpool-postgres.workspace = true
 serde_json.workspace = true
 switchboard-compiler.workspace = true
 switchboard-dialect.workspace = true
+tokio.workspace = true
 tokio-postgres.workspace = true
 uuid.workspace = true

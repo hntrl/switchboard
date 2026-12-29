@@ -2,12 +2,12 @@
 //! everything here is built from `switchboard_dialect::bound`, and [`literal`] and
 //! [`quoted`] are the only ways text gets in.
 //!
-//! The SQL runs against the store's `events` table and expects its session's `TimeZone` to be
-//! UTC.
+//! The SQL runs against the store's `events` and `mcp_listeners` tables and expects its
+//! session's `TimeZone` to be UTC.
 
 mod expr;
 
-use switchboard_dialect::bound::{Expr, PAYLOAD, Read, Relation, Select};
+use switchboard_dialect::bound::{Expr, MCP_SERVERS_COLUMNS, PAYLOAD, Read, Relation, Select};
 use switchboard_dialect::catalog::{Column, EventType, Version};
 use switchboard_dialect::types::{Scalar, Type};
 
@@ -65,6 +65,10 @@ fn relation(relation: &Relation) -> String {
         Relation::Events { reads, columns } => {
             let reads: Vec<String> = reads.iter().map(|read| events(read, columns)).collect();
             reads.join(" UNION ALL ")
+        }
+        Relation::McpServers => {
+            let columns = MCP_SERVERS_COLUMNS.map(|(name, _)| quoted(name));
+            format!("SELECT {} FROM mcp_listeners", columns.join(", "))
         }
     }
 }

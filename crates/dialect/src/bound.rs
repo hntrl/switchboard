@@ -28,7 +28,7 @@ pub struct Select {
     pub relation: Relation,
     pub outputs: Vec<Output>,
     pub filter: Option<Expr>,
-    /// Always ends with `_position`, so the order is total.
+    /// Always ends with a key of the relation, so the order is total.
     pub order_by: Vec<OrderBy>,
     pub limit: Option<u64>,
 }
@@ -42,7 +42,21 @@ pub enum Relation {
         reads: Vec<Read>,
         columns: Vec<String>,
     },
+    /// `system.mcp_servers`: one row per listener.
+    McpServers,
 }
+
+/// The view's name, and its columns.
+pub const MCP_SERVERS: &str = "system.mcp_servers";
+pub const MCP_SERVERS_COLUMNS: [(&str, Type); 7] = [
+    ("server", Type::Text),
+    ("event", Type::Text),
+    ("cursor", Type::Text),
+    ("last_append", Type::Timestamptz),
+    ("status", Type::Text),
+    ("error", Type::Text),
+    ("last_gap", Type::Timestamptz),
+];
 
 /// An event type read at one version: events written at it, and earlier ones upcast to it.
 #[derive(Debug, Clone)]

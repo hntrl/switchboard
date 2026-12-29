@@ -5,16 +5,19 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use sqllogictest::{AsyncDB, DBOutput, DefaultColumnType};
+use switchboard_mcp_events::{Config as Mcp, Listeners};
 use switchboard_server::sql::{self, Failure};
 use switchboard_store::{Outcome, Store};
+use tokio::net::TcpListener;
 use tokio_postgres::{Config, NoTls};
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// The variable that names the Postgres server conformance runs on.
 pub const DATABASE_URL: &str = "SWITCHBOARD_DATABASE_URL";
 
 /// One caller of a log.
 pub struct Caller {
-    pub store: Arc<Store>,
+    pub log: Arc<Listeners>,
     pub name: String,
 }
 
@@ -35,6 +38,30 @@ pub async fn fresh_store(url: &str, database: &str) -> anyhow::Result<Store> {
     Ok(Store::connect(config.dbname(database).clone()).await?)
 }
 
+/// [`fresh_store`], with what `ATTACH MCP SERVER` needs.
+pub async fn fresh_log(url: &str, database: &str) -> anyhow::Result<Arc<Listeners>> {
+    let store = fresh_store(url, database).await?;
+    Ok(Arc::new(Listeners::new(Arc::new(store), Mcp::default())))
+}
+
+/// Serves `log` on `port`, or any if it's 0, until the guard is dropped. Returns the URL to
+/// attach it by.
+pub async fn serve(log: Arc<Listeners>, port: u16) -> (String, DropGuard) {
+    let socket = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .expect("a port");
+    let address = socket.local_addr().expect("an address");
+    let stopping = CancellationToken::new();
+    let router = switchboard_server::router(log, Vec::new(), stopping.clone());
+    let stopped = stopping.clone().cancelled_owned();
+    tokio::spawn(
+        axum::serve(socket, router)
+            .with_graceful_shutdown(stopped)
+            .into_future(),
+    );
+    (format!("http://{address}/mcp"), stopping.drop_guard())
+}
+
 #[async_trait::async_trait]
 impl AsyncDB for Caller {
     type Error = Failure;
@@ -42,9 +69,9 @@ impl AsyncDB for Caller {
 
     /// `statement count` counts the events an INSERT added, so not the duplicates.
     async fn run(&mut self, text: &str) -> Result<DBOutput<DefaultColumnType>, Failure> {
-        let mut outcomes = sql::run(&self.store, &self.name, text).await?;
+        let mut outcomes = sql::run(&self.log, &self.name, text).await?;
         Ok(match outcomes.pop().expect("one outcome per statement") {
-            Outcome::Changed { .. } => DBOutput::StatementComplete(0),
+            Outcome::Changed { .. } | Outcome::McpServer { .. } => DBOutput::StatementComplete(0),
             Outcome::Inserted(events) => DBOutput::StatementComplete(
                 events.iter().filter(|event| !event.duplicate).count() as u64,
             ),

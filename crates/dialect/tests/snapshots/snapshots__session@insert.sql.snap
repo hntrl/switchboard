@@ -55,7 +55,7 @@ INSERT INTO agent.a.x (repo, at) VALUES ('r', 'yesterday')
 
 INSERT INTO agent.a.x (repo, at) VALUES ('r', now())
 => error: 1:47: expected a literal, found `now`
-hint: VALUES takes strings, numbers, TRUE, FALSE, NULL and ARRAY[…]
+hint: a value is a string, a number, TRUE, FALSE, NULL or ARRAY[…]
 
 INSERT INTO agent.a.x (repo, wait) VALUES ('r', '5 fortnights')
 => error: 1:30: `wait` is INTERVAL: '5 fortnights' isn't an interval: write '5 minutes' or '1 hour 30 minutes'

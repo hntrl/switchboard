@@ -39,6 +39,13 @@ const WORDS: &[&str] = &[
     "CREATE",
     "ALTER",
     "DROP",
+    "ATTACH",
+    "DETACH",
+    "REFRESH",
+    "MCP",
+    "SERVER",
+    "URL",
+    "LISTEN",
     "EVENT",
     "VERSION",
     "ADD",
@@ -241,16 +248,20 @@ fn schema() -> impl Strategy<Value = Schema> {
         })
 }
 
+fn value() -> impl Strategy<Value = InsertValue> {
+    prop_oneof![
+        4 => literal().prop_map(InsertValue::Literal),
+        1 => vec(literal(), 0..3).prop_map(InsertValue::Array),
+    ]
+}
+
+fn listen() -> impl Strategy<Value = Listen> {
+    (event(), vec((name(), value()), 0..3))
+        .prop_map(|(event, arguments)| Listen { event, arguments })
+}
+
 fn insert() -> impl Strategy<Value = Insert> {
-    let row = move |columns| {
-        vec(
-            prop_oneof![
-                4 => literal().prop_map(InsertValue::Literal),
-                1 => vec(literal(), 0..3).prop_map(InsertValue::Array),
-            ],
-            columns,
-        )
-    };
+    let row = move |columns| vec(value(), columns);
     (1..4usize).prop_flat_map(move |columns| {
         (
             event(),
@@ -311,6 +322,15 @@ fn statement() -> impl Strategy<Value = Statement> {
             }
         }),
         event().prop_map(|event| Statement::DropEvent { event }),
+        (name(), text(), vec(listen(), 0..3)).prop_map(|(server, url, listen)| {
+            Statement::AttachMcpServer {
+                server,
+                url,
+                listen,
+            }
+        }),
+        name().prop_map(|server| Statement::RefreshMcpServer { server }),
+        name().prop_map(|server| Statement::DetachMcpServer { server }),
         insert().prop_map(Statement::Insert),
         query().prop_map(Statement::Select),
     ]

@@ -76,6 +76,9 @@ impl Log {
         match statement {
             Statement::Select(select) => self.select(select).map(Outcome::Rows),
             Statement::Insert(insert) => self.insert(caller, insert),
+            Statement::AttachMcpServer { .. } | Statement::RefreshMcpServer { .. } => {
+                Err(Error::Rejected("there are no MCP servers here".to_owned()))
+            }
             _ => self.change(caller, statement),
         }
     }
@@ -143,6 +146,8 @@ impl Log {
                 Relation::Events { reads, .. } => {
                     declared(event, reads.iter().find(|read| reads_event(read, event))?)
                 }
+                // Nothing here is ever attached.
+                Relation::McpServers => return None,
             };
             Some(declared.map(|mut row| {
                 row.extend(system(n + 1, event));
@@ -220,6 +225,7 @@ impl Log {
                 });
                 (name, data)
             }
+            Change::Attached(_) | Change::Detached(_) => unreachable!("nothing is attached"),
         };
         let Value::Object(data) = data else {
             unreachable!("built as an object above");

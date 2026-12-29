@@ -11,6 +11,8 @@ use crate::diagnostic::{Diagnostic, Result};
 use crate::print::event_name;
 use crate::types::Type;
 
+pub use crate::mcp::{Attachment, McpServer, Offer};
+
 const SYSTEM_EVENTS: &str = include_str!("system.sql");
 
 /// The namespace only the layer writes to.
@@ -21,7 +23,8 @@ pub struct Catalog {
     events: BTreeMap<String, Arc<EventType>>,
     /// The last version of each dropped name. Its events are still in the log, so a new type
     /// under that name has to start after it.
-    dropped: BTreeMap<String, u32>,
+    pub(crate) dropped: BTreeMap<String, u32>,
+    pub(crate) servers: BTreeMap<String, Arc<McpServer>>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +86,9 @@ pub enum Change {
     /// The type with its new version last.
     Altered(Arc<EventType>),
     Dropped(Arc<EventType>),
+    /// The server as it now stands, whether it's new or was refreshed.
+    Attached(Arc<McpServer>),
+    Detached(Arc<McpServer>),
 }
 
 impl Default for Catalog {
@@ -90,6 +96,7 @@ impl Default for Catalog {
         let mut catalog = Self {
             events: BTreeMap::new(),
             dropped: BTreeMap::new(),
+            servers: BTreeMap::new(),
         };
         for statement in crate::parse(SYSTEM_EVENTS).expect("system.sql parses") {
             let change = catalog.check(&statement).expect("system.sql is valid");
@@ -107,11 +114,15 @@ impl Catalog {
         | Statement::DropEvent { event } = statement
         {
             writable(event)?;
+            if !matches!(statement, Statement::CreateEvent { .. }) {
+                self.not_attached(event)?;
+            }
         }
         self.check(statement)
     }
 
-    fn check(&self, statement: &Statement) -> Result<Change> {
+    /// Checks a statement that's in the log, or that the layer is about to put there.
+    pub fn check(&self, statement: &Statement) -> Result<Change> {
         match statement {
             Statement::CreateEvent { event, schema } => {
                 self.create(event, schema).map(Change::Created)
@@ -124,6 +135,15 @@ impl Catalog {
                 .add_version(event, schema, upcast.as_ref())
                 .map(Change::Altered),
             Statement::DropEvent { event } => self.event(event).cloned().map(Change::Dropped),
+            Statement::DetachMcpServer { server } => {
+                self.server(server).cloned().map(Change::Detached)
+            }
+            Statement::AttachMcpServer { server, .. } | Statement::RefreshMcpServer { server } => {
+                Err(Diagnostic::new(
+                    "attaching takes the event types the MCP server offers",
+                    server.at,
+                ))
+            }
             Statement::Insert(_) | Statement::Select(_) => Err(Diagnostic::new(
                 "this statement doesn't change the catalog",
                 None,
@@ -142,6 +162,12 @@ impl Catalog {
                 self.dropped
                     .insert(event.name.clone(), event.latest().number);
             }
+            Change::Attached(server) => {
+                self.servers.insert(server.name.clone(), server);
+            }
+            Change::Detached(server) => {
+                self.servers.remove(&server.name);
+            }
         }
     }
 
@@ -157,6 +183,11 @@ impl Catalog {
                 event_name,
             )
         })
+    }
+
+    /// Every event type, by name.
+    pub fn events(&self) -> impl Iterator<Item = &Arc<EventType>> {
+        self.events.values()
     }
 
     /// The event types under `prefix`, at any depth.

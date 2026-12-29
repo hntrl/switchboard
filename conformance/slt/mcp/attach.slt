@@ -1,0 +1,32 @@
+# ATTACH MCP SERVER, as far as it goes without a server.
+
+query TTTTTTTT
+SELECT * FROM system.mcp_servers
+----
+
+statement error 'ftp://localhost/mcp' isn't an http or https URL
+ATTACH MCP SERVER up URL 'ftp://localhost/mcp'
+
+statement error can't hold a password
+ATTACH MCP SERVER up URL 'https://user:secret@localhost/mcp'
+
+statement error couldn't reach the MCP server
+ATTACH MCP SERVER up URL 'http://127.0.0.1:1/mcp'
+
+statement error only the layer writes
+ATTACH MCP SERVER system URL 'http://127.0.0.1:1/mcp'
+
+statement error no MCP server `up` is attached
+ALTER MCP SERVER up REFRESH
+
+statement error no MCP server `up` is attached
+DETACH MCP SERVER up
+
+statement error only the layer
+INSERT INTO system.mcp_server.attached (name) VALUES ('up')
+
+# None of those left anything behind.
+query T
+SELECT _event FROM log
+----
+

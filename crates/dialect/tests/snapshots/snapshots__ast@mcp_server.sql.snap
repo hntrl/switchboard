@@ -1,0 +1,49 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: "format!(\"{statements:#?}\")"
+input_file: crates/dialect/tests/inputs/ast/mcp_server.sql
+---
+[
+    AttachMcpServer {
+        server: `github`,
+        url: "https://mcp.github.com",
+        listen: [],
+    },
+    AttachMcpServer {
+        server: `everything`,
+        url: "http://localhost:3001/mcp",
+        listen: [
+            Listen {
+                event: `clock-tick`,
+                arguments: [
+                    (
+                        `everyNth`,
+                        Literal(
+                            Int(
+                                5,
+                            ),
+                        ),
+                    ),
+                    (
+                        `label`,
+                        Literal(
+                            String(
+                                "x",
+                            ),
+                        ),
+                    ),
+                ],
+            },
+            Listen {
+                event: `incident.resolved`,
+                arguments: [],
+            },
+        ],
+    },
+    RefreshMcpServer {
+        server: `github`,
+    },
+    DetachMcpServer {
+        server: `github`,
+    },
+]

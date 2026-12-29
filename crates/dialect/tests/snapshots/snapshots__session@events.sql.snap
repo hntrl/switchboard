@@ -95,4 +95,4 @@ DELETE FROM log
 hint: insert an event that records the change
 
 EXPLAIN SELECT 1
-=> error: 1:1: expected CREATE EVENT, ALTER EVENT, DROP EVENT, INSERT or SELECT, found `EXPLAIN`
+=> error: 1:1: expected CREATE EVENT, ALTER EVENT, DROP EVENT, ATTACH MCP SERVER, INSERT or SELECT, found `EXPLAIN`

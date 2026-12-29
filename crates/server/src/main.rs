@@ -1,11 +1,15 @@
 //! The Switchboard server.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::Parser;
+use switchboard_mcp_events::{Config, Listeners};
 use switchboard_store::Store;
+use tokio_util::sync::CancellationToken;
 
 /// Serves a durable event log over MCP at `/mcp`.
 #[derive(Parser)]
@@ -22,11 +26,24 @@ struct Args {
     /// A `Host` to answer besides loopback, such as `switchboard.internal`. Repeatable.
     #[arg(long = "allow-host")]
     allowed_hosts: Vec<String>,
+
+    /// A JSON file of bearer tokens for attached MCP servers, by URL.
+    #[arg(long, env = "SWITCHBOARD_MCP_TOKENS")]
+    mcp_tokens: Option<PathBuf>,
+
+    /// The `https` URL where MCP servers can reach this one, for those that deliver by
+    /// webhook. Only `/webhooks/mcp` has to be public.
+    #[arg(long, env = "SWITCHBOARD_PUBLIC_URL")]
+    public_url: Option<String>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    let tokens = args
+        .mcp_tokens
+        .as_deref()
+        .map_or(Ok(HashMap::new()), tokens)?;
     let store = Store::open(&args.database_url)
         .await
         .context("couldn't open the log")?;
@@ -34,14 +51,28 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("couldn't listen on {}", args.listen))?;
     println!("listening on http://{}/mcp", listener.local_addr()?);
-    axum::serve(
-        listener,
-        switchboard_server::router(Arc::new(store), args.allowed_hosts),
-    )
-    .with_graceful_shutdown(async {
-        // Without a signal handler the default still stops the process.
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await?;
+    let config = Config {
+        tokens,
+        public_url: args.public_url,
+    };
+    let listeners = Arc::new(Listeners::new(Arc::new(store), config));
+    tokio::spawn(listeners.clone().run());
+    let stopping = CancellationToken::new();
+    let router = switchboard_server::router(listeners, args.allowed_hosts, stopping.clone());
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            // Without a signal handler the default still stops the process.
+            let _ = tokio::signal::ctrl_c().await;
+            stopping.cancel();
+        })
+        .await?;
     Ok(())
+}
+
+fn tokens(path: &Path) -> Result<HashMap<String, String>> {
+    let text = std::fs::read_to_string(path);
+    let text = text.with_context(|| format!("couldn't read {}", path.display()))?;
+    // The error could quote a token.
+    serde_json::from_str(&text)
+        .map_err(|_| anyhow!("{} isn't a JSON object of tokens by URL", path.display()))
 }
