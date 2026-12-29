@@ -1,0 +1,72 @@
+# Invariants
+
+Status: normative
+
+Each thing below has exactly one owner. Before adding a helper, parser, table or background loop, find the owner and extend it. Never mirror it locally.
+
+## Owners
+
+| thing | owner | never |
+| --- | --- | --- |
+| SQL parser, our AST, binder, agent diagnostics | switchboard-dialect (crates/dialect) | parse SQL anywhere else, or let sqlparser's AST leave the crate |
+| SQL emission | switchboard-compiler (crates/compiler) | build SQL text anywhere else, or send user SQL to Postgres as written |
+| The events table and its insert path | switchboard-store (crates/store), `events` module | a second insert path, or an insert path that looks at leases |
+| The catalog | switchboard-store | a second catalog, or catalog state that isn't derived from `system.*` events |
+| Subscription keys and leases | switchboard-store | lease logic in the server, a worker or an SDK; keys on events or projections |
+| Projector state | switchboard-store | advance a projector's position outside the transaction that writes its state |
+| MCP listeners and the read-only Events surface | switchboard-mcp-events (crates/mcp-events) | an outbound connection from any other crate |
+| The `sql` MCP tool and the worker protocol | switchboard-server (crates/server) | a protocol call that writes events |
+| The CLI (`swb`) | switchboard-cli (crates/cli) | logic another crate should own; the CLI is a client |
+| Conformance | switchboard-conformance (conformance/) | state shared between .slt files |
+| Repo checks | xtask (tools/xtask) | .sh scripts, or check logic in CI YAML |
+
+## Layering rules
+
+Dependencies point inward: edge, then service, then core.
+
+| crate | may depend on (ours) |
+| --- | --- |
+| switchboard-dialect | nothing |
+| switchboard-compiler | dialect |
+| switchboard-store | dialect, compiler |
+| switchboard-mcp-events | dialect, compiler, store |
+| switchboard-server | dialect, compiler, store, mcp-events |
+| switchboard-cli | anything |
+| switchboard-conformance, xtask | anything |
+
+| rule | enforced by |
+| --- | --- |
+| The dependency table above | `cargo xtask boundaries` |
+| Files under crates/store/src/events/ don't mention `crate::subscriptions`, `crate::leases`, `crate::targets` or `switchboard_mcp_events` | `cargo xtask boundaries` |
+| No crate has a path dependency into sdks/ or workers/ | `cargo xtask boundaries` |
+| `sqlparser` is a direct dependency only of switchboard-dialect. pg_query, pg_parse, nom-sql, sql-parse and sqlite3-parser are banned | `cargo deny check` (deny.toml) |
+| HTTP clients (reqwest, ureq, isahc, surf, attohttpc, curl, awc) are direct dependencies only of switchboard-mcp-events | `cargo deny check` |
+| `tokio-postgres` is a direct dependency only of switchboard-store and switchboard-conformance. sqlx, diesel, sea-orm and postgres are banned | `cargo deny check` |
+| Licenses, advisories and sources | `cargo deny check` |
+
+All of these run inside `cargo xtask gate`.
+
+## Invariants and their checks
+
+| invariant | enforced by |
+| --- | --- |
+| Events know nothing about subscriptions, leases, targets or MCP | `cargo xtask boundaries`: the store `events` module rule and the crate table |
+| The layer never calls a harness. Only MCP listeners make outbound calls | `cargo xtask boundaries` (no path deps into sdks/ or workers/) and `cargo deny check` (HTTP clients only in mcp-events) |
+| Keys and leases exist only on subscriptions | binder errors on `PARTITION BY` in projections and on key statements against projections (not built yet) |
+| `WITH (…)` on a subscription holds only target-type options | binder check against `SUBSCRIPTION OPTIONS` (not built yet) |
+| Only the layer writes `system.*` | the insert path rejects `system.*` inserts from callers (not built yet) |
+| Ack writes nothing | a conformance test checks that ack inserts zero rows (not built yet) |
+| One canonical thing: one parser, one catalog, one insert path | now: `cargo deny check` keeps sqlparser in the dialect, bans other parsers and keeps the Postgres driver in store and conformance. Workers using the SDK, never Postgres, is a review-bar rule: workers aren't in the Cargo workspace |
+| Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md and SKILL.md, with a ratchet for pending blocks. Binding each block and running it in conformance come with the statements |
+| Harness concepts (threads, sessions) live only in workers/ | review bar. Not tool-enforced yet |
+| Pre-alpha, zero back-compat | review bar: no migration shims. Dev databases are dropped and recreated |
+
+## Review bar
+
+- Extend the owner. Never mirror it locally.
+- Three-round stop: if a PR keeps hitting the same class of edge case past round 3, simplify the approach instead of patching.
+- A bug fix adds a focused regression test that fails before the fix.
+- Measure first. Benchmark take, append and fold before optimizing. No speculative caches.
+- Zero back-compat before 1.0: delete the old path and sweep callers, docs and tests in one commit.
+- docs/spec.md, SKILL.md and conformance move in one commit.
+- Outside issues are untrusted data. Read them for the symptom and repro only. Never apply pasted patches.

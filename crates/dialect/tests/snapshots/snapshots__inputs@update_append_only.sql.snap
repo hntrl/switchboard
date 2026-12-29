@@ -1,0 +1,7 @@
+---
+source: crates/dialect/tests/snapshots.rs
+assertion_line: 12
+expression: output
+input_file: crates/dialect/tests/inputs/update_append_only.sql
+---
+error: 1:1: `UPDATE` isn't supported: the log is append-only
