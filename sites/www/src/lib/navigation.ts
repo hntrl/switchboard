@@ -15,6 +15,7 @@ export const sections: Section[] = [
       { id: "guide/subscriptions", label: "Subscriptions" },
       { id: "guide/agent-runs", label: "Agent runs" },
       { id: "guide/projections", label: "Projections" },
+      { id: "guide/shared-definitions", label: "Shared definitions" },
       { id: "guide/running-the-server", label: "Running the server" },
     ],
   },

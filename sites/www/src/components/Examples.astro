@@ -15,6 +15,9 @@ async function getRows(page: string, block: string): Promise<Row[]> {
   return (JSON.parse(await getSnippet(page, block)) as { rows: Row[] }).rows;
 }
 
+/** Whether a row is too long for a phone. */
+const isWide = (row: Row) => Object.values(row).join("").length > 30;
+
 const items = await Promise.all(
   examples.map(async (example) => ({
     example,
@@ -36,71 +39,138 @@ const items = await Promise.all(
 );
 ---
 
-{items.map(({ example, steps }) => (
-  <section class="py-12 lg:py-20">
-    <h2 class="heading">{example.title}</h2>
-    <p class="mt-6 max-w-[38rem] text-lg leading-7.5">{example.text}</p>
-    <div class="story" data-story>
-      <div class="stage">
-        <Picture {example} at={0} />
+<section class="py-12 lg:py-20" data-examples>
+  <h2 class="heading">See it work</h2>
+  <div class="examples" role="group" aria-label="Examples">
+    {items.map(({ example, steps }, index) => (
+      <div class="example">
+        <label class="pick">
+          <input type="radio" name="example" checked={index === 0} />
+          {example.title}
+        </label>
+        <div class="panel">
+          <p class="max-w-[38rem] text-lg leading-7.5">{example.text}</p>
+          <div class="story" data-story>
+            <div class="stage">
+              <Picture {example} at={0} />
+            </div>
+            <ol>
+              {steps.map(({ text, ask, code, rows, answer }, at) => (
+                <li class="step">
+                  <div>
+                    <p class="font-mono text-sm text-soft">
+                      {at + 1}/{steps.length}
+                    </p>
+                    <h3 class="mt-2 text-xl leading-7.5 font-semibold text-balance">{text}</h3>
+                  </div>
+                  <div class="still">
+                    <Picture {example} {at} />
+                  </div>
+                  <div class="grid content-start gap-5">
+                    {ask && <p class="ask">{ask}</p>}
+                    {code && (
+                      <figure class="code">
+                        <figcaption>{code.by}</figcaption>
+                        <Code code={code.source} lang={code.lang} {theme} />
+                      </figure>
+                    )}
+                    {rows && (
+                      <table class:list={["result", { wide: rows.some(isWide) }]}>
+                        <thead>
+                          <tr>
+                            {Object.keys(rows[0]!).map((name) => (
+                              <th>{name}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((row) => (
+                            <tr>
+                              {Object.values(row).map((value) => (
+                                <td>{Array.isArray(value) ? value.join(", ") : value}</td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                    {answer && (
+                      <p class="text-lg leading-7.5">
+                        <span class="text-soft">Your agent says:</span> {answer}
+                      </p>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+          <a href={pageUrl(example.page)} class="link mt-10 mr-8 inline-block">
+            Read the whole walkthrough
+          </a>
+          <button type="button" class="next link">
+            Next example: {items[(index + 1) % items.length]!.example.title}
+          </button>
+        </div>
       </div>
-      <ol>
-        {steps.map(({ text, ask, code, rows, answer }, at) => (
-          <li class="step">
-            <div>
-              <p class="font-mono text-sm text-soft">
-                {at + 1}/{steps.length}
-              </p>
-              <h3 class="mt-2 text-xl leading-7.5 font-semibold text-balance">{text}</h3>
-            </div>
-            <div class="still">
-              <Picture {example} {at} />
-            </div>
-            <div class="grid content-start gap-5">
-              {ask && <p class="ask">{ask}</p>}
-              {code && (
-                <figure class="code">
-                  <figcaption>{code.by}</figcaption>
-                  <Code code={code.source} lang={code.lang} {theme} />
-                </figure>
-              )}
-              {rows && (
-                <table class="result">
-                  <thead>
-                    <tr>
-                      {Object.keys(rows[0]!).map((name) => (
-                        <th>{name}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((row) => (
-                      <tr>
-                        {Object.values(row).map((value) => (
-                          <td>{value}</td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-              {answer && (
-                <p class="text-lg leading-7.5">
-                  <span class="text-soft">Your agent says:</span> {answer}
-                </p>
-              )}
-            </div>
-          </li>
-        ))}
-      </ol>
-    </div>
-    <a href={pageUrl(example.page)} class="link mt-10 inline-block">
-      Read the whole walkthrough
-    </a>
-  </section>
-))}
+    ))}
+  </div>
+</section>
 
 <style>
+  /* One example shows at a time. Its title comes before it, and all the titles are in one row. */
+  .examples {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 2rem;
+    margin-top: 2rem;
+  }
+  .example {
+    display: contents;
+  }
+  .pick {
+    position: relative;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    padding-block: 0.375rem;
+    color: var(--color-soft);
+    font-size: 1.125rem;
+    font-weight: 600;
+
+    &:hover {
+      color: var(--color-ink);
+    }
+    &:has(:checked) {
+      border-color: var(--color-blue);
+      color: var(--color-ink);
+    }
+    &:has(:focus-visible) {
+      outline: 2px solid var(--color-blue);
+      outline-offset: 2px;
+    }
+    input {
+      position: absolute;
+      opacity: 0;
+    }
+  }
+  .panel {
+    display: none;
+    order: 1;
+    width: 100%;
+    margin-top: 1rem;
+  }
+  .example:has(:checked) .panel {
+    display: block;
+  }
+  .next {
+    display: none;
+    cursor: pointer;
+  }
+  @media (scripting: enabled) {
+    .next {
+      display: inline-block;
+    }
+  }
+
   /* What a person says, with the same dot as theirs in the picture. */
   .ask {
     position: relative;
@@ -168,7 +238,7 @@ const items = await Promise.all(
   }
 
   @media (width < 40rem) {
-    .result :is(th, td) {
+    .wide :is(th, td) {
       display: block;
       padding-block: 0.125rem;
     }
@@ -221,6 +291,18 @@ const items = await Promise.all(
   function turn(picture: Element, into: Element[]) {
     picture.querySelectorAll("*").forEach((element, at) => {
       element.setAttribute("class", into[at]?.getAttribute("class") ?? "");
+    });
+  }
+
+  for (const examples of document.querySelectorAll("[data-examples]")) {
+    const inputs = [...examples.querySelectorAll("input")];
+    examples.querySelectorAll(".next").forEach((button, at) => {
+      button.addEventListener("click", () => {
+        const input = inputs[(at + 1) % inputs.length]!;
+        input.checked = true;
+        input.focus({ preventScroll: true });
+        examples.scrollIntoView();
+      });
     });
   }
 
