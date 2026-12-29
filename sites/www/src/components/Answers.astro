@@ -1,0 +1,95 @@
+---
+/** Questions about ARR to pick from, with the query an agent runs for each and what it gets. */
+import { getSnippet } from "../lib/docs.ts";
+import { dollars } from "../lib/rows.ts";
+import Snippet from "./Snippet.astro";
+
+const page = "guide/shared-definitions";
+const questions = await Promise.all(
+  [
+    ["What's our ARR?", "ARR"],
+    ["Who is it from?", "ARR by customer"],
+    ["What was it before Dune signed?", "ARR before Dune signed"],
+  ].map(async ([ask, result]) => ({
+    ask: ask!,
+    code: await getSnippet(page, ask!),
+    rows: JSON.parse(await getSnippet(page, result!)).rows as {
+      customer?: string;
+      yearly?: number;
+      arr?: number;
+    }[],
+  })),
+);
+---
+
+<div class="grid gap-3.5" data-answers>
+  <div class="pick">
+    <p class="by">Pick a question</p>
+    <div class="flex flex-wrap gap-2">
+      {questions.map(({ ask }, at) => (
+        <button type="button" class="act" aria-pressed={at === 0 ? "true" : "false"}>
+          {ask}
+        </button>
+      ))}
+    </div>
+  </div>
+  <div class="answers">
+    {questions.map(({ ask, code, rows }, at) => (
+      <div class:list={["answer", { on: at === 0 }]}>
+        <p class="ask font-semibold">{ask}</p>
+        <Snippet by="Any agent runs" {code} />
+        {rows[0]!.arr === undefined ? (
+          <ul class="rows">
+            {rows.map(({ customer, yearly }) => (
+              <li>
+                <span class="font-medium">{customer}</span>
+                <span class="ml-auto">{dollars(yearly!)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p class="font-display text-6xl leading-none font-bold">{dollars(rows[0]!.arr)}</p>
+        )}
+      </div>
+    ))}
+  </div>
+</div>
+
+<style>
+  .answers,
+  .answer {
+    display: grid;
+    align-content: start;
+    gap: 0.875rem;
+  }
+  @media (scripting: enabled) {
+    .answer {
+      grid-area: 1 / 1;
+      min-width: 0;
+    }
+    .answer:not(.on) {
+      display: none;
+    }
+    .ask {
+      display: none;
+    }
+  }
+  @media (scripting: none) {
+    .pick {
+      display: none;
+    }
+  }
+</style>
+
+<script>
+  for (const answers of document.querySelectorAll("[data-answers]")) {
+    const buttons = [...answers.querySelectorAll("button")];
+    const shown = answers.querySelectorAll(".answer");
+    const show = (at: number) => {
+      buttons.forEach((button, index) => button.setAttribute("aria-pressed", String(index === at)));
+      shown.forEach((answer, index) => answer.classList.toggle("on", index === at));
+    };
+    buttons.forEach((button, at) => button.addEventListener("click", () => show(at)));
+    answers.closest("[data-step]")!.addEventListener("reset", () => show(0));
+  }
+</script>

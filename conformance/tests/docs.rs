@@ -14,10 +14,14 @@ mod docs;
 
 /// The documents' MCP servers, all in one.
 const OFFERED: &str = "
-    CREATE EVENT pull_request.opened VERSION 1 (repo TEXT);
+    CREATE EVENT pull_request.opened VERSION 1 (repo TEXT, number INT, sender TEXT);
+    CREATE EVENT pull_request.synchronize VERSION 1 (repo TEXT, number INT, sender TEXT);
+    CREATE EVENT pull_request_review.submitted VERSION 1 (repo TEXT, number INT, sender TEXT);
     CREATE EVENT check.failed VERSION 1 (repo TEXT, number INT);
     CREATE EVENT incident.triggered VERSION 1 (priority TEXT);
     CREATE EVENT incident.resolved VERSION 1 (priority TEXT);
+    CREATE EVENT subscription.changed VERSION 1 (customer TEXT, monthly INT);
+    CREATE EVENT contract.changed VERSION 1 (customer TEXT, yearly INT);
 ";
 
 /// What the spec's examples take as given.
@@ -84,6 +88,9 @@ async fn documented_statements_run() {
             let block = block
                 .replace("https://mcp.github.com", &upstream)
                 .replace("https://mcp.pagerduty.com", &upstream)
+                .replace("https://github.example.com/mcp", &upstream)
+                .replace("https://salesforce.example.com/mcp", &upstream)
+                .replace("https://stripe.example.com/mcp", &upstream)
                 // Positions that this log gets to.
                 .replace("1849302", "4")
                 .replace("1850000", "5");

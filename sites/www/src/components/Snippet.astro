@@ -1,0 +1,39 @@
+---
+/** Code in an example, and who writes it. */
+import { Code } from "astro:components";
+
+import { dialect } from "../lib/dialect.ts";
+import { theme } from "../lib/theme.ts";
+
+interface Props {
+  by?: string;
+  code: string;
+}
+
+const { by, code } = Astro.props;
+---
+
+<div class:list={{ wrote: by }}>
+  {by && <p class="by">{by}</p>}
+  <div class="snippet">
+    <Code {code} lang={dialect} {theme} />
+  </div>
+</div>
+
+<style>
+  /* It wraps, so that all of it shows on a phone. */
+  .snippet :global(pre) {
+    border-radius: 0.25rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--color-paper) !important;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.1875rem;
+    white-space: pre-wrap;
+  }
+  .snippet :global(.line) {
+    display: inline-block;
+    padding-left: 4ch;
+    text-indent: -4ch;
+  }
+</style>

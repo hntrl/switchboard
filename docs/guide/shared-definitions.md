@@ -1,94 +1,110 @@
 ---
 title: Shared definitions
-description: Write down once how a number is calculated, so that every agent gives the same answer. Shown on ARR.
+description: Write down once how a number is calculated, so that every agent gives the same answer. Shown on ARR from Stripe and Salesforce.
 ---
 
-Ask three agents for your annual recurring revenue (ARR) and you can get three numbers. One counts trials, one forgets who left, and one multiplies last month's invoices. The way out is to write the calculation down once, as a projection, and have every agent read that.
+Ask three agents for your annual recurring revenue (ARR) and you can get three numbers. One only looks in Stripe, one only in Salesforce, and one counts a customer in both. The way out is to write the calculation down once, as a projection, and have every agent read that.
+
+## Attach the systems that know
+
+Self-serve customers pay through Stripe, and bigger ones sign a contract in Salesforce. Attach both, so that what changes there is added to the log:
+
+```sql title="Attach Stripe"
+ATTACH MCP SERVER stripe URL 'https://stripe.example.com/mcp'
+  LISTEN subscription.changed;
+```
+
+```sql title="Attach Salesforce"
+ATTACH MCP SERVER sfdc URL 'https://salesforce.example.com/mcp'
+  LISTEN contract.changed;
+```
+
+> These URLs, and the events on this page, are examples. A server has to offer MCP Events, and as of December 2026 the documentation of Stripe's and Salesforce's own MCP servers only lists tools. Until yours does, have a script `CREATE` these two event types and `INSERT` the events. The rest of this page stays the same.
+
+The names and columns come from the servers. Here, both send a `customer`, which has to be the same text in both, such as the customer's domain. Stripe adds `monthly`, the dollars it bills each month, and Salesforce adds `yearly`, the dollars a contract is worth each year. Both are 0 when there's nothing to pay, as in a trial or after it ends.
+
+Listening starts from now, so insert the customers you already have, once:
+
+```sql title="Customers you already have"
+INSERT INTO stripe.subscription.changed (customer, monthly)
+VALUES ('acorn.example', 200), ('dune.example', 100);
+
+INSERT INTO sfdc.contract.changed (customer, yearly)
+VALUES ('birch.example', 36000);
+```
+
+Without this the total leaves them out until something about them changes.
 
 ## Say how it's calculated
 
-Here's the rule, the way a person would say it: ARR is the monthly price of every active subscription, times twelve. Leave out trials.
+Here's the rule, the way a person would say it: ARR is Stripe subscriptions times twelve, plus Salesforce contracts. Once a customer signs a contract, only count that.
 
-It needs one event type. Your billing system inserts an event whenever a subscription starts, changes or ends:
-
-```sql title="What billing reports"
-CREATE EVENT billing.subscription.changed VERSION 1 (
-  customer TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('trial', 'active', 'ended')),
-  monthly INT NOT NULL
-);
-```
-
-And the rule itself, with a row for each customer:
+The agent you tell that to writes it as a projection, with a row for each customer:
 
 ```sql title="How ARR is calculated"
 CREATE PROJECTION arr AS
-  SELECT customer, latest_by_position(
-    CASE WHEN status = 'active' THEN monthly * 12 ELSE 0 END
+  SELECT customer, coalesce(
+    latest_by_position((data ->> 'yearly')::INT),
+    latest_by_position((data ->> 'monthly')::INT) * 12
   ) AS yearly
-  FROM billing.subscription.changed
+  FROM stripe.subscription.changed, sfdc.contract.changed
   GROUP BY customer;
 ```
 
-Only a customer's latest event counts. If it's active, that's twelve times the price. A trial and a subscription that ended are both 0.
+`latest_by_position` takes the last value that isn't NULL, so it finds each customer's latest contract and latest price. `coalesce` takes the contract if there is one, and the subscription if not. Only one of the two events has each amount, so it's read from `data`.
 
-## Let it change
-
-Acorn and Birch sign up, Cedar starts a trial, and Acorn moves to a bigger plan:
-
-```sql title="Customers sign up"
-INSERT INTO billing.subscription.changed (customer, status, monthly)
-VALUES
-  ('Acorn', 'active', 100),
-  ('Birch', 'active', 300),
-  ('Cedar', 'trial', 500),
-  ('Acorn', 'active', 200);
-```
+A contract that ended is 0, and so is the customer, whatever Stripe says. If yours can go back to a subscription, say so in the rule.
 
 ## Get the same answer
 
-Any agent can read it. The total is a `SELECT`, because a projection can't be grouped again by another one:
+Later, Dune moves from its subscription to a contract. The event comes from Salesforce by itself. To follow along without it, insert the event:
+
+```sql title="Dune signs a contract"
+INSERT INTO sfdc.contract.changed (customer, yearly)
+VALUES ('dune.example', 12000);
+```
+
+Now ask any agent what ARR is. The total is a `SELECT`, because a projection can't be grouped again by another one:
 
 ```sql title="What's our ARR?"
 SELECT sum(yearly) AS arr FROM arr;
 ```
 
 ```json title="ARR"
-{ "rows": [{ "arr": 6000 }], "truncated": false }
+{ "rows": [{ "arr": 50400 }], "truncated": false }
 ```
 
-That's (200 + 300) × 12. The agent didn't have to know about trials, because the projection does. An agent that doesn't know the projection exists can find it with `SHOW PROJECTIONS`. It helps to name it in the agent's instructions.
+That's 2,400 from Acorn, 36,000 from Birch and 12,000 from Dune, whose subscription isn't counted on top. The agent didn't have to know that rule, because the projection does. One that hasn't heard of the projection can find it with `SHOW PROJECTIONS`. It helps to name it in the agent's instructions.
 
-## Look back
-
-Then Birch leaves, and ARR drops to 2400:
-
-```sql title="A customer leaves"
-INSERT INTO billing.subscription.changed (customer, status, monthly)
-VALUES ('Birch', 'ended', 0);
+```sql title="Who is it from?"
+SELECT customer, yearly FROM arr ORDER BY yearly DESC;
 ```
 
-On a fresh log that event is at position 7. Read the projection as it was at position 6 to see what it said before:
-
-```sql title="Before Birch left"
-SELECT customer, yearly, _sources
-FROM arr AS OF POSITION 6
-ORDER BY customer;
-```
-
-```json title="ARR before Birch left"
+```json title="ARR by customer"
 {
   "rows": [
-    { "customer": "Acorn", "yearly": 2400, "_sources": [3, 6] },
-    { "customer": "Birch", "yearly": 3600, "_sources": [4] },
-    { "customer": "Cedar", "yearly": 0, "_sources": [5] }
+    { "customer": "birch.example", "yearly": 36000 },
+    { "customer": "dune.example", "yearly": 12000 },
+    { "customer": "acorn.example", "yearly": 2400 }
   ],
   "truncated": false
 }
 ```
 
-`_sources` are the positions of the events behind each row, so you can check any number against what billing reported.
+## Look back
+
+On a fresh log, Dune's contract is at position 9. Read the projection as it was just before:
+
+```sql title="What was it before Dune signed?"
+SELECT sum(yearly) AS arr FROM arr AS OF POSITION 8;
+```
+
+```json title="ARR before Dune signed"
+{ "rows": [{ "arr": 39600 }], "truncated": false }
+```
+
+Each row also has `_sources`, the positions of the events behind it, so you can check any number against what Stripe or Salesforce sent.
 
 ## Change the rule
 
-If you decide that trials count after all, change the projection with `ALTER PROJECTION`. It's worked out again from the whole log, and every agent that reads it gets the new number. [Projections](projections.md) has the rest.
+If you decide that subscriptions and contracts should add up after all, change the projection with `ALTER PROJECTION`. It's worked out again from the whole log, and every agent that reads it gets the new number. [Projections](projections.md) has the rest.
