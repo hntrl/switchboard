@@ -4,6 +4,7 @@ description = "An in-memory interpreter of the bound AST: what the compiled SQL 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
