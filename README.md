@@ -16,3 +16,5 @@ uv run --package switchboard-langgraph switchboard-langgraph    # serves every t
 `workers/codex` and `workers/claude` do the same for Codex and Claude, with a session per key in a checkout of yours.
 
 Pre-alpha, under construction. The event log, attached MCP servers, subscriptions, targets, projections and all three workers work. Start with `docs/guide/getting-started.md`, then `docs/spec.md` (normative) and `docs/architecture.md`.
+
+Licensed under [Apache-2.0](LICENSE).

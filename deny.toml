@@ -26,9 +26,6 @@ exceptions = [
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
 ]
 
-[licenses.private]
-ignore = true
-
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
