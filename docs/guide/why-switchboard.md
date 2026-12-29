@@ -49,10 +49,12 @@ VALUES ('acme/app', 101, 'c0ffee1', 'Pinned the fixture that raced.');
 
 That event is all Claude needs. Codex doesn't need to know that a reviewer exists:
 
-```sql title="Claude reviews every fix"
+```sql title="Where Claude works"
 CREATE TARGET reviewer TYPE claude
   OPTIONS (repo_path = '/workspace/app', allowed_tools = ARRAY['Read', 'Grep']);
+```
 
+```sql title="Review every fix"
 CREATE SUBSCRIPTION review_fixes AS
   SELECT * FROM agent.ci_fixer.fix_pushed
   PARTITION BY repo, number

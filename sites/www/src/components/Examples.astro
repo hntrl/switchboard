@@ -1,11 +1,12 @@
 ---
-/** The usage examples of src/data/examples.ts. One opens at a time, and a lone one is always open. */
+/** The usage examples of src/data/examples.ts. */
 import { Code } from "astro:components";
 
 import { examples } from "../data/examples.ts";
 import { dialect } from "../lib/dialect.ts";
 import { getSnippet } from "../lib/docs.ts";
 import { pageUrl } from "../lib/links.ts";
+import { theme } from "../lib/theme.ts";
 import Text from "./Text.astro";
 
 const items = await Promise.all(
@@ -16,79 +17,30 @@ const items = await Promise.all(
     ),
   })),
 );
-const alone = items.length === 1;
-const Item = alone ? "div" : "details";
-const Title = alone ? "div" : "summary";
 ---
 
-<section class="mx-auto max-w-[72rem] px-5 pt-20 lg:px-8 lg:pt-28">
-  <h2 class="heading">Start from a working example</h2>
-  <div class="mt-8 border-b border-ink lg:mt-10">
-    {items.map(({ title, text, page, steps }, at) => (
-      <Item
-        class="example border-t border-ink"
-        {...(!alone && { name: "example", open: at === 0 })}
-      >
-        <Title class="title">
-          <h3 class="text-xl leading-7 font-semibold lg:text-2xl lg:leading-8">{title}</h3>
-          {!alone && <span class="mark" aria-hidden="true" />}
-        </Title>
-        <div class="pb-10 lg:pb-14">
-          <p class="max-w-[40rem] text-lg leading-7.5 text-soft">
-            <Text {text} />
-          </p>
-          <ol class="mt-7 grid gap-8 lg:gap-6">
-            {steps.map(({ text, code }) => (
-              <li class="grid gap-3 lg:grid-cols-[minmax(0,17rem)_minmax(0,1fr)] lg:gap-12">
-                <p class="leading-6.5 lg:pt-3">
-                  <Text {text} />
-                </p>
-                <figure class="code self-start">
-                  <Code {code} lang={dialect} theme="github-light-high-contrast" />
-                </figure>
-              </li>
-            ))}
-          </ol>
-          <a href={pageUrl(page)} class="link mt-7 inline-block">
-            Read the whole walkthrough
-          </a>
-        </div>
-      </Item>
-    ))}
-  </div>
-</section>
-
-<style>
-  .title {
-    display: flex;
-    justify-content: space-between;
-    align-items: start;
-    gap: 1.5rem;
-    padding-block: 1.25rem;
-    list-style: none;
-  }
-  .title::-webkit-details-marker {
-    display: none;
-  }
-  summary.title {
-    cursor: pointer;
-  }
-  summary.title:hover {
-    color: var(--color-red);
-  }
-  /* A plus that turns into a minus. */
-  .mark {
-    flex: none;
-    width: 1.25rem;
-    height: 1.25rem;
-    margin-top: 0.375rem;
-    background:
-      linear-gradient(currentColor 0 0) center / 100% 2px no-repeat,
-      linear-gradient(currentColor 0 0) center / 2px 100% no-repeat;
-  }
-  [open] .mark {
-    background-size:
-      100% 2px,
-      0 0;
-  }
-</style>
+{items.map(({ title, text, page, steps }) => (
+  <section class="band">
+    <h2 class="heading">{title}</h2>
+    <div class="min-w-0">
+      <p class="text-lg leading-7.5">
+        <Text {text} />
+      </p>
+      <ol>
+        {steps.map(({ text, code }) => (
+          <li class="mt-8">
+            <p>
+              <Text {text} />
+            </p>
+            <div class="code mt-3">
+              <Code {code} lang={dialect} {theme} />
+            </div>
+          </li>
+        ))}
+      </ol>
+      <a href={pageUrl(page)} class="link mt-7 inline-block">
+        Read the whole walkthrough
+      </a>
+    </div>
+  </section>
+))}

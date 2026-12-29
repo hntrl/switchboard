@@ -1,6 +1,6 @@
 # Switchboard
 
-For building event-driven agents: the right one starts when something happens, and can look up
+For building event driven agents: the right one starts when something happens, and can look up
 what happened before. One event log, one SQL interface. **Goal:** seconds from an edit to a
 verdict: dialect snapshots, binder errors, and conformance on real Postgres.
 

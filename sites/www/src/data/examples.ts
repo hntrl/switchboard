@@ -13,47 +13,17 @@ export interface Example {
 
 export const examples: Example[] = [
   {
-    title: "A check fails, Codex fixes it, Claude reviews the fix",
-    text: "Each pull request keeps one Codex thread. When a second check fails there, it goes to the thread that fixed the first.",
+    title: "One agent fixes, another reviews",
+    text: "A check fails on a pull request, and that starts the fixer. The fixer doesn't know there's a reviewer. It pushes a fix and says so.",
     page: "guide/why-switchboard",
     steps: [
       {
-        text: "Failed checks go to Codex, grouped by pull request.",
-        sql: "Codex fixes failed checks",
-      },
-      {
-        text: "Before its run ends, Codex records what it pushed.",
+        text: "The fixer says what it did.",
         sql: "Codex records the fix",
       },
       {
-        text: "That record is what starts Claude. Codex never has to know there's a reviewer.",
-        sql: "Claude reviews every fix",
-      },
-    ],
-  },
-  {
-    title: "Answer a support thread once the customer stops typing",
-    text: "People send three messages in a row. Switchboard waits for five quiet seconds, then hands Claude all three at once.",
-    page: "guide/subscriptions",
-    steps: [
-      {
-        text: "Each support thread is its own Claude session. The `WHERE` keeps Claude from answering itself.",
-        sql: "Answer support threads",
-      },
-      {
-        text: "Claude asks for a reply by recording a request. If it runs twice, the second request is refused.",
-        sql: "One reply for each message",
-      },
-    ],
-  },
-  {
-    title: "Send an agent to look at work that got stuck",
-    text: "After five failed tries, Switchboard stops retrying and records why. Another agent can start from that record.",
-    page: "guide/subscriptions",
-    steps: [
-      {
-        text: "The supervisor hears about every stuck queue except its own.",
-        sql: "An agent that looks after the others",
+        text: "You've asked for a review of every fix, so the reviewer starts.",
+        sql: "Review every fix",
       },
     ],
   },

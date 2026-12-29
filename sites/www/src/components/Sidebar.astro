@@ -15,7 +15,7 @@ const { current } = Astro.props as { current: string };
             <a
               href={pageUrl(id)}
               aria-current={id === current ? "page" : undefined}
-              class="-ml-px block border-l border-transparent py-1 pl-4 text-soft wrap-break-word hover:text-ink aria-[current]:border-red aria-[current]:font-medium aria-[current]:text-ink"
+              class="-ml-px block border-l border-transparent py-1 pl-4 text-soft wrap-break-word hover:text-ink aria-[current]:border-blue aria-[current]:font-medium aria-[current]:text-ink"
             >
               {label}
             </a>

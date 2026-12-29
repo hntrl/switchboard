@@ -11,7 +11,7 @@ const { home = false } = Astro.props;
 ---
 
 <header
-  class:list={["sticky top-0 z-20 border-b", home ? "border-ink bg-paper" : "border-line bg-white"]}
+  class:list={["sticky top-0 z-20 border-b bg-paper", home ? "border-transparent" : "border-line"]}
 >
   <div
     class:list={[
@@ -24,10 +24,10 @@ const { home = false } = Astro.props;
     </a>
     <nav class="ml-auto flex items-center gap-4 text-[0.9375rem] sm:gap-5">
       <Search />
-      <a href={siteUrl("/docs/")} class="hover:text-red">
+      <a href={siteUrl("/docs/")} class="hover:text-blue">
         Docs
       </a>
-      <a href={GITHUB} class="hover:text-red max-[22rem]:hidden">
+      <a href={GITHUB} class="hover:text-blue max-[22rem]:hidden">
         GitHub
       </a>
     </nav>
