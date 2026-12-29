@@ -128,9 +128,12 @@ async def test_a_raise_is_a_failed_attempt_and_parks_the_key(layer: Switchboard)
         async def parked() -> bool:
             return (await key(layer)).get("status") == "parked"
 
+        async def moved_on() -> bool:
+            return (await key(layer, "b")).get("lag") == 0
+
         await until(parked)
+        await until(moved_on)
     assert attempts == [1, 2]
-    assert (await key(layer, "b"))["lag"] == 0
     [event] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'")
     assert "ValueError: no such file" in str(event["data"])
 
