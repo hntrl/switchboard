@@ -59,10 +59,10 @@ struct RunStatement {
 #[tool_router]
 impl Tools {
     /// Run Switchboard SQL against the event log: CREATE / ALTER / DROP EVENT, INSERT,
-    /// SELECT, ATTACH / ALTER / DETACH MCP SERVER, CREATE / ALTER / DROP SUBSCRIPTION and
-    /// TARGET, RESUME KEY, SKIP EVENT and SHOW. It's a small dialect, not Postgres; the
-    /// server's instructions describe it. Statements run in order, each on its own, and stop
-    /// at the first error. Returns one result per statement.
+    /// SELECT, ATTACH / ALTER / DETACH MCP SERVER, CREATE / ALTER / DROP SUBSCRIPTION, TARGET
+    /// and PROJECTION, CREATE AGGREGATE, RESUME KEY, SKIP EVENT and SHOW. It's a small
+    /// dialect, not Postgres; the server's instructions describe it. Statements run in order,
+    /// each on its own, and stop at the first error. Returns one result per statement.
     #[tool]
     async fn switchboard_run_statement(
         &self,

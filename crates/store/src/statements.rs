@@ -12,6 +12,7 @@ use crate::Store;
 use crate::catalog::{self, Folded};
 use crate::error::{Error, Result};
 use crate::events::{Appended, NewEvent, Writer};
+use crate::projections::{reads, replan};
 
 /// The most rows one SELECT returns.
 pub const MAX_ROWS: u64 = 1000;
@@ -32,9 +33,10 @@ pub enum Outcome {
         events: Vec<String>,
         position: i64,
     },
-    /// A target type, a target or a subscription was created, altered or dropped.
+    /// A target type, a target, a subscription, a projection or an aggregate was created,
+    /// altered or dropped.
     Defined {
-        /// `target_type`, `target` or `subscription`.
+        /// `target_type`, `target`, `subscription`, `projection` or `aggregate`.
         resource: &'static str,
         name: String,
         /// `None` if `IF NOT EXISTS` left it alone.
@@ -72,6 +74,10 @@ impl Store {
             | Statement::CreateSubscription(_)
             | Statement::AlterSubscription(_)
             | Statement::DropSubscription { .. } => self.define(caller, statement).await,
+            Statement::CreateProjection { .. }
+            | Statement::AlterProjection { .. }
+            | Statement::DropProjection { .. }
+            | Statement::CreateAggregate(_) => self.project_as(caller, statement).await,
             Statement::ResumeKey { .. } | Statement::SkipEvent { .. } => {
                 self.recover(statement).await
             }
@@ -87,6 +93,9 @@ impl Store {
 
     async fn select(&self, select: &ast::Select) -> Result<Outcome> {
         self.route_for(select).await?;
+        if let Some(position) = select.min_position {
+            self.wait_for(select, position.cast_signed()).await?;
+        }
         let mut client = self.connection().await?;
         // One snapshot, so the catalog matches the events it describes.
         let tx = client
@@ -96,9 +105,10 @@ impl Store {
             .start()
             .await?;
         let catalog = self.catalog.current(&tx).await?;
-        let bound = bind::select(&catalog.catalog, select)?;
+        let (serving, reads) = reads(&tx, &catalog.catalog, select).await?;
+        let bound = bind::select(serving.as_ref().unwrap_or(&catalog.catalog), select)?;
         let found = tx
-            .query(&compiler::select(&bound, MAX_ROWS + 1), &[])
+            .query(&compiler::select(&bound, &reads, MAX_ROWS + 1), &[])
             .await?;
         let mut rows = rows(&bound, &found)?;
         let truncated = rows.len() as u64 > MAX_ROWS;
@@ -148,6 +158,7 @@ impl Store {
         let folded = self.catalog.current(&writer.tx).await?;
         let change = folded.catalog.change(statement)?;
         let (event, position) = define(&mut writer, &folded, statement, &change).await?;
+        replan(&writer, &folded.catalog, [&change], position).await?;
         self.commit(writer).await?;
         Ok(Outcome::Changed {
             event: event.name.clone(),

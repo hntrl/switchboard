@@ -56,6 +56,18 @@ impl Type {
         !matches!(self, Self::Jsonb | Self::Array(_))
     }
 
+    /// It as the item of an array, if arrays of it exist.
+    pub fn scalar(self) -> Option<Scalar> {
+        Some(match self {
+            Self::Text => Scalar::Text,
+            Self::Int => Scalar::Int,
+            Self::BigInt => Scalar::BigInt,
+            Self::Double => Scalar::Double,
+            Self::Boolean => Scalar::Boolean,
+            _ => return None,
+        })
+    }
+
     /// Whether every value of `self` converts to `to` without loss, so it happens implicitly.
     pub fn widens_to(self, to: Self) -> bool {
         matches!(

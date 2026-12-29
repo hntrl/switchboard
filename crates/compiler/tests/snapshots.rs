@@ -29,7 +29,7 @@ fn compile(catalog: &mut Catalog, statement: &Statement) -> Vec<String> {
     match statement {
         Statement::Select(select) => {
             let bound = bind::select(catalog, select).expect("binds");
-            vec![compiler::select(&bound, 1000)]
+            vec![compiler::select(&bound, &compiler::Reads::default(), 1000)]
         }
         Statement::Insert(insert) => {
             let bound = bind::insert(catalog, insert).expect("binds");
@@ -63,6 +63,12 @@ fn compile(catalog: &mut Catalog, statement: &Statement) -> Vec<String> {
                         compiler::deliver(&bound.query),
                     ]
                 }
+                Change::Projected(projection) => {
+                    let name = projection.name.as_str().into();
+                    let bound = catalog.projected(&name).expect("binds");
+                    compiler::plan(&bound.query).step
+                }
+                Change::Aggregate(aggregate) => vec![compiler::create_aggregate(&aggregate)],
                 _ => Vec::new(),
             }
         }

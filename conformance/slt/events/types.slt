@@ -35,3 +35,28 @@ INSERT INTO t.all (t) VALUES ('yesterday')
 
 statement error BOOLEAN
 INSERT INTO t.all (f) VALUES ('yes')
+
+# A column is read only out of its own type's events, whatever another has under its name.
+statement ok
+CREATE EVENT list.kept VERSION 1 (items TEXT[], due TIMESTAMPTZ)
+
+statement ok
+CREATE EVENT list.counted VERSION 1 (items INT, due TEXT)
+
+statement count 1
+INSERT INTO list.counted (items, due) VALUES (3, 'soon')
+
+query T
+SELECT items FROM list.kept WHERE items IS NOT NULL
+----
+
+# A condition that fails on a later version's event can't be seen from the earlier one.
+statement ok
+ALTER EVENT list.kept ADD VERSION 2 (items TEXT[], due TIMESTAMPTZ, note TEXT)
+
+statement count 1
+INSERT INTO list.kept (note) VALUES ('new')
+
+query T
+SELECT due FROM list.kept@1 WHERE 9223372036854775807 * _position IS NULL
+----

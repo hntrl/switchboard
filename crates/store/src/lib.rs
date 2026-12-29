@@ -9,6 +9,7 @@ mod error;
 pub mod events;
 mod leases;
 mod listeners;
+mod projections;
 mod statements;
 mod subscriptions;
 
@@ -62,6 +63,7 @@ impl Store {
         events::create_table(&mut client).await?;
         listeners::create_table(&mut client).await?;
         subscriptions::create_tables(&mut client).await?;
+        projections::create_tables(&mut client).await?;
         Ok(store)
     }
 

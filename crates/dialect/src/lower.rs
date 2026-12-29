@@ -3,7 +3,7 @@
 
 use sqlparser::ast::{self, BinaryOperator, DataType, Spanned, UnaryOperator, Value};
 
-use crate::ast::{BinaryOp, Expr, ExprKind, Function, Literal, Name};
+use crate::ast::{BinaryOp, Builtin, Expr, ExprKind, Function, Literal, Name};
 use crate::diagnostic::{Diagnostic, Location, Result};
 use crate::types::{Scalar, Type};
 
@@ -119,20 +119,11 @@ fn call(
     parsed: &ast::Expr,
     lower: impl Fn(&ast::Expr) -> Result<Expr>,
 ) -> Result<ExprKind> {
-    let written = call.name.to_string();
-    let Some(function) = Function::ALL
-        .iter()
-        .find(|function| function.name().eq_ignore_ascii_case(&written))
-    else {
-        let known: Vec<String> = Function::ALL
-            .iter()
-            .map(|function| format!("`{}`", function.name()))
-            .collect();
-        return Err(
-            Diagnostic::new(format!("`{written}()` isn't supported"), start(parsed))
-                .hint(format!("the functions are: {}", known.join(", "))),
-        );
+    let name = match &call.name.0[..] {
+        [ast::ObjectNamePart::Identifier(name)] => column_name(name)?,
+        _ => return Err(no_function(&call.name.to_string(), start(parsed))),
     };
+    let function = Function::ALL.iter().find(|f| f.name() == name.value);
     let ast::Function {
         name: _,
         uses_odbc_syntax: false,
@@ -149,6 +140,14 @@ fn call(
     if !within_group.is_empty() || list.duplicate_treatment.is_some() || !list.clauses.is_empty() {
         return Err(unsupported(parsed));
     }
+    if function.is_none() {
+        let arg = match &list.args[..] {
+            [ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Wildcard)] => None,
+            [ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(arg))] => Some(lower(arg)?),
+            _ => return Err(no_function(&name.value, start(parsed))),
+        };
+        return Ok(ExprKind::Aggregate { name, arg });
+    }
     let args: Vec<Expr> = list
         .args
         .iter()
@@ -157,16 +156,26 @@ fn call(
             _ => Err(unsupported(parsed)),
         })
         .collect::<Result<_>>()?;
-    if args.is_empty() {
-        return Err(Diagnostic::new(
-            format!("`{}()` needs an argument", function.name()),
-            start(parsed),
-        ));
-    }
-    Ok(ExprKind::Call {
-        function: *function,
-        args,
-    })
+    let function = *function.expect("checked above");
+    let problem = match function {
+        Function::Coalesce if args.is_empty() => "`coalesce()` needs an argument",
+        Function::JsonbSet if args.len() != 3 => "it's `jsonb_set(json, '{path}', value)`",
+        Function::ToJsonb if args.len() != 1 => "it's `to_jsonb(value)`",
+        _ => return Ok(ExprKind::Call { function, args }),
+    };
+    Err(Diagnostic::new(problem, start(parsed)))
+}
+
+/// `name` is neither a function nor an aggregate.
+pub fn no_function(name: &str, at: Option<Location>) -> Diagnostic {
+    let functions = Function::ALL.iter().map(|function| function.name());
+    let aggregates = Builtin::ALL.iter().map(|aggregate| aggregate.name());
+    let list = |names: Vec<&str>| format!("`{}`", names.join("`, `"));
+    Diagnostic::new(format!("`{name}()` isn't supported"), at).hint(format!(
+        "the functions are {}, and the aggregates {}",
+        list(functions.collect()),
+        list(aggregates.collect())
+    ))
 }
 
 fn binary_op(op: &BinaryOperator) -> Option<BinaryOp> {

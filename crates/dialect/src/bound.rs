@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::ast::BinaryOp;
+use crate::ast::{BinaryOp, Builtin};
 use crate::catalog::EventType;
 use crate::types::{Const, Type};
 
@@ -48,6 +48,100 @@ pub enum Relation {
         /// store has the others, and every column of `system.mcp_servers` and `system.keys`.
         rows: Vec<Vec<Const>>,
     },
+    Projection(Box<Projection>),
+    /// The groups of a `GROUP BY`.
+    Fold(Box<Fold>),
+    Join(Box<Join>),
+}
+
+/// The key of a row's place among the rows of a projection, a fold or a join: the position of
+/// its first event, or one for each side of a join.
+pub const ORDER: &str = "_order";
+
+/// The positions of the events that a projection's row was folded from.
+pub const SOURCES: &str = "_sources";
+
+const POSITIONS: Type = Type::Array(crate::types::Scalar::BigInt);
+
+impl Relation {
+    /// The columns that put its rows in a total order.
+    pub fn key(&self) -> Vec<(&'static str, Type)> {
+        match self {
+            Self::Log | Self::Events { .. } => SYSTEM_COLUMNS[..1].to_vec(),
+            Self::View { view, .. } => view.key().to_vec(),
+            Self::Projection(_) | Self::Fold(_) | Self::Join(_) => vec![(ORDER, POSITIONS)],
+        }
+    }
+
+    pub fn is_events(&self) -> bool {
+        matches!(self, Self::Log | Self::Events { .. })
+    }
+
+    /// How many positions its [`ORDER`] has.
+    pub fn width(&self) -> usize {
+        match self {
+            Self::Log | Self::Events { .. } | Self::View { .. } | Self::Fold(_) => 1,
+            Self::Projection(projection) => projection.query.relation.width(),
+            Self::Join(join) => join.left.relation.width() + join.right.relation.width(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Projection {
+    pub name: String,
+    pub columns: Vec<(String, Type)>,
+    /// Without an order: its rows are all kept.
+    pub query: Select,
+}
+
+/// One row per value of `keys`, or per session of it, folded in the rows' order. Its columns
+/// are `k0` and on for the keys, `a0` and on for the aggregates, and [`WINDOWSTART`].
+#[derive(Debug, Clone)]
+pub struct Fold {
+    pub relation: Relation,
+    pub filter: Option<Expr>,
+    /// Empty for one group of everything, which is there even with nothing in it.
+    pub keys: Vec<Expr>,
+    pub aggregates: Vec<Aggregate>,
+    /// The longest gap inside a session, in seconds.
+    pub session: Option<u32>,
+}
+
+pub const WINDOWSTART: &str = "windowstart";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Aggregate {
+    pub function: Folder,
+    /// The one argument, or for [`Folder::Defined`] each column that its step reads.
+    pub args: Vec<(String, Expr)>,
+    pub ty: Type,
+}
+
+/// How an aggregate takes in one more row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Folder {
+    Builtin(Builtin),
+    /// Made by `CREATE AGGREGATE`.
+    Defined(Arc<crate::catalog::Aggregate>),
+}
+
+/// Pairs of rows for which every pair of `on` is equal. Its columns are those of both sides,
+/// `l.` or `r.` before their keys.
+#[derive(Debug, Clone)]
+pub struct Join {
+    pub left: Side,
+    pub right: Side,
+    /// Keeps a row on the left that matches nothing.
+    pub is_left: bool,
+    pub on: Vec<(Expr, Expr)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Side {
+    pub relation: Relation,
+    /// The keys of its columns.
+    pub columns: Vec<(String, Type)>,
 }
 
 /// A read-only `system.*` view.
@@ -55,22 +149,26 @@ pub enum Relation {
 pub enum View {
     /// One row per listener.
     McpServers,
+    Events,
     TargetTypes,
     Targets,
     Subscriptions,
     /// One row per key of each subscription.
     Keys,
+    Projections,
 }
 
 const TEXTS: Type = Type::Array(crate::types::Scalar::Text);
 
 impl View {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::McpServers,
+        Self::Events,
         Self::TargetTypes,
         Self::Targets,
         Self::Subscriptions,
         Self::Keys,
+        Self::Projections,
     ];
 
     pub fn name(self) -> &'static str {
@@ -80,6 +178,8 @@ impl View {
             Self::Targets => "system.targets",
             Self::Subscriptions => "system.subscriptions",
             Self::Keys => "system.keys",
+            Self::Events => "system.events",
+            Self::Projections => "system.projections",
         }
     }
 
@@ -93,6 +193,20 @@ impl View {
                 ("status", Type::Text),
                 ("error", Type::Text),
                 ("last_gap", Type::Timestamptz),
+            ],
+            Self::Events => &[
+                ("name", Type::Text),
+                ("version", Type::Int),
+                ("definition", Type::Text),
+            ],
+            Self::Projections => &[
+                ("name", Type::Text),
+                ("version", Type::Int),
+                ("query", Type::Text),
+                ("position", Type::BigInt),
+                ("lag", Type::BigInt),
+                ("status", Type::Text),
+                ("error", Type::Text),
             ],
             Self::TargetTypes => &[
                 ("name", Type::Text),
@@ -189,6 +303,47 @@ impl Expr {
     pub fn column(key: impl Into<String>, ty: Type) -> Self {
         Self::new(ExprKind::Column(key.into()), ty)
     }
+
+    /// Calls `visit` on the key and type of every column it reads.
+    pub fn columns(&mut self, visit: &mut impl FnMut(&mut String, Type)) {
+        match &mut *self.kind {
+            ExprKind::Column(key) => visit(key, self.ty),
+            ExprKind::Const(_) => {}
+            ExprKind::Not(inner)
+            | ExprKind::Negate(inner)
+            | ExprKind::Cast(inner)
+            | ExprKind::ToJsonb(inner)
+            | ExprKind::IsNull { expr: inner, .. } => inner.columns(visit),
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::EqAny {
+                expr: left,
+                array: right,
+            }
+            | ExprKind::JsonbSet {
+                target: left,
+                value: right,
+                ..
+            } => {
+                left.columns(visit);
+                right.columns(visit);
+            }
+            ExprKind::In { expr, list, .. } => {
+                expr.columns(visit);
+                list.iter_mut().for_each(|item| item.columns(visit));
+            }
+            ExprKind::Case {
+                branches,
+                otherwise,
+            } => {
+                for (when, then) in branches {
+                    when.columns(visit);
+                    then.columns(visit);
+                }
+                otherwise.columns(visit);
+            }
+            ExprKind::Coalesce(args) => args.iter_mut().for_each(|arg| arg.columns(visit)),
+        }
+    }
 }
 
 /// Operands already have matching types: the binder adds a `Cast` wherever they don't.
@@ -224,6 +379,12 @@ pub enum ExprKind {
     },
     Cast(Expr),
     Coalesce(Vec<Expr>),
+    JsonbSet {
+        target: Expr,
+        path: Vec<String>,
+        value: Expr,
+    },
+    ToJsonb(Expr),
 }
 
 /// A bound INSERT: each row is the event's payload plus the writer's system columns.

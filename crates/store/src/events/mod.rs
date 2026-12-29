@@ -35,7 +35,7 @@ pub(crate) async fn create_table(client: &mut ClientWrapper) -> Result<()> {
     Ok(())
 }
 
-async fn lock(tx: &Transaction<'_>) -> Result<()> {
+pub(crate) async fn lock(tx: &Transaction<'_>) -> Result<()> {
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&WRITER_LOCK])
         .await?;
     Ok(())

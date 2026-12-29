@@ -57,6 +57,7 @@ async fn main() -> Result<()> {
     };
     let store = Arc::new(store);
     tokio::spawn(switchboard_server::expire_leases(store.clone()));
+    tokio::spawn(switchboard_server::project(store.clone()));
     let listeners = Arc::new(Listeners::new(store, config));
     tokio::spawn(listeners.clone().run());
     let stopping = CancellationToken::new();

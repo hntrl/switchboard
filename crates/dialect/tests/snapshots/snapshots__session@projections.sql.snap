@@ -1,0 +1,255 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: output
+input_file: crates/dialect/tests/inputs/session/projections.sql
+---
+CREATE EVENT github.pr.opened VERSION 1 (repo TEXT, number INT, state TEXT, labels TEXT[], extra JSONB);
+CREATE EVENT github.pr.merged VERSION 1 (repo TEXT, number INT, state TEXT);
+CREATE EVENT agent.t.triaged VERSION 1 (repo TEXT, number BIGINT, severity TEXT);
+=> CREATE EVENT github.pr.opened VERSION 1 (repo TEXT, number INT, state TEXT, labels TEXT[], extra JSONB);
+CREATE EVENT github.pr.merged VERSION 1 (repo TEXT, number INT, state TEXT);
+CREATE EVENT agent.t.triaged VERSION 1 (repo TEXT, number BIGINT, severity TEXT)
+
+CREATE PROJECTION prs AS SELECT repo, number, LATEST_BY_POSITION(_event) AS last_event, collect_set(state) AS states FROM github.pr.* GROUP BY repo, number
+=> CREATE PROJECTION prs AS SELECT repo, number, latest_by_position(_event) AS last_event, collect_set(state) AS states FROM github.pr.* GROUP BY repo, number
+
+CREATE PROJECTION prs AS SELECT * FROM log
+=> error: 1:19: the projection `prs` already exists
+hint: `ALTER PROJECTION prs AS SELECT …` changes it
+
+CREATE PROJECTION open_prs AS SELECT p.repo, p.number, t.severity FROM prs p LEFT JOIN agent.t.triaged t ON p.repo = t.repo AND t.number = p.number WHERE p.last_event <> 'github.pr.merged'
+=> CREATE PROJECTION open_prs AS SELECT p.repo, p.number, t.severity FROM prs AS p LEFT JOIN agent.t.triaged AS t ON (p.repo = t.repo) AND (t.number = p.number) WHERE p.last_event <> 'github.pr.merged'
+
+SELECT * FROM prs WHERE number = 1 ORDER BY number
+=> SELECT * FROM prs WHERE number = 1 ORDER BY number
+
+SELECT _sources, last_event FROM prs AS OF POSITION 4
+=> SELECT _sources, last_event FROM prs AS OF POSITION 4
+
+SELECT repo, count(*) AS n, max(number) AS most FROM prs GROUP BY repo ORDER BY count(*) DESC
+=> SELECT repo, count(*) AS n, max(number) AS most FROM prs GROUP BY repo ORDER BY count(*) DESC
+
+SELECT count(*) AS n FROM log
+=> SELECT count(*) AS n FROM log
+
+SELECT lower(repo) AS r FROM prs
+=> error: 1:8: `lower()` isn't supported
+hint: the functions are `coalesce`, `jsonb_set`, `to_jsonb`, and the aggregates `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set`
+
+SELECT cuont(*) AS n FROM log
+=> error: 1:8: `cuont()` isn't supported
+hint: did you mean `count`?
+
+SELECT repo, number FROM github.pr.opened GROUP BY repo
+=> error: 1:14: `number` isn't in GROUP BY, so a group has many of it
+hint: add it to GROUP BY, or fold it: `LATEST_BY_POSITION(number)`
+
+SELECT * FROM github.pr.opened GROUP BY repo
+=> error: `*` can't be grouped
+hint: name the columns in GROUP BY, and fold the others
+
+SELECT repo FROM github.pr.opened WHERE count(*) > 1
+=> error: 1:41: the aggregate `count()` can't go here
+hint: aggregates go in SELECT and ORDER BY, and not inside each other
+
+SELECT max(count(*)) AS n FROM github.pr.opened
+=> error: 1:12: the aggregate `count()` can't go here
+hint: aggregates go in SELECT and ORDER BY, and not inside each other
+
+SELECT sum(repo) AS n FROM github.pr.opened
+=> error: 1:12: `sum` needs numbers, got TEXT
+
+SELECT collect_list(_occurred_at) AS n FROM github.pr.opened
+=> error: 1:21: `collect_list` needs text, numbers or booleans, got TIMESTAMPTZ
+
+SELECT latest_by_position(repo) AS n FROM prs
+=> error: 1:8: `latest_by_position` folds events in `_position` order, and these rows have none
+hint: group the events themselves
+
+SELECT repo AS r, count(*) AS n FROM github.pr.opened GROUP BY r
+=> SELECT repo AS r, count(*) AS n FROM github.pr.opened GROUP BY r
+
+SELECT count(*) AS n FROM github.pr.opened GROUP BY 1
+=> error: 1:53: GROUP BY needs a column, not a constant
+
+SELECT repo FROM github.pr.opened HAVING count(*) > 1
+=> error: 1:35: `HAVING` isn't supported
+hint: make it a projection, and filter that with WHERE
+
+SELECT * FROM prs p JOIN agent.t.triaged t ON p.repo = t.repo
+=> error: `*` can't be used with a JOIN
+hint: name the columns you need
+
+SELECT repo FROM prs p JOIN agent.t.triaged t ON p.repo = t.repo
+=> error: 1:8: both sides of the JOIN have a column `repo`
+hint: say which, with the side's alias before it
+
+SELECT p.repo FROM prs p JOIN agent.t.triaged t ON p.repo = t.repo OR p.number = t.number
+=> error: 1:52: ON takes only `=` between the two sides, joined by AND
+hint: write `a.x = b.x AND a.y = b.y`, and any other condition in WHERE
+
+SELECT p.repo FROM prs p JOIN agent.t.triaged t ON p.repo = 'x'
+=> error: 1:52: ON takes only `=` between the two sides, joined by AND
+hint: write `a.x = b.x AND a.y = b.y`, and any other condition in WHERE
+
+SELECT prs.repo FROM prs JOIN prs ON prs.repo = prs.repo
+=> error: 1:38: both sides of the JOIN are `prs`
+hint: give each its own alias
+
+SELECT a.repo FROM prs a JOIN prs b ON a.repo = b.repo JOIN prs c ON a.repo = c.repo
+=> error: 1:56: a query has one JOIN
+hint: make the first one a projection, and join that
+
+SELECT p.repo FROM prs p RIGHT JOIN agent.t.triaged t ON p.repo = t.repo
+=> error: 1:26: this kind of join isn't supported
+hint: use `JOIN … ON` or `LEFT JOIN … ON`
+
+SELECT p.name FROM system.keys p JOIN prs ON p.key = prs.repo
+=> error: `system.keys` can't be joined
+
+SELECT status, count(*) AS n FROM system.keys GROUP BY status
+=> error: `system.keys` can't be grouped
+
+SELECT * FROM system.keys AS OF POSITION 3
+=> error: `system.keys` shows only how things are now
+hint: the log has the changes: `SELECT * FROM system.subscription.*`
+
+SELECT * FROM prs, github.pr.opened
+=> error: 1:15: `prs` is a projection: read it alone, without a version
+hint: to put two together, use `JOIN … ON`
+
+SELECT * FROM prz
+=> error: 1:15: there's no projection `prz`
+hint: did you mean `prs`?
+
+SELECT * FROM nothing_like_it
+=> error: 1:15: there's no projection `nothing_like_it`
+hint: an event's name has a dot in it, such as `github.push`
+
+SELECT repo, WINDOWSTART AS started, count(*) AS n FROM github.pr.opened WINDOW SESSION (5 MINUTES) GROUP BY repo
+=> SELECT repo, windowstart AS started, count(*) AS n FROM github.pr.opened WINDOW SESSION (300 SECONDS) GROUP BY repo
+
+SELECT repo, count(*) AS n FROM prs WINDOW SESSION (5 MINUTES) GROUP BY repo
+=> error: WINDOW SESSION goes by when events happened, so it reads events
+
+SELECT repo, count(*) AS n FROM github.pr.opened WINDOW TUMBLING (5 MINUTES) GROUP BY repo
+=> error: 1:57: expected SESSION, found `TUMBLING`
+hint: session windows are the only kind: `WINDOW SESSION (30 MINUTES)`
+
+CREATE PROJECTION p AS SELECT * FROM prs ORDER BY number
+=> error: 1:42: a projection's rows have no order, and it keeps them all
+hint: write `ORDER BY` and `LIMIT` where you read it
+
+CREATE PROJECTION p AS SELECT * FROM prs PARTITION BY number
+=> error: 1:42: a projection has no `PARTITION BY`: only subscriptions have keys
+hint: `GROUP BY` names its rows
+
+CREATE PROJECTION p AS SELECT * FROM prs AS OF POSITION 4
+=> error: 1:42: a projection reads the whole log as it grows
+hint: write `AS OF POSITION` and `MIN_POSITION` where you read it
+
+CREATE PROJECTION p AS SELECT repo, count(*) AS n FROM prs GROUP BY repo
+=> error: a projection's GROUP BY folds events, which never change once they're in
+hint: group the events in one projection, and join that in another
+
+CREATE PROJECTION p AS SELECT repo AS _repo FROM prs
+=> error: 1:31: a projection can't name a column `_repo`
+hint: every row gets its own `_sources`, and other names with `_` are the layer's
+
+CREATE PROJECTION p AS SELECT * FROM system.keys
+=> error: a projection reads events and projections, and `system.keys` is a view
+
+CREATE PROJECTION log AS SELECT * FROM prs
+=> error: 1:19: a projection can't be named `"log"`
+
+CREATE PROJECTION copy AS SELECT * FROM prs
+=> CREATE PROJECTION "copy" AS SELECT * FROM prs
+
+ALTER PROJECTION prs AS SELECT * FROM copy
+=> error: 1:18: the projection `prs` would read itself
+
+ALTER PROJECTION prs AS SELECT number, count(*) AS n FROM github.pr.* GROUP BY number
+=> error: this would break the projection `open_prs`: there's no column `repo`
+hint: alter or drop the projection first
+
+DROP PROJECTION prs
+=> error: 1:17: the projection `copy` uses the projection `prs`
+
+DROP EVENT agent.t.triaged
+=> error: this would break the projection `open_prs`: there's no event `agent.t.triaged`
+hint: alter or drop the projection first
+
+ALTER PROJECTION prz AS SELECT * FROM log
+=> error: 1:18: there's no projection `prz`
+hint: did you mean `prs`?
+
+CREATE SUBSCRIPTION s AS SELECT * FROM prs DELIVER TO t
+=> error: a subscription reads events, and `prs` is a projection
+
+DROP SUBSCRIPTION prs
+=> error: 1:19: `prs` is a projection, and only subscriptions have keys
+
+CREATE AGGREGATE life(e github.pr.*) (STATE = jsonb, INIT = '{"status": "none"}', STEP = $$ CASE e._event WHEN 'github.pr.opened' THEN jsonb_set(state, '{status}', '"open"') WHEN 'github.pr.merged' THEN jsonb_set(state, '{state}', to_jsonb(e.state)) ELSE state END $$)
+=> CREATE AGGREGATE life(e github.pr.*) (STATE = JSONB, INIT = '{"status": "none"}', STEP = 'CASE e._event WHEN ''github.pr.opened'' THEN jsonb_set(state, ''{status}'', ''"open"'') WHEN ''github.pr.merged'' THEN jsonb_set(state, ''{state}'', to_jsonb(e.state)) ELSE state END')
+
+CREATE AGGREGATE life(e github.pr.*) (STATE = INT, INIT = 0, STEP = 'state + 1')
+=> error: 1:18: the aggregate `life` already exists
+hint: create it under another name
+
+CREATE AGGREGATE count(e github.pr.*) (STATE = INT, INIT = 0, STEP = 'state + 1')
+=> error: 1:18: the aggregate `count` already exists
+hint: create it under another name
+
+CREATE AGGREGATE tally(e github.pr.*) (STATE = INT, INIT = 'x', STEP = 'state + 1')
+=> error: 1:18: INIT is INT: expected INT, got a string
+
+CREATE AGGREGATE tally(e github.pr.*) (STATE = INT, INIT = 0, STEP = 'state + ')
+=> error: 1:70: in STEP, expected an expression, found the end
+
+CREATE AGGREGATE tally(e github.pr.*) (STATE = INT, INIT = 0, STEP = 'e.repo')
+=> error: 1:18: in STEP, expected INT, got TEXT
+hint: cast it: `(…)::INT`
+
+CREATE AGGREGATE tally(e github.pr.*) (STATE = JSONB, INIT = '{}', STEP = $$ jsonb_set(state, 'a', e.repo) $$)
+=> error: 1:18: in STEP, 'a' isn't a path: write '{status}', or '{a,b}' for `b` inside `a`
+
+CREATE AGGREGATE tally(e github.pr.*) (STATE = JSONB, INIT = '{}', STEP = $$ jsonb_set(state, '{a}', e.repo) $$)
+=> error: 1:18: in STEP, expected JSONB, got TEXT
+hint: make it JSONB with `to_jsonb(…)`
+
+SELECT repo, life(*) AS life FROM github.pr.opened GROUP BY repo
+=> SELECT repo, life(*) AS life FROM github.pr.opened GROUP BY repo
+
+SELECT repo, life(number) AS life FROM github.pr.opened GROUP BY repo
+=> error: 1:14: `life` folds whole events
+hint: write `life(*)`
+
+SELECT life(*) AS life FROM agent.t.triaged
+=> error: 1:8: `life` can't fold these events: there's no `state`
+
+SELECT life(*) AS life FROM prs
+=> error: 1:8: `life` folds events in `_position` order, and these rows have none
+hint: group the events themselves
+
+ALTER EVENT github.pr.opened ADD VERSION 2 (repo TEXT, number INT, state INT) UPCAST FROM 1 AS SELECT repo, number, 1 AS state
+=> error: this would break the aggregate `life`: in STEP, there's no column `state`
+
+ALTER AGGREGATE life
+=> error: 1:1: `ALTER AGGREGATE` isn't supported
+hint: create another one under a new name
+
+DROP PROJECTION open_prs; DROP PROJECTION copy; DROP PROJECTION prs
+=> DROP PROJECTION open_prs;
+DROP PROJECTION "copy";
+DROP PROJECTION prs
+
+CREATE SUBSCRIPTION s AS SELECT * FROM log GROUP BY repo DELIVER TO t
+=> error: 1:44: `GROUP BY` isn't a clause of a subscription
+hint: the key is `PARTITION BY column, …`
+
+SHOW PROJECTIONS; SHOW EVENTS
+=> SELECT * FROM system.projections;
+SELECT * FROM system.events
+
+SHOW EVENT
+=> error: 1:6: expected EVENTS, TARGETS, TARGET TYPES, SUBSCRIPTIONS, KEYS, PROJECTIONS or MCP SERVERS, found `EVENT`

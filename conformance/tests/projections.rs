@@ -1,0 +1,220 @@
+//! What a projector does while the log is ahead of it: rebuilds, failures and reads at more
+//! than one position.
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use switchboard_conformance::{DATABASE_URL, fresh_store};
+use switchboard_dialect::parse;
+use switchboard_store::{Error, Outcome, Store};
+
+const EVENTS: &str = "
+    CREATE EVENT job.done VERSION 1 (name TEXT, minutes TEXT);
+    INSERT INTO job.done (name, minutes) VALUES ('a', '1'), ('b', '2'), ('a', '3');";
+
+async fn log(database: &str) -> Store {
+    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
+    let store = fresh_store(&url, database).await.expect("a log");
+    run(&store, EVENTS).await.expect("runs");
+    store
+}
+
+/// The rows of the last of `sql`'s statements.
+async fn run(store: &Store, sql: &str) -> Result<Value, Error> {
+    let mut last = Value::Null;
+    for statement in parse(sql).expect("parses") {
+        if let Outcome::Rows { rows, .. } = store.execute("test", &statement).await? {
+            let rows = rows.into_iter().map(|row| row.into_values().collect());
+            last = Value::Array(rows.collect());
+        }
+    }
+    Ok(last)
+}
+
+async fn catch_up(store: &Store) {
+    while store.project().await.expect("moves on") {}
+}
+
+#[tokio::test]
+async fn an_altered_projection_is_read_as_it_was_until_the_new_one_catches_up() {
+    let store = log("swb_projection_rebuild").await;
+    let create = "CREATE PROJECTION jobs AS SELECT name, count(*) AS n FROM job.done GROUP BY name";
+    run(&store, create).await.expect("creates");
+    catch_up(&store).await;
+    // More than the new one reads at once.
+    for _ in 0..5 {
+        let rows = vec!["('c', '4')"; 50].join(", ");
+        let insert = format!("INSERT INTO job.done (name, minutes) VALUES {rows}");
+        run(&store, &insert).await.expect("inserts");
+    }
+    catch_up(&store).await;
+    run(
+        &store,
+        "ALTER PROJECTION jobs AS SELECT minutes, count(*) AS n FROM job.done GROUP BY minutes",
+    )
+    .await
+    .expect("alters");
+    assert!(store.project().await.expect("moves on"));
+    let status = "SELECT version, status FROM system.projections";
+    let rebuilding = run(&store, status).await.expect("reads");
+    assert_eq!(rebuilding, json!([[2, "rebuilding"]]));
+    let rows = run(&store, "SELECT name, n FROM jobs").await;
+    assert_eq!(
+        rows.expect("reads"),
+        json!([["a", 2], ["b", 1], ["c", 250]])
+    );
+    // The rest of the change's own caller waits for it.
+    let rows = run(
+        &store,
+        "SELECT minutes, n FROM jobs WITH (MIN_POSITION = 256)",
+    )
+    .await;
+    let after = json!([["1", 1], ["2", 1], ["3", 1], ["4", 250]]);
+    assert_eq!(rows.expect("reads"), after);
+    let running = run(&store, status).await.expect("reads");
+    assert_eq!(running, json!([[2, "running"]]));
+}
+
+#[tokio::test]
+async fn an_event_the_query_fails_on_stops_the_projection() {
+    let store = log("swb_projection_stops").await;
+    let query = "SELECT name, sum(minutes::INT) AS total FROM job.done GROUP BY name";
+    run(&store, &format!("CREATE PROJECTION totals AS {query}"))
+        .await
+        .expect("creates");
+    let bad = "INSERT INTO job.done (name, minutes) VALUES ('a', '5'), ('b', 'long'), ('a', '7')";
+    run(&store, bad).await.expect("inserts");
+    catch_up(&store).await;
+    let status = "SELECT position, lag, status, error FROM system.projections";
+    let stopped = run(&store, status).await.expect("reads");
+    let error = "at the event 7: invalid input syntax for type integer: \"long\"";
+    assert_eq!(stopped, json!([[6, 2, "stopped", error]]));
+    // It still has everything before that.
+    let rows = run(&store, "SELECT name, total FROM totals").await;
+    assert_eq!(rows.expect("reads"), json!([["a", 9], ["b", 2]]));
+    let waited = run(&store, "SELECT * FROM totals WITH (MIN_POSITION = 8)").await;
+    let Err(Error::Rejected(problem)) = waited else {
+        panic!("{waited:?}");
+    };
+    assert!(problem.message.contains("`totals` stopped: at the event 7"));
+
+    let fixed = query.replace("GROUP", "WHERE minutes <> 'long' GROUP");
+    run(&store, &format!("ALTER PROJECTION totals AS {fixed}"))
+        .await
+        .expect("alters");
+    catch_up(&store).await;
+    let running = run(&store, status).await.expect("reads");
+    assert_eq!(running, json!([[9, 0, "running", null]]));
+    let rows = run(&store, "SELECT name, total FROM totals").await;
+    assert_eq!(rows.expect("reads"), json!([["a", 16], ["b", 2]]));
+}
+
+#[tokio::test]
+async fn one_query_reads_everything_at_one_position() {
+    let store = log("swb_projection_positions").await;
+    let count = "SELECT count(*) AS n FROM job.done";
+    run(&store, &format!("CREATE PROJECTION ahead AS {count}"))
+        .await
+        .expect("creates");
+    run(&store, &format!("CREATE PROJECTION behind AS {count}"))
+        .await
+        .expect("creates");
+    catch_up(&store).await;
+    let insert = "INSERT INTO job.done (name) VALUES ('d')";
+    run(&store, insert).await.expect("inserts");
+    // Moves only this one on.
+    let ahead = run(&store, "SELECT n FROM ahead WITH (MIN_POSITION = 7)").await;
+    assert_eq!(ahead.expect("reads"), json!([[4]]));
+    let both = "SELECT a.n, b.n AS m FROM ahead a JOIN behind b ON a.n = b.n";
+    assert_eq!(run(&store, both).await.expect("reads"), json!([[3, 3]]));
+    let events = "SELECT count(*) AS n FROM job.done e JOIN behind b ON e.name <> '' = (b.n > 0)";
+    let events = run(&store, events).await.expect("reads");
+    assert_eq!(events, json!([[3]]));
+}
+
+#[tokio::test]
+async fn a_new_event_type_leaves_a_projection_where_it_is() {
+    let store = log("swb_projection_types").await;
+    run(
+        &store,
+        "CREATE PROJECTION jobs AS SELECT _event, name FROM job.*",
+    )
+    .await
+    .expect("creates");
+    catch_up(&store).await;
+    run(&store, "CREATE EVENT job.failed VERSION 1 (name TEXT)")
+        .await
+        .expect("creates");
+    let status = run(&store, "SELECT position, status FROM system.projections").await;
+    assert_eq!(status.expect("reads"), json!([[5, "running"]]));
+    run(&store, "INSERT INTO job.failed (name) VALUES ('z')")
+        .await
+        .expect("inserts");
+    catch_up(&store).await;
+    let rows = run(&store, "SELECT name FROM jobs WHERE _event = 'job.failed'").await;
+    assert_eq!(rows.expect("reads"), json!([["z"]]));
+}
+
+#[tokio::test]
+async fn projectors_can_share_the_work() {
+    let store = Arc::new(log("swb_projection_shared").await);
+    run(
+        &store,
+        "CREATE PROJECTION jobs AS SELECT name, count(*) AS n FROM job.done GROUP BY name",
+    )
+    .await
+    .expect("creates");
+    let projectors: Vec<_> = (0..4)
+        .map(|_| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                for _ in 0..20 {
+                    store.project().await.expect("moves on");
+                }
+            })
+        })
+        .collect();
+    for n in 0..30 {
+        let insert = format!("INSERT INTO job.done (name) VALUES ('{}')", n % 3);
+        run(&store, &insert).await.expect("inserts");
+    }
+    for projector in projectors {
+        projector.await.expect("ends");
+    }
+    let rows = run(&store, "SELECT name, n FROM jobs WITH (MIN_POSITION = 35)").await;
+    let expected = json!([["a", 2], ["b", 1], ["0", 10], ["1", 10], ["2", 10]]);
+    assert_eq!(rows.expect("reads"), expected);
+}
+
+#[tokio::test]
+async fn the_projector_follows_the_log_and_other_processes() {
+    let store = Arc::new(log("swb_projection_loop").await);
+    let create = "CREATE PROJECTION jobs AS SELECT count(*) AS n FROM job.done";
+    run(&store, create).await.expect("creates");
+    let projector = tokio::spawn(switchboard_server::project(store.clone()));
+    let reaches = async |n: i64| {
+        let reached = async {
+            while run(&store, "SELECT n FROM jobs").await.expect("reads") != json!([[n]]) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), reached)
+            .await
+            .expect("catches up");
+    };
+    reaches(3).await;
+    run(&store, "INSERT INTO job.done (name) VALUES ('d')")
+        .await
+        .expect("inserts");
+    reaches(4).await;
+    // One that this store doesn't hear about.
+    let url = std::env::var(DATABASE_URL).expect("set");
+    let mut config: tokio_postgres::Config = url.parse().expect("a URL");
+    config.dbname("swb_projection_loop");
+    let other = Store::connect(config).await.expect("connects");
+    run(&other, "INSERT INTO job.done (name) VALUES ('e')")
+        .await
+        .expect("inserts");
+    reaches(5).await;
+    projector.abort();
+}

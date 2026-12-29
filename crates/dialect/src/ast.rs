@@ -98,8 +98,34 @@ pub enum Statement {
         key: String,
         position: u64,
     },
+    CreateProjection {
+        projection: Name,
+        query: Select,
+    },
+    /// `ALTER PROJECTION … AS SELECT`: the whole query again.
+    AlterProjection {
+        projection: Name,
+        query: Select,
+    },
+    DropProjection {
+        projection: Name,
+    },
+    CreateAggregate(Aggregate),
     Insert(Insert),
     Select(Select),
+}
+
+/// `CREATE AGGREGATE name(row source, …) (STATE = …, INIT = …, STEP = …)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Aggregate {
+    pub name: Name,
+    /// What `STEP` calls the event.
+    pub row: Name,
+    pub from: Vec<Source>,
+    pub state: Type,
+    pub init: InsertValue,
+    /// The next state, from `state` and the event.
+    pub step: Expr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -197,15 +223,39 @@ pub enum InsertValue {
     Array(Vec<Literal>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Select {
     pub items: Vec<SelectItem>,
     /// More than one source is their union, not a join.
     pub from: Vec<Source>,
     pub alias: Option<Name>,
+    pub join: Option<Join>,
+    pub as_of: Option<u64>,
+    /// `WITH (MIN_POSITION = n)`
+    pub min_position: Option<u64>,
+    /// `WINDOW SESSION (…)`: the longest gap inside a session, in seconds.
+    pub session: Option<u32>,
     pub filter: Option<Expr>,
+    pub group_by: Vec<Expr>,
     pub order_by: Vec<OrderBy>,
     pub limit: Option<u64>,
+}
+
+impl Select {
+    pub fn sources(&self) -> impl Iterator<Item = &Source> {
+        self.from
+            .iter()
+            .chain(self.join.iter().map(|join| &join.source))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Join {
+    /// `LEFT JOIN`
+    pub is_left: bool,
+    pub source: Source,
+    pub alias: Option<Name>,
+    pub on: Expr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -218,7 +268,7 @@ pub enum SelectItem {
 pub enum Source {
     /// `log`: every event.
     Log,
-    /// `x`, or `x@1`.
+    /// `x`, or `x@1`. Without a dot in its name, it's a projection.
     Event { name: Name, version: Option<u32> },
     /// `github.*`; the name leaves out the `.*`.
     Prefix(Name),
@@ -310,6 +360,86 @@ pub enum ExprKind {
         function: Function,
         args: Vec<Expr>,
     },
+    /// A call of any other name: an aggregate, if there is one.
+    Aggregate {
+        name: Name,
+        /// `None` for `*`.
+        arg: Option<Expr>,
+    },
+}
+
+impl Expr {
+    /// The expressions directly inside this one.
+    pub fn children(&self) -> Vec<&Expr> {
+        match &*self.kind {
+            ExprKind::Column { .. }
+            | ExprKind::Literal(_)
+            | ExprKind::Aggregate { arg: None, .. } => Vec::new(),
+            ExprKind::Not(inner)
+            | ExprKind::Negate(inner)
+            | ExprKind::IsNull { expr: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Aggregate {
+                arg: Some(inner), ..
+            } => vec![inner],
+            ExprKind::Binary { left, right, .. } => vec![left, right],
+            ExprKind::EqAny { expr, array } => vec![expr, array],
+            ExprKind::In { expr, list, .. } => std::iter::once(expr).chain(list).collect(),
+            ExprKind::Case {
+                operand,
+                branches,
+                otherwise,
+            } => {
+                let branches = branches.iter().flat_map(|(when, then)| [when, then]);
+                operand.iter().chain(branches).chain(otherwise).collect()
+            }
+            ExprKind::Call { args, .. } => args.iter().collect(),
+        }
+    }
+
+    /// [`Self::children`], in the same order.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match &mut *self.kind {
+            ExprKind::Column { .. }
+            | ExprKind::Literal(_)
+            | ExprKind::Aggregate { arg: None, .. } => Vec::new(),
+            ExprKind::Not(inner)
+            | ExprKind::Negate(inner)
+            | ExprKind::IsNull { expr: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Aggregate {
+                arg: Some(inner), ..
+            } => vec![inner],
+            ExprKind::Binary { left, right, .. } => vec![left, right],
+            ExprKind::EqAny { expr, array } => vec![expr, array],
+            ExprKind::In { expr, list, .. } => std::iter::once(expr).chain(list).collect(),
+            ExprKind::Case {
+                operand,
+                branches,
+                otherwise,
+            } => {
+                let branches = branches.iter_mut().flat_map(|(when, then)| [when, then]);
+                operand
+                    .iter_mut()
+                    .chain(branches)
+                    .chain(otherwise)
+                    .collect()
+            }
+            ExprKind::Call { args, .. } => args.iter_mut().collect(),
+        }
+    }
+
+    /// The names of the aggregates it calls.
+    pub fn aggregates(&self) -> Vec<&Name> {
+        let own = match &*self.kind {
+            ExprKind::Aggregate { name, .. } => Some(name),
+            _ => None,
+        };
+        let children = self.children().into_iter();
+        own.into_iter()
+            .chain(children.flat_map(Self::aggregates))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,14 +489,58 @@ impl BinaryOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Function {
     Coalesce,
+    JsonbSet,
+    ToJsonb,
 }
 
 impl Function {
-    pub const ALL: &[Self] = &[Self::Coalesce];
+    pub const ALL: &[Self] = &[Self::Coalesce, Self::JsonbSet, Self::ToJsonb];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Coalesce => "coalesce",
+            Self::JsonbSet => "jsonb_set",
+            Self::ToJsonb => "to_jsonb",
         }
+    }
+}
+
+/// The aggregates that are built in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    Count,
+    Sum,
+    Min,
+    Max,
+    LatestByPosition,
+    CollectList,
+    CollectSet,
+}
+
+impl Builtin {
+    pub const ALL: &[Self] = &[
+        Self::Count,
+        Self::Sum,
+        Self::Min,
+        Self::Max,
+        Self::LatestByPosition,
+        Self::CollectList,
+        Self::CollectSet,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Sum => "sum",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::LatestByPosition => "latest_by_position",
+            Self::CollectList => "collect_list",
+            Self::CollectSet => "collect_set",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|known| known.name() == name)
     }
 }

@@ -6,6 +6,7 @@ use std::fmt::{self, Display, Formatter, Write};
 use sqlparser::keywords::ALL_KEYWORDS;
 
 use crate::ast::*;
+use crate::catalog::EventType;
 
 impl Display for Statement {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -98,6 +99,16 @@ impl Display for Statement {
                 let subscription = resource(subscription);
                 write!(f, "SKIP EVENT {subscription} {} AT {position}", string(key))
             }
+            Self::CreateProjection { projection, query } => {
+                write!(f, "CREATE PROJECTION {} AS {query}", resource(projection))
+            }
+            Self::AlterProjection { projection, query } => {
+                write!(f, "ALTER PROJECTION {} AS {query}", resource(projection))
+            }
+            Self::DropProjection { projection } => {
+                write!(f, "DROP PROJECTION {}", resource(projection))
+            }
+            Self::CreateAggregate(aggregate) => write!(f, "CREATE AGGREGATE {aggregate}"),
             Self::Insert(insert) => insert.fmt(f),
             Self::Select(select) => select.fmt(f),
         }
@@ -145,6 +156,21 @@ impl Display for OptionDef {
             Some(default) => write!(f, " DEFAULT {default}"),
             None => Ok(()),
         }
+    }
+}
+
+impl Display for Aggregate {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}({} {}) (STATE = {}, INIT = {}, STEP = {})",
+            resource(&self.name),
+            self.row,
+            list(&self.from),
+            self.state,
+            self.init,
+            string(&self.step.to_string())
+        )
     }
 }
 
@@ -198,6 +224,30 @@ impl Display for Schema {
     }
 }
 
+/// The CREATE EVENT that would make `event` as its latest version stands.
+pub(crate) fn definition(event: &EventType) -> String {
+    let version = event.latest();
+    let columns = version.columns.iter().map(|column| {
+        let not_null = if column.not_null { " NOT NULL" } else { "" };
+        let check = column.check.as_ref();
+        let check = check.map_or(String::new(), |check| format!(" CHECK ({})", check.text));
+        format!("{} {}{not_null}{check}", ident(&column.name), column.ty)
+    });
+    let unique = version.unique.iter().map(|columns| {
+        let columns: Vec<String> = columns.iter().map(|column| ident(column)).collect();
+        format!("UNIQUE ({})", list(&columns))
+    });
+    let elements: Vec<String> = columns.chain(unique).collect();
+    let description = version.description.as_ref();
+    let description = description.map_or(String::new(), |d| format!(" DESCRIPTION {}", string(d)));
+    format!(
+        "CREATE EVENT {} VERSION {} ({}){description}",
+        event_name(&event.name),
+        version.number,
+        list(&elements)
+    )
+}
+
 impl Display for Insert {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "INSERT INTO {}", event_name(&self.event.value))?;
@@ -229,8 +279,28 @@ impl Display for Select {
         if let Some(alias) = &self.alias {
             write!(f, " AS {alias}")?;
         }
+        if let Some(join) = &self.join {
+            let left = if join.is_left { "LEFT " } else { "" };
+            write!(f, " {left}JOIN {}", join.source)?;
+            if let Some(alias) = &join.alias {
+                write!(f, " AS {alias}")?;
+            }
+            write!(f, " ON {}", join.on)?;
+        }
+        if let Some(position) = self.as_of {
+            write!(f, " AS OF POSITION {position}")?;
+        }
+        if let Some(position) = self.min_position {
+            write!(f, " WITH (MIN_POSITION = {position})")?;
+        }
+        if let Some(seconds) = self.session {
+            write!(f, " WINDOW SESSION ({seconds} SECONDS)")?;
+        }
         if let Some(filter) = &self.filter {
             write!(f, " WHERE {filter}")?;
+        }
+        if !self.group_by.is_empty() {
+            write!(f, " GROUP BY {}", list(&self.group_by))?;
         }
         if !self.order_by.is_empty() {
             write!(f, " ORDER BY {}", list(&self.order_by))?;
@@ -359,6 +429,14 @@ impl Display for Expr {
             }
             ExprKind::Cast { expr, ty } => write!(f, "CAST({expr} AS {ty})"),
             ExprKind::Call { function, args } => write!(f, "{}({})", function.name(), list(args)),
+            ExprKind::Aggregate { name, arg } => {
+                let arg = arg.as_ref().map_or("*".to_owned(), Expr::to_string);
+                if Builtin::named(&name.value).is_some() {
+                    write!(f, "{}({arg})", name.value)
+                } else {
+                    write!(f, "{}({arg})", resource(name))
+                }
+            }
         }
     }
 }
@@ -383,7 +461,8 @@ fn operand(expr: &Expr) -> String {
         | ExprKind::Literal(_)
         | ExprKind::Case { .. }
         | ExprKind::Cast { .. }
-        | ExprKind::Call { .. } => expr.to_string(),
+        | ExprKind::Call { .. }
+        | ExprKind::Aggregate { .. } => expr.to_string(),
         _ => format!("({expr})"),
     }
 }

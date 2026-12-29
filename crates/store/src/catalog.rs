@@ -28,6 +28,11 @@ const SUBSCRIBED: &str = "system.subscription.created";
 const RESUBSCRIBED: &str = "system.subscription.altered";
 const UNSUBSCRIBED: &str = "system.subscription.dropped";
 
+const PROJECTED: &str = "system.projection.created";
+const REPROJECTED: &str = "system.projection.altered";
+const UNPROJECTED: &str = "system.projection.dropped";
+const AGGREGATE_CREATED: &str = "system.aggregate.created";
+
 const ALL: &[&str] = &[
     CREATED,
     ALTERED,
@@ -44,6 +49,10 @@ const ALL: &[&str] = &[
     SUBSCRIBED,
     RESUBSCRIBED,
     UNSUBSCRIBED,
+    PROJECTED,
+    REPROJECTED,
+    UNPROJECTED,
+    AGGREGATE_CREATED,
 ];
 
 /// The catalog as of a position.
@@ -132,6 +141,9 @@ impl Folded {
             UNSUBSCRIBED => self.catalog.check(&Statement::DropSubscription {
                 subscription: name(),
             })?,
+            UNPROJECTED => self
+                .catalog
+                .check(&Statement::DropProjection { projection: name() })?,
             _ => self.catalog.check(&parse(text("definition"))?.remove(0))?,
         };
         match &change {
@@ -235,6 +247,45 @@ pub fn delivery_event(
         _ => unreachable!("event records the others"),
     };
     Ok(Some((event, object(data))))
+}
+
+/// The catalog event for a change to a projection, or for a new aggregate.
+pub fn projection_event(change: &Change) -> Result<(&'static str, Map<String, Value>)> {
+    let (event, data) = match change {
+        Change::Projected(projection) => {
+            let name = Name::from(projection.name.as_str());
+            let query = projection.query.clone();
+            let is_new = projection.version == 1;
+            let statement = if is_new {
+                Statement::CreateProjection {
+                    projection: name,
+                    query,
+                }
+            } else {
+                Statement::AlterProjection {
+                    projection: name,
+                    query,
+                }
+            };
+            let data = json!({
+                "name": projection.name,
+                "version": projection.version,
+                "definition": definition(&statement)?,
+            });
+            (if is_new { PROJECTED } else { REPROJECTED }, data)
+        }
+        Change::DroppedProjection(old) => (UNPROJECTED, json!({ "name": old.name })),
+        Change::Aggregate(aggregate) => {
+            let statement = Statement::CreateAggregate(aggregate.definition.clone());
+            let data = json!({
+                "name": aggregate.name,
+                "definition": definition(&statement)?,
+            });
+            (AGGREGATE_CREATED, data)
+        }
+        _ => unreachable!("the others are recorded elsewhere"),
+    };
+    Ok((event, object(data)))
 }
 
 /// `statement` as text. Every later fold reads it back, so it has to say exactly what was

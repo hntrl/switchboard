@@ -125,7 +125,7 @@ impl Log {
     /// The position and key of every event that `subscription` matches.
     fn matches(&self, subscription: &bound::Subscription) -> Result<Vec<(usize, String)>> {
         let mut matches = Vec::new();
-        for row in self.relation(&subscription.query.relation)? {
+        for row in self.relation(&subscription.query.relation, self.events.len())? {
             let filter = subscription.query.filter.as_ref();
             if filter.map_or(Ok(Some(true)), |filter| holds(filter, &row))? != Some(true) {
                 continue;
@@ -178,7 +178,7 @@ impl Log {
     }
 
     /// The rows of `view`, given the part the catalog has.
-    pub(crate) fn view(&self, view: View, known: &[Vec<Const>]) -> Vec<Row> {
+    pub(crate) fn view(&self, view: View, known: &[Vec<Const>]) -> Result<Vec<Row>> {
         let text = |text: &str| Const::Text(text.to_owned());
         let int = |n: usize| Const::Int(n.try_into().expect("a short log"));
         let lag = |queue: &Queue| {
@@ -190,7 +190,19 @@ impl Log {
         };
         let mut rows: Vec<Vec<Const>> = known.to_vec();
         match view {
-            View::McpServers | View::TargetTypes => {}
+            View::McpServers | View::TargetTypes | View::Events => {}
+            View::Projections => {
+                let head = self.events.len();
+                for row in &mut rows {
+                    let Const::Text(name) = &row[0] else {
+                        unreachable!("a name is text");
+                    };
+                    // One that fails has stopped somewhere.
+                    let projection = self.catalog.projected(&name.as_str().into())?;
+                    self.projection(&projection, head)?;
+                    row.extend([int(head), Const::Int(0), text("running"), Const::Null]);
+                }
+            }
             View::Subscriptions => rows.iter_mut().for_each(|row| row.push(Const::Null)),
             View::Targets => {
                 for row in &mut rows {
@@ -218,8 +230,7 @@ impl Log {
             }
         }
         let columns = view.columns().iter().map(|(name, _)| (*name).to_owned());
-        rows.into_iter()
-            .map(|row| columns.clone().zip(row).collect())
-            .collect()
+        let rows = rows.into_iter();
+        Ok(rows.map(|row| columns.clone().zip(row).collect()).collect())
     }
 }

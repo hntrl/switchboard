@@ -1,46 +1,73 @@
 //! Resolves names against the catalog and types every expression.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{Map, Value as Json};
 
-use crate::ast::{self, BinaryOp, Function, InsertValue, Literal, SelectItem, Source};
+use crate::ast::{self, BinaryOp, Builtin, Function, InsertValue, Literal, SelectItem, Source};
 use crate::bound::{
-    Expr, ExprKind, Insert, OrderBy, Output, PAYLOAD, Read, Relation, Row, SYSTEM_COLUMNS, Select,
-    Subscription, View,
+    self, Expr, ExprKind, Fold, Folder, Insert, Join, OrderBy, Output, PAYLOAD, Read, Relation,
+    Row, SOURCES, SYSTEM_COLUMNS, Select, Side, Subscription, View, WINDOWSTART,
 };
-use crate::catalog::{Catalog, Column, Version, writable};
+use crate::catalog::{Aggregate, Catalog, Column, Version, writable};
 use crate::diagnostic::{Diagnostic, Location, Result};
+use crate::lower::no_function;
 use crate::print::{event_name, ident};
-use crate::types::{Const, Type};
+use crate::types::{Const, Scalar, Type};
 
 /// The columns an expression can use.
 pub(crate) struct Scope {
-    alias: Option<String>,
     columns: Vec<ScopeColumn>,
+    /// Set where there's a `GROUP BY`, or an aggregate without one. `columns` is empty then.
+    group: Option<Box<Group>>,
 }
 
+#[derive(Clone)]
 struct ScopeColumn {
+    /// The source's alias, or its name if it's a projection.
+    qualifier: Option<String>,
     name: String,
-    /// What the bound expression refers to: the name, except for the payload.
+    /// What the bound expression refers to: the name, except for the payload and in a join.
     key: String,
     ty: Type,
 }
 
+impl ScopeColumn {
+    fn new(name: &str, ty: Type) -> Self {
+        Self {
+            qualifier: None,
+            name: name.to_owned(),
+            key: name.to_owned(),
+            ty,
+        }
+    }
+}
+
+struct Group {
+    /// The rows that are grouped.
+    input: Scope,
+    keys: Vec<Expr>,
+    is_session: bool,
+    reads_events: bool,
+    defined: BTreeMap<String, Arc<Aggregate>>,
+    /// The aggregates bound so far.
+    aggregates: RefCell<Vec<bound::Aggregate>>,
+}
+
 impl Scope {
+    fn new(columns: Vec<ScopeColumn>) -> Self {
+        Self {
+            columns,
+            group: None,
+        }
+    }
+
     /// Only the declared columns, for `CHECK` and `UPCAST`.
     pub fn declared(columns: &[Column]) -> Self {
-        Self {
-            alias: None,
-            columns: columns
-                .iter()
-                .map(|column| ScopeColumn {
-                    name: column.name.clone(),
-                    key: column.name.clone(),
-                    ty: column.ty,
-                })
-                .collect(),
-        }
+        let columns = columns.iter();
+        Self::new(columns.map(|c| ScopeColumn::new(&c.name, c.ty)).collect())
     }
 
     pub fn condition(&self, expr: &ast::Expr) -> Result<Expr> {
@@ -49,8 +76,11 @@ impl Scope {
     }
 
     fn column(&self, qualifier: Option<&ast::Name>, name: &ast::Name) -> Result<Expr> {
+        let is_from = |column: &ScopeColumn| {
+            qualifier.is_none_or(|qualifier| column.qualifier.as_ref() == Some(&qualifier.value))
+        };
         if let Some(qualifier) = qualifier
-            && self.alias.as_ref() != Some(&qualifier.value)
+            && !self.columns.iter().any(is_from)
         {
             return Err(Diagnostic::new(
                 format!("`{qualifier}` isn't an alias here"),
@@ -60,22 +90,46 @@ impl Scope {
                 "write `{name}` alone; to read inside JSONB, use `->>`"
             )));
         }
-        self.columns
-            .iter()
-            .find(|column| column.name == name.value)
-            .map(|column| Expr::column(&column.key, column.ty))
-            .ok_or_else(|| {
+        let columns = self.columns.iter().filter(|column| is_from(column));
+        let mut named = columns.clone().filter(|column| column.name == name.value);
+        match (named.next(), named.next_back()) {
+            // Where the state and the event both have a `state`, it's `e.state` that isn't
+            // the state.
+            (Some(_), Some(column)) if column.key == name.value => {
+                Ok(Expr::column(&column.key, column.ty))
+            }
+            (Some(_), Some(_)) => Err(Diagnostic::new(
+                format!("both sides of the JOIN have a column `{name}`"),
+                name.at,
+            )
+            .hint("say which, with the side's alias before it")),
+            (Some(column), None) => Ok(Expr::column(&column.key, column.ty)),
+            (None, _) => Err(
                 Diagnostic::new(format!("there's no column `{name}`"), name.at).did_you_mean(
                     &name.value,
-                    self.columns.iter().map(|column| column.name.as_str()),
+                    columns.map(|column| column.name.as_str()),
                     ident,
-                )
-            })
+                ),
+            ),
+        }
     }
 
     fn expr(&self, expr: &ast::Expr) -> Result<Expr> {
         let at = expr.at;
+        if let Some(group) = &self.group
+            && let Some(found) = group.expr(expr)?
+        {
+            return Ok(found);
+        }
         Ok(match &*expr.kind {
+            ast::ExprKind::Aggregate { name, .. } if Builtin::named(&name.value).is_some() => {
+                return Err(Diagnostic::new(
+                    format!("the aggregate `{}()` can't go here", name.value),
+                    at,
+                )
+                .hint("aggregates go in SELECT and ORDER BY, and not inside each other"));
+            }
+            ast::ExprKind::Aggregate { name, .. } => return Err(no_function(&name.value, at)),
             ast::ExprKind::Column { qualifier, name } => self.column(qualifier.as_ref(), name)?,
             ast::ExprKind::Literal(value) => literal(value),
             ast::ExprKind::Not(inner) => {
@@ -139,6 +193,31 @@ impl Scope {
                 otherwise,
             } => self.case(operand.as_ref(), branches, otherwise.as_ref())?,
             ast::ExprKind::Cast { expr, ty } => cast(self.expr(expr)?, *ty, at)?,
+            ast::ExprKind::Call {
+                function: Function::ToJsonb,
+                args,
+            } => Expr::new(ExprKind::ToJsonb(self.expr(&args[0])?), Type::Jsonb),
+            ast::ExprKind::Call {
+                function: Function::JsonbSet,
+                args,
+            } => {
+                let ast::ExprKind::Literal(Literal::String(path)) = &*args[1].kind else {
+                    return Err(Diagnostic::new("the path has to be a string", args[1].at)
+                        .hint("write `'{status}'`, or `'{a,b}'` for `b` inside `a`"));
+                };
+                Expr::new(
+                    ExprKind::JsonbSet {
+                        target: coerce(self.expr(&args[0])?, Type::Jsonb, args[0].at)?,
+                        path: json_path(path).map_err(|p| Diagnostic::new(p, args[1].at))?,
+                        value: to_jsonb_hint(coerce(
+                            self.expr(&args[2])?,
+                            Type::Jsonb,
+                            args[2].at,
+                        ))?,
+                    },
+                    Type::Jsonb,
+                )
+            }
             ast::ExprKind::Call {
                 function: Function::Coalesce,
                 args,
@@ -264,8 +343,200 @@ impl Scope {
     }
 }
 
+impl Group {
+    /// `expr` as a column of the fold, if it's one: an aggregate, what a `GROUP BY` names, or
+    /// the window's start.
+    fn expr(&self, expr: &ast::Expr) -> Result<Option<Expr>> {
+        match &*expr.kind {
+            ast::ExprKind::Literal(_) => return Ok(None),
+            ast::ExprKind::Aggregate { name, arg } => {
+                let bound = self.aggregate(name, arg.as_ref(), expr.at)?;
+                let ty = bound.ty;
+                let mut aggregates = self.aggregates.borrow_mut();
+                let known = aggregates.iter().position(|other| *other == bound);
+                let n = known.unwrap_or(aggregates.len());
+                if known.is_none() {
+                    aggregates.push(bound);
+                }
+                return Ok(Some(Expr::column(format!("a{n}"), ty)));
+            }
+            ast::ExprKind::Column {
+                qualifier: None,
+                name,
+            } if self.is_session && name.value == WINDOWSTART => {
+                return Ok(Some(Expr::column(WINDOWSTART, Type::Timestamptz)));
+            }
+            _ if !expr.aggregates().is_empty() => return Ok(None),
+            _ => {}
+        }
+        let is_column = matches!(&*expr.kind, ast::ExprKind::Column { .. });
+        let bound = match self.input.expr(expr) {
+            Ok(bound) => bound,
+            // The window's start may be deeper inside.
+            Err(_) if self.is_session && !is_column => return Ok(None),
+            Err(problem) => return Err(problem),
+        };
+        if let Some(n) = self.keys.iter().position(|key| *key == bound) {
+            return Ok(Some(Expr::column(format!("k{n}"), bound.ty)));
+        }
+        if is_column {
+            return Err(Diagnostic::new(
+                format!("`{expr}` isn't in GROUP BY, so a group has many of it"),
+                expr.at,
+            )
+            .hint(format!(
+                "add it to GROUP BY, or fold it: `LATEST_BY_POSITION({expr})`"
+            )));
+        }
+        Ok(None)
+    }
+
+    fn aggregate(
+        &self,
+        name: &ast::Name,
+        arg: Option<&ast::Expr>,
+        at: Option<Location>,
+    ) -> Result<bound::Aggregate> {
+        let builtin = Builtin::named(&name.value);
+        let is_ordered = matches!(builtin, None | Some(Builtin::LatestByPosition));
+        if let Some(builtin) = builtin {
+            if is_ordered && !self.reads_events {
+                return Err(not_positioned(name, at));
+            }
+            return builtin_aggregate(&self.input, builtin, arg, at);
+        }
+        let Some(defined) = self.defined.get(&name.value) else {
+            let known = Builtin::ALL.iter().map(|aggregate| aggregate.name());
+            return Err(no_function(&name.value, at).did_you_mean(
+                &name.value,
+                known.chain(self.defined.keys().map(String::as_str)),
+                str::to_owned,
+            ));
+        };
+        if !self.reads_events {
+            return Err(not_positioned(name, at));
+        }
+        if arg.is_some() {
+            return Err(Diagnostic::new(format!("`{name}` folds whole events"), at)
+                .hint(format!("write `{name}(*)`")));
+        }
+        let columns = defined.columns.iter().map(|(column, ty)| {
+            let expr = self.input.column(None, &column.as_str().into());
+            match expr {
+                Ok(expr) if expr.ty == *ty => Ok((column.clone(), expr)),
+                Ok(expr) => Err(format!("`{}` is {}, not {ty}", ident(column), expr.ty)),
+                Err(_) => Err(format!("there's no `{}`", ident(column))),
+            }
+        });
+        let args = columns.collect::<Result<_, String>>().map_err(|problem| {
+            Diagnostic::new(format!("`{name}` can't fold these events: {problem}"), at)
+        })?;
+        Ok(bound::Aggregate {
+            function: Folder::Defined(defined.clone()),
+            args,
+            ty: defined.state,
+        })
+    }
+}
+
+fn not_positioned(name: &ast::Name, at: Option<Location>) -> Diagnostic {
+    Diagnostic::new(
+        format!("`{name}` folds events in `_position` order, and these rows have none"),
+        at,
+    )
+    .hint("group the events themselves")
+}
+
+fn builtin_aggregate(
+    input: &Scope,
+    builtin: Builtin,
+    arg: Option<&ast::Expr>,
+    at: Option<Location>,
+) -> Result<bound::Aggregate> {
+    let name = builtin.name();
+    let Some(arg) = arg else {
+        if builtin == Builtin::Count {
+            return Ok(bound::Aggregate {
+                function: Folder::Builtin(builtin),
+                args: Vec::new(),
+                ty: Type::BigInt,
+            });
+        }
+        return Err(Diagnostic::new(format!("`{name}` needs a column"), at));
+    };
+    let mut bound = input.expr(arg)?;
+    let refused = |needs: &str| {
+        Err(Diagnostic::new(
+            format!("`{name}` needs {needs}, got {}", bound.ty),
+            arg.at,
+        ))
+    };
+    let ty = match builtin {
+        Builtin::Count => Type::BigInt,
+        Builtin::Sum if bound.ty.is_integer() => {
+            bound = coerce(bound, Type::BigInt, arg.at)?;
+            Type::BigInt
+        }
+        Builtin::Sum if bound.ty == Type::Double => Type::Double,
+        Builtin::Sum => return refused("numbers"),
+        Builtin::Min | Builtin::Max if !bound.ty.is_ordered() => {
+            return refused("values with an order");
+        }
+        Builtin::Min | Builtin::Max | Builtin::LatestByPosition => bound.ty,
+        Builtin::CollectList if bound.ty == Type::Jsonb => Type::Jsonb,
+        Builtin::CollectList | Builtin::CollectSet => match bound.ty.scalar() {
+            Some(scalar) => Type::Array(scalar),
+            None => return refused("text, numbers or booleans"),
+        },
+    };
+    Ok(bound::Aggregate {
+        function: Folder::Builtin(builtin),
+        args: vec![(String::new(), bound)],
+        ty,
+    })
+}
+
+/// The segments of a `jsonb_set` path. Ones that would need quotes aren't supported.
+fn json_path(text: &str) -> Result<Vec<String>, String> {
+    let inner = text
+        .strip_prefix('{')
+        .and_then(|text| text.strip_suffix('}'));
+    let segments: Vec<String> = inner
+        .unwrap_or_default()
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    let is_plain = |segment: &String| {
+        let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+        !segment.is_empty() && segment.chars().all(plain) && !segment.eq_ignore_ascii_case("null")
+    };
+    if segments.iter().all(is_plain) {
+        return Ok(segments);
+    }
+    Err(format!(
+        "'{text}' isn't a path: write '{{status}}', or '{{a,b}}' for `b` inside `a`"
+    ))
+}
+
+fn to_jsonb_hint(value: Result<Expr>) -> Result<Expr> {
+    value.map_err(|problem| match problem.message.starts_with("expected") {
+        true => problem.hint("make it JSONB with `to_jsonb(…)`"),
+        false => problem,
+    })
+}
+
 pub fn select(catalog: &Catalog, select: &ast::Select) -> Result<Select> {
-    scoped(catalog, select).map(|(select, _)| select)
+    let (bound, _) = scoped(catalog, select)?;
+    if select.as_of.is_some()
+        && let Relation::View { view, .. } = bound.relation
+    {
+        return Err(Diagnostic::new(
+            format!("`{}` shows only how things are now", view.name()),
+            None,
+        )
+        .hint("the log has the changes: `SELECT * FROM system.subscription.*`"));
+    }
+    Ok(bound)
 }
 
 /// Binds a subscription's query, with the columns of its key. As in ORDER BY, a name is an
@@ -276,12 +547,17 @@ pub fn subscription(
     partition_by: &[ast::Name],
 ) -> Result<Subscription> {
     let (query, scope) = scoped(catalog, query)?;
-    if let Relation::View { view, .. } = query.relation {
+    let what = match &query.relation {
+        Relation::Log | Relation::Events { .. } => None,
+        Relation::View { view, .. } => Some(format!("`{}` is a view", view.name())),
+        Relation::Projection(projection) => {
+            Some(format!("`{}` is a projection", ident(&projection.name)))
+        }
+        Relation::Fold(_) | Relation::Join(_) => Some("an aggregate isn't one".to_owned()),
+    };
+    if let Some(what) = what {
         return Err(Diagnostic::new(
-            format!(
-                "a subscription reads events, and `{}` is a view",
-                view.name()
-            ),
+            format!("a subscription reads events, and {what}"),
             None,
         ));
     }
@@ -302,17 +578,127 @@ pub fn subscription(
     Ok(Subscription { query, key })
 }
 
+/// Binds a projection's query, without an order.
+pub fn projection(catalog: &Catalog, query: &ast::Select) -> Result<Select> {
+    for item in &query.items {
+        let SelectItem::Expr { expr, alias } = item else {
+            continue;
+        };
+        let name = output_name(expr, alias.as_ref())?;
+        if name == SOURCES || alias.is_some() && name.starts_with('_') {
+            return Err(Diagnostic::new(
+                format!("a projection can't name a column `{}`", ident(&name)),
+                expr.at,
+            )
+            .hint("every row gets its own `_sources`, and other names with `_` are the layer's"));
+        }
+    }
+    let (mut bound, _) = scoped(catalog, query)?;
+    match &bound.relation {
+        Relation::View { view, .. } => {
+            return Err(Diagnostic::new(
+                format!(
+                    "a projection reads events and projections, and `{}` is a view",
+                    view.name()
+                ),
+                None,
+            ));
+        }
+        Relation::Fold(fold) if !fold.relation.is_events() => {
+            return Err(Diagnostic::new(
+                "a projection's GROUP BY folds events, which never change once they're in",
+                None,
+            )
+            .hint("group the events in one projection, and join that in another"));
+        }
+        _ => {}
+    }
+    // From the `*` of another projection.
+    bound.outputs.retain(|output| output.name != SOURCES);
+    bound.order_by.clear();
+    Ok(bound)
+}
+
+/// Binds a new aggregate, whose place among them all is `id`.
+pub fn aggregate(catalog: &Catalog, new: &ast::Aggregate, id: usize) -> Result<Aggregate> {
+    let (relation, mut columns) = from(catalog, &new.from, Some(&new.row))?;
+    if !relation.is_events() {
+        return Err(Diagnostic::new("an aggregate folds events", new.name.at));
+    }
+    if new.row.value == "state" {
+        return Err(Diagnostic::new("`state` is the state's name", new.row.at));
+    }
+    for column in &mut columns {
+        column.key = format!("e.{}", column.name);
+    }
+    columns.push(ScopeColumn::new("state", new.state));
+    let step = Scope::new(columns).expr(&new.step);
+    let step = step.and_then(|step| coerce(step, new.state, None));
+    // Its places are in the string, not in the statement.
+    let mut step = step.map_err(|problem| Diagnostic {
+        message: format!("in STEP, {}", problem.message),
+        at: new.name.at,
+        ..problem
+    })?;
+    let mut used = BTreeMap::new();
+    step.columns(&mut |key, ty| {
+        if let Some(name) = key.strip_prefix("e.") {
+            used.insert(name.to_owned(), ty);
+        }
+    });
+    let init = constant(&new.init, new.state).map_err(|problem| {
+        Diagnostic::new(format!("INIT is {}: {problem}", new.state), new.name.at)
+    })?;
+    Ok(Aggregate {
+        id,
+        name: new.name.value.clone(),
+        state: new.state,
+        init,
+        step,
+        columns: used.into_iter().collect(),
+        definition: new.clone(),
+    })
+}
+
 fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
-    let (relation, mut scope) = from(catalog, &select.from)?;
-    if let Some(alias) = &select.alias {
-        scope.alias = Some(alias.value.clone());
+    let (mut relation, columns) = joined(catalog, select)?;
+    let mut scope = Scope::new(columns);
+    let filter = select.filter.as_ref();
+    let mut filter = filter.map(|filter| scope.condition(filter)).transpose()?;
+    let ordered = select.order_by.iter().map(|order| &order.expr);
+    let folds = |item: &SelectItem| matches!(item, SelectItem::Expr { expr, .. } if !expr.aggregates().is_empty());
+    let is_grouped = !select.group_by.is_empty()
+        || select.session.is_some()
+        || select.items.iter().any(folds)
+        || ordered.clone().any(|expr| !expr.aggregates().is_empty());
+    if is_grouped {
+        if let Relation::View { view, .. } = &relation {
+            return Err(Diagnostic::new(
+                format!("`{}` can't be grouped", view.name()),
+                None,
+            ));
+        }
+        if select.session.is_some() && !relation.is_events() {
+            return Err(Diagnostic::new(
+                "WINDOW SESSION goes by when events happened, so it reads events",
+                None,
+            ));
+        }
+        let keys = select.group_by.iter();
+        let keys = keys.map(|key| group_key(&scope, &select.items, key));
+        scope = Scope {
+            columns: Vec::new(),
+            group: Some(Box::new(Group {
+                keys: keys.collect::<Result<_>>()?,
+                input: scope,
+                is_session: select.session.is_some(),
+                reads_events: relation.is_events(),
+                defined: catalog.aggregates.clone(),
+                aggregates: RefCell::default(),
+            })),
+        };
     }
     let outputs = outputs(&scope, &select.items)?;
-    let filter = select
-        .filter
-        .as_ref()
-        .map(|filter| scope.condition(filter))
-        .transpose()?;
     let mut order_by = select
         .order_by
         .iter()
@@ -331,12 +717,18 @@ fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let key: &[(&str, Type)] = match relation {
-        Relation::View { view, .. } => view.key(),
-        Relation::Log | Relation::Events { .. } => &SYSTEM_COLUMNS[..1],
-    };
-    order_by.extend(key.iter().map(|(name, ty)| OrderBy {
-        expr: Expr::column(*name, *ty),
+    if let Some(group) = &scope.group {
+        relation = Relation::Fold(Box::new(Fold {
+            relation,
+            filter: filter.take(),
+            keys: group.keys.clone(),
+            aggregates: group.aggregates.take(),
+            session: select.session,
+        }));
+    }
+    let key = relation.key().into_iter();
+    order_by.extend(key.map(|(name, ty)| OrderBy {
+        expr: Expr::column(name, ty),
         descending: false,
         nulls_first: false,
     }));
@@ -348,6 +740,145 @@ fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
         limit: select.limit,
     };
     Ok((select, scope))
+}
+
+/// As in Postgres, a bare name in GROUP BY is a column first, then an output.
+fn group_key(scope: &Scope, items: &[SelectItem], key: &ast::Expr) -> Result<Expr> {
+    let mut expr = key;
+    if let ast::ExprKind::Column {
+        qualifier: None,
+        name,
+    } = &*key.kind
+        && !scope.columns.iter().any(|column| column.name == name.value)
+    {
+        let named = items.iter().find_map(|item| match item {
+            SelectItem::Expr { expr, alias } if alias.as_ref() == Some(name) => Some(expr),
+            _ => None,
+        });
+        expr = named.unwrap_or(key);
+    }
+    if matches!(&*expr.kind, ast::ExprKind::Literal(_)) {
+        return Err(Diagnostic::new(
+            "GROUP BY needs a column, not a constant",
+            key.at,
+        ));
+    }
+    let bound = scope.expr(expr)?;
+    if !bound.ty.is_ordered() {
+        return Err(Diagnostic::new(
+            format!("GROUP BY can't use {}", bound.ty),
+            key.at,
+        ));
+    }
+    Ok(bound)
+}
+
+/// What a FROM reads, with its JOIN.
+fn joined(catalog: &Catalog, select: &ast::Select) -> Result<(Relation, Vec<ScopeColumn>)> {
+    let (left, left_columns) = from(catalog, &select.from, select.alias.as_ref())?;
+    let Some(join) = &select.join else {
+        return Ok((left, left_columns));
+    };
+    let right = std::slice::from_ref(&join.source);
+    let (right, right_columns) = from(catalog, right, join.alias.as_ref())?;
+    for relation in [&left, &right] {
+        if let Relation::View { view, .. } = relation {
+            return Err(Diagnostic::new(
+                format!("`{}` can't be joined", view.name()),
+                None,
+            ));
+        }
+    }
+    let same = |side: &[ScopeColumn]| side.first().and_then(|column| column.qualifier.clone());
+    if let Some(name) = same(&left_columns)
+        && same(&right_columns).as_ref() == Some(&name)
+    {
+        return Err(Diagnostic::new(
+            format!("both sides of the JOIN are `{}`", ident(&name)),
+            join.on.at,
+        )
+        .hint("give each its own alias"));
+    }
+    let side = |relation, columns: &[ScopeColumn]| Side {
+        relation,
+        columns: columns.iter().map(|c| (c.key.clone(), c.ty)).collect(),
+    };
+    let (left, right) = (side(left, &left_columns), side(right, &right_columns));
+    let prefixed = |prefix: &'static str, columns: Vec<ScopeColumn>| {
+        columns.into_iter().map(move |column| ScopeColumn {
+            key: format!("{prefix}{}", column.key),
+            ..column
+        })
+    };
+    let columns = prefixed("l.", left_columns).chain(prefixed("r.", right_columns));
+    let scope = Scope::new(columns.collect());
+    let mut on = Vec::new();
+    equalities(&scope, &join.on, &mut on)?;
+    let join = Join {
+        left,
+        right,
+        is_left: join.is_left,
+        on,
+    };
+    Ok((Relation::Join(Box::new(join)), scope.columns))
+}
+
+/// Splits an ON into the pairs that have to be equal, the left side's first.
+fn equalities(scope: &Scope, on: &ast::Expr, pairs: &mut Vec<(Expr, Expr)>) -> Result<()> {
+    let refused = || {
+        Diagnostic::new(
+            "ON takes only `=` between the two sides, joined by AND",
+            on.at,
+        )
+        .hint("write `a.x = b.x AND a.y = b.y`, and any other condition in WHERE")
+    };
+    match &*on.kind {
+        ast::ExprKind::Binary {
+            op: BinaryOp::And,
+            left,
+            right,
+        } => {
+            equalities(scope, left, pairs)?;
+            return equalities(scope, right, pairs);
+        }
+        ast::ExprKind::Binary {
+            op: BinaryOp::Eq, ..
+        } => {}
+        _ => return Err(refused()),
+    }
+    let ExprKind::Binary {
+        mut left,
+        mut right,
+        ..
+    } = *scope.expr(on)?.kind
+    else {
+        unreachable!("an `=` binds to one");
+    };
+    // The one side that the expression reads, taken off its columns' keys.
+    let side = |expr: &mut Expr| {
+        let mut sides = Vec::new();
+        expr.columns(&mut |key, _| {
+            sides.push(key.starts_with("l."));
+            key.drain(..2);
+        });
+        sides.dedup();
+        match sides[..] {
+            [is_left] => Some(is_left),
+            _ => None,
+        }
+    };
+    if !left.ty.is_ordered() {
+        return Err(Diagnostic::new(
+            format!("ON can't compare {}", left.ty),
+            on.at,
+        ));
+    }
+    match (side(&mut left), side(&mut right)) {
+        (Some(true), Some(false)) => pairs.push((left, right)),
+        (Some(false), Some(true)) => pairs.push((right, left)),
+        _ => return Err(refused()),
+    }
+    Ok(())
 }
 
 /// As in Postgres, a bare name in ORDER BY is an output first, then a column.
@@ -383,6 +914,14 @@ fn outputs(scope: &Scope, items: &[SelectItem]) -> Result<Vec<Output>> {
     };
     for item in items {
         match item {
+            SelectItem::Wildcard if scope.group.is_some() => {
+                return Err(Diagnostic::new("`*` can't be grouped", None)
+                    .hint("name the columns in GROUP BY, and fold the others"));
+            }
+            SelectItem::Wildcard if scope.columns.iter().any(|c| c.key.starts_with("l.")) => {
+                return Err(Diagnostic::new("`*` can't be used with a JOIN", None)
+                    .hint("name the columns you need"));
+            }
             SelectItem::Wildcard => {
                 for column in &scope.columns {
                     let output = Output {
@@ -413,16 +952,28 @@ fn output_name(expr: &ast::Expr, alias: Option<&ast::Name>) -> Result<String> {
     }
 }
 
-fn from(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Scope)> {
-    let system = SYSTEM_COLUMNS.iter().map(|(name, ty)| ScopeColumn {
-        name: (*name).to_owned(),
-        key: (*name).to_owned(),
-        ty: *ty,
-    });
+/// The rows of `sources`, and their columns under `alias`.
+fn from(
+    catalog: &Catalog,
+    sources: &[Source],
+    alias: Option<&ast::Name>,
+) -> Result<(Relation, Vec<ScopeColumn>)> {
+    let (relation, mut columns) = read(catalog, sources)?;
+    if let Some(alias) = alias {
+        for column in &mut columns {
+            column.qualifier = Some(alias.value.clone());
+        }
+    }
+    Ok((relation, columns))
+}
+
+fn read(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Vec<ScopeColumn>)> {
+    let system = SYSTEM_COLUMNS
+        .iter()
+        .map(|(name, ty)| ScopeColumn::new(name, *ty));
     let payload = ScopeColumn {
-        name: "data".to_owned(),
         key: PAYLOAD.to_owned(),
-        ty: Type::Jsonb,
+        ..ScopeColumn::new("data", Type::Jsonb)
     };
     if sources.contains(&Source::Log) {
         if sources.len() > 1 {
@@ -431,11 +982,7 @@ fn from(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Scope)> {
                 None,
             ));
         }
-        let scope = Scope {
-            alias: None,
-            columns: system.chain([payload]).collect(),
-        };
-        return Ok((Relation::Log, scope));
+        return Ok((Relation::Log, system.chain([payload]).collect()));
     }
     if let [
         Source::Event {
@@ -443,19 +990,38 @@ fn from(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Scope)> {
             version: None,
         },
     ] = sources
-        && let Some(view) = View::ALL.into_iter().find(|v| v.name() == name.value)
     {
-        let columns = view.columns().iter().map(|(name, ty)| ScopeColumn {
-            name: (*name).to_owned(),
-            key: (*name).to_owned(),
-            ty: *ty,
-        });
-        let scope = Scope {
-            alias: None,
-            columns: columns.collect(),
-        };
-        let rows = catalog.rows(view);
-        return Ok((Relation::View { view, rows }, scope));
+        if let Some(view) = View::ALL.into_iter().find(|v| v.name() == name.value) {
+            let columns = view.columns().iter();
+            let columns = columns.map(|(name, ty)| ScopeColumn::new(name, *ty));
+            let rows = catalog.rows(view);
+            return Ok((Relation::View { view, rows }, columns.collect()));
+        }
+        if !name.value.contains('.') {
+            let projection = catalog.projected(name)?;
+            let columns = projection
+                .columns
+                .iter()
+                .map(|(name, ty)| (name.as_str(), *ty));
+            let columns = columns.chain([(SOURCES, Type::Array(Scalar::BigInt))]);
+            let columns = columns.map(|(column, ty)| ScopeColumn {
+                qualifier: Some(name.value.clone()),
+                ..ScopeColumn::new(column, ty)
+            });
+            let columns = columns.collect();
+            return Ok((Relation::Projection(Box::new(projection)), columns));
+        }
+    }
+    let projection = sources.iter().find_map(|source| match source {
+        Source::Event { name, .. } if catalog.projections.contains_key(&name.value) => Some(name),
+        _ => None,
+    });
+    if let Some(name) = projection {
+        return Err(Diagnostic::new(
+            format!("`{name}` is a projection: read it alone, without a version"),
+            name.at,
+        )
+        .hint("to put two together, use `JOIN … ON`"));
     }
     let mut reads: BTreeMap<String, Read> = BTreeMap::new();
     for source in sources {
@@ -505,11 +1071,7 @@ fn from(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Scope)> {
         .iter()
         // On a union, `data` is the payload.
         .filter(|(name, _)| !(is_union && name == "data"))
-        .map(|(name, ty)| ScopeColumn {
-            name: name.clone(),
-            key: name.clone(),
-            ty: *ty,
-        });
+        .map(|(name, ty)| ScopeColumn::new(name, *ty));
     let mut columns: Vec<ScopeColumn> = system.chain(declared).collect();
     if is_union {
         columns.push(payload);
@@ -518,13 +1080,7 @@ fn from(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Scope)> {
         reads,
         columns: shared.into_iter().map(|(name, _)| name).collect(),
     };
-    Ok((
-        relation,
-        Scope {
-            alias: None,
-            columns,
-        },
-    ))
+    Ok((relation, columns))
 }
 
 /// The columns every read has with the same type, in the first one's order.

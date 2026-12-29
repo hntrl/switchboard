@@ -72,6 +72,23 @@ const WORDS: &[&str] = &[
     "FROM",
     "AS",
     "SELECT",
+    "PROJECTION",
+    "PROJECTIONS",
+    "AGGREGATE",
+    "STATE",
+    "INIT",
+    "STEP",
+    "JOIN",
+    "LEFT",
+    "INNER",
+    "ON",
+    "OF",
+    "MIN_POSITION",
+    "WINDOW",
+    "SESSION",
+    "GROUP",
+    "count",
+    "jsonb_set",
     "INSERT",
     "INTO",
     "VALUES",
@@ -226,10 +243,22 @@ fn expr() -> impl Strategy<Value = Expr> {
                     otherwise,
                 }),
             (inner.clone(), ty()).prop_map(|(expr, ty)| ExprKind::Cast { expr, ty }),
-            vec(inner, 1..3).prop_map(|args| ExprKind::Call {
+            vec(inner.clone(), 1..3).prop_map(|args| ExprKind::Call {
                 function: Function::Coalesce,
                 args,
             }),
+            vec(inner.clone(), 3).prop_map(|args| ExprKind::Call {
+                function: Function::JsonbSet,
+                args,
+            }),
+            (
+                select(vec!["count", "latest_by_position", "my_fold"]),
+                option::of(inner)
+            )
+                .prop_map(|(name, arg)| ExprKind::Aggregate {
+                    name: name.into(),
+                    arg,
+                }),
         ]
         .prop_map(Expr::from)
     })
@@ -297,12 +326,23 @@ fn insert() -> impl Strategy<Value = Insert> {
     })
 }
 
-fn query() -> impl Strategy<Value = Select> {
-    let source = prop_oneof![
+fn source() -> impl Strategy<Value = Source> {
+    prop_oneof![
         Just(Source::Log),
         (event(), option::of(1..9u32)).prop_map(|(name, version)| Source::Event { name, version }),
         event().prop_map(Source::Prefix),
-    ];
+        // `log` in quotes is still the log.
+        name()
+            .prop_filter("a projection's name", |name| name.value != "log")
+            .prop_map(|name| Source::Event {
+                name,
+                version: None
+            }),
+    ]
+}
+
+/// A query as a subscription has one: without the clauses from JOIN to GROUP BY.
+fn query() -> impl Strategy<Value = Select> {
     let order = (expr(), any::<bool>(), option::of(any::<bool>())).prop_map(
         |(expr, descending, nulls_first)| OrderBy {
             expr,
@@ -312,7 +352,7 @@ fn query() -> impl Strategy<Value = Select> {
     );
     (
         items(),
-        vec(source, 1..3),
+        vec(source(), 1..3),
         option::of(name()),
         option::of(expr()),
         vec(order, 0..3),
@@ -326,7 +366,72 @@ fn query() -> impl Strategy<Value = Select> {
             filter,
             order_by,
             limit,
+            ..Select::default()
         })
+}
+
+/// A query as a projection has one: without an order, or a position to read at.
+fn projected() -> impl Strategy<Value = Select> {
+    let join = (any::<bool>(), source(), option::of(name()), expr()).prop_map(
+        |(is_left, source, alias, on)| Join {
+            is_left,
+            source,
+            alias,
+            on,
+        },
+    );
+    (
+        query(),
+        option::of(join),
+        option::of(1..1_000_000_000u32),
+        vec(expr(), 0..3),
+    )
+        .prop_map(|(query, join, session, group_by)| Select {
+            join,
+            session,
+            group_by,
+            order_by: Vec::new(),
+            limit: None,
+            ..query
+        })
+}
+
+fn read() -> impl Strategy<Value = Select> {
+    let position = 0..i64::MAX.unsigned_abs();
+    (
+        projected(),
+        query(),
+        option::of(position.clone()),
+        option::of(position),
+    )
+        .prop_map(|(projected, ordered, as_of, min_position)| Select {
+            as_of,
+            min_position,
+            order_by: ordered.order_by,
+            limit: ordered.limit,
+            ..projected
+        })
+}
+
+fn projection() -> impl Strategy<Value = Statement> {
+    let aggregate = (name(), name(), vec(source(), 1..3), ty(), value(), expr());
+    prop_oneof![
+        (name(), projected())
+            .prop_map(|(projection, query)| Statement::CreateProjection { projection, query }),
+        (name(), projected())
+            .prop_map(|(projection, query)| Statement::AlterProjection { projection, query }),
+        name().prop_map(|projection| Statement::DropProjection { projection }),
+        aggregate.prop_map(|(name, row, from, state, init, step)| {
+            Statement::CreateAggregate(Aggregate {
+                name,
+                row,
+                from,
+                state,
+                init,
+                step,
+            })
+        }),
+    ]
 }
 
 fn settings() -> impl Strategy<Value = Vec<(Name, InsertValue)>> {
@@ -453,8 +558,10 @@ fn statement() -> impl Strategy<Value = Statement> {
         }),
         name().prop_map(|server| Statement::RefreshMcpServer { server }),
         name().prop_map(|server| Statement::DetachMcpServer { server }),
-        delivery(),
+        // Boxed, or building one overflows the stack.
+        delivery().boxed(),
+        projection().boxed(),
         insert().prop_map(Statement::Insert),
-        query().prop_map(Statement::Select),
+        read().prop_map(Statement::Select).boxed(),
     ]
 }
