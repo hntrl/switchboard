@@ -1,9 +1,9 @@
-//! Lowers `sqlparser`'s expressions into ours. The match is deny by default: a node kind
-//! that isn't listed fails with a diagnostic naming what was written.
+//! Lowers `sqlparser`'s AST into ours. The match is deny by default: a node kind that isn't
+//! listed fails with a diagnostic naming what was written.
 
 use sqlparser::ast::{self, BinaryOperator, DataType, Spanned, UnaryOperator, Value};
 
-use crate::ast::{BinaryOp, Builtin, Expr, ExprKind, Function, Literal, Name};
+use crate::ast::{BinaryOp, Builtin, Expr, ExprKind, Function, Literal, Name, OrderBy};
 use crate::diagnostic::{Diagnostic, Location, Result};
 use crate::types::{Scalar, Type};
 
@@ -111,6 +111,36 @@ fn lower(parsed: &ast::Expr, depth: usize) -> Result<Expr> {
     Ok(Expr {
         kind: Box::new(kind),
         at: start(parsed),
+    })
+}
+
+/// One item of `ORDER BY`.
+pub fn order_by(parsed: &ast::OrderByExpr) -> Result<OrderBy> {
+    let ast::OrderByExpr {
+        expr: by,
+        options: ast::OrderByOptions { sort, nulls_first },
+        with_fill: None,
+    } = parsed
+    else {
+        return Err(Diagnostic::new(
+            "`WITH FILL` isn't supported",
+            start(&parsed.expr),
+        ));
+    };
+    let descending = match sort {
+        None | Some(ast::OrderBySort::Asc) => false,
+        Some(ast::OrderBySort::Desc) => true,
+        Some(ast::OrderBySort::Using(_)) => {
+            return Err(
+                Diagnostic::new("`ORDER BY … USING` isn't supported", start(by))
+                    .hint("use `ASC` or `DESC`"),
+            );
+        }
+    };
+    Ok(OrderBy {
+        expr: expr(by)?,
+        descending,
+        nulls_first: *nulls_first,
     })
 }
 

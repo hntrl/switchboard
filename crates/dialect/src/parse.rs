@@ -1,29 +1,41 @@
-//! The grammar of our statements, on top of `sqlparser`'s tokens and expressions.
+//! The grammar of our statements. [`Switchboard`] hands each one to [`Grammar`], and
+//! `sqlparser` parses what's inside it: expressions, orderings, values, names and types.
+//!
+//! The clauses of SELECT and INSERT are put together here. Ours come between `sqlparser`'s,
+//! where it has no hook: `a.b@1`, `a.*`, `AS OF POSITION`, `WITH (MIN_POSITION = …)`,
+//! `WINDOW SESSION` and `IN RESPONSE TO`. Select items and aliases are read here too:
+//! `sqlparser` takes `(*)` for `*`, and refuses a column named `from`.
 
-use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Token, TokenWithSpan, Word};
 
 use crate::ast::*;
 use crate::bound::View;
 use crate::diagnostic::{Diagnostic, Location, Result};
+use crate::dialect::Switchboard;
 use crate::lower;
 use crate::types::Type;
 
+/// `sqlparser`'s own limit, and one more for the statement around the expressions.
+const RECURSION_LIMIT: usize = 51;
+
 /// Parses `sql`, statements separated by `;`, or returns the first diagnostic.
 pub fn parse(sql: &str) -> Result<Vec<Statement>> {
-    let parser = Parser::new(&PostgreSqlDialect {})
+    let dialect = Switchboard::default();
+    let mut parser = Parser::new(&dialect)
+        .with_recursion_limit(RECURSION_LIMIT)
         .try_with_sql(sql)
         .map_err(from_sqlparser)?;
-    let mut grammar = Grammar { parser };
     let mut statements = Vec::new();
     loop {
-        while grammar.eat(&Token::SemiColon) {}
-        if grammar.peek().token == Token::EOF {
+        while parser.consume_token(&Token::SemiColon) {}
+        if parser.peek_token_ref().token == Token::EOF {
             return Ok(statements);
         }
-        statements.push(grammar.statement()?);
-        if grammar.peek().token != Token::EOF && !grammar.eat(&Token::SemiColon) {
+        parser.parse_statement().map_err(from_sqlparser)?;
+        statements.push(dialect.parsed()?);
+        if parser.peek_token_ref().token != Token::EOF && !parser.consume_token(&Token::SemiColon) {
+            let grammar = Grammar::new(&mut parser);
             return Err(grammar.unexpected("`;` or the end of the statement"));
         }
     }
@@ -31,10 +43,11 @@ pub fn parse(sql: &str) -> Result<Vec<Statement>> {
 
 /// Parses `text` as one expression.
 fn expression(text: &str) -> Result<Expr> {
-    let parser = Parser::new(&PostgreSqlDialect {})
+    let dialect = Switchboard::default();
+    let mut parser = Parser::new(&dialect)
         .try_with_sql(text)
         .map_err(from_sqlparser)?;
-    let mut grammar = Grammar { parser };
+    let mut grammar = Grammar::new(&mut parser);
     let expr = grammar.expr()?;
     if grammar.peek().token != Token::EOF {
         return Err(grammar.unexpected("the end of the expression"));
@@ -44,10 +57,11 @@ fn expression(text: &str) -> Result<Expr> {
 
 /// Parses a type, as [`Type`] prints it.
 pub fn data_type(text: &str) -> Result<Type> {
-    let parser = Parser::new(&PostgreSqlDialect {})
+    let dialect = Switchboard::default();
+    let mut parser = Parser::new(&dialect)
         .try_with_sql(text)
         .map_err(from_sqlparser)?;
-    Grammar { parser }.data_type()
+    Grammar::new(&mut parser).data_type()
 }
 
 /// What a query is for, which decides the clauses it can have.
@@ -89,12 +103,17 @@ const NOT_ALIASES: &[&str] = &[
     "WITH",
 ];
 
-struct Grammar<'a> {
-    parser: Parser<'a>,
+pub struct Grammar<'a, 'b> {
+    parser: &'a mut Parser<'b>,
 }
 
-impl Grammar<'_> {
-    fn statement(&mut self) -> Result<Statement> {
+impl<'a, 'b> Grammar<'a, 'b> {
+    pub fn new(parser: &'a mut Parser<'b>) -> Self {
+        Self { parser }
+    }
+
+    /// Parses the next statement, up to its `;`.
+    pub fn statement(&mut self) -> Result<Statement> {
         let first = self.parser.next_token();
         let at = Location::known(first.span.start);
         let word = unquoted(&first).unwrap_or_default();
@@ -992,22 +1011,11 @@ impl Grammar<'_> {
     }
 
     fn order_by(&mut self) -> Result<OrderBy> {
-        let expr = self.expr()?;
-        let descending = !self.eat_word("ASC") && self.eat_word("DESC");
-        let nulls_first = if self.eat_word("NULLS") {
-            let first = self.eat_word("FIRST");
-            if !first {
-                self.expect_word("LAST")?;
-            }
-            Some(first)
-        } else {
-            None
-        };
-        Ok(OrderBy {
-            expr,
-            descending,
-            nulls_first,
-        })
+        let order_by = self.parser.parse_order_by_expr().map_err(from_sqlparser)?;
+        if order_by.options.nulls_first.is_none() && self.eat_word("NULLS") {
+            return Err(self.unexpected("FIRST or LAST"));
+        }
+        lower::order_by(&order_by)
     }
 
     fn expr(&mut self) -> Result<Expr> {
