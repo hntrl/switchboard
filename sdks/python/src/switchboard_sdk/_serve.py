@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
@@ -29,14 +29,18 @@ class Target:
 @dataclass(frozen=True)
 class Subscription:
     name: str
-    origin: str
-    """The subscription its keys belong to: itself, unless it was made with `DELIVER TO CURRENT`.
-    A key has one session per origin."""
-    options: dict[str, Any]
     target: Target
 
 
-Deliver = Callable[[Subscription, Lease], Awaitable[None]]
+@dataclass(frozen=True)
+class Delivery(Lease):
+    ack: Callable[[], Awaitable[None]] = field(repr=False, compare=False)
+    """Says that the harness has taken the events, so they won't be delivered again and the key can
+    go on. Nothing cancels the delivery from then on. Raises `LeaseEnded` if the lease had already
+    ended."""
+
+
+Deliver = Callable[[Subscription, Delivery], Awaitable[None]]
 
 
 async def serve(
@@ -53,9 +57,11 @@ async def serve(
     It follows the catalog, so subscriptions can come, change and go while it runs. Each gets a
     tunnel, which delivers up to `concurrency` keys at once.
 
-    When `deliver` returns, the key moves on. When it raises, that was a failed attempt. The lease
-    is extended for as long as it runs. If the lease is lost anyway, `deliver` is cancelled, since
-    another worker may have the key. Runs until cancelled, and then gives back what it holds.
+    `deliver` acks the lease once its harness has the events, and returns when the run is over. If
+    it ends without an ack, that was a failed attempt. The lease, and then the run's token, is
+    extended until it ends. If the lease is lost anyway, `deliver` is cancelled, since another
+    worker may have the key. Runs until cancelled, and then gives back what isn't acked, and waits
+    for the runs that are.
     """
     tunnels: dict[str, _Tunnel] = {}
     running: set[asyncio.Task[None]] = set()
@@ -100,19 +106,14 @@ async def _subscriptions(
     layer: Switchboard, type: str, targets: Collection[str] | None
 ) -> dict[str, Subscription]:
     # Before the targets, so none is paired with options its target had before it was made.
-    rows = await _all(layer, "SELECT name, options, deliver_to, origin FROM system.subscriptions")
+    rows = await _all(layer, "SELECT name, deliver_to FROM system.subscriptions")
     served = {
         row["name"]: Target(**row)
         for row in await _all(layer, "SELECT name, type, options FROM system.targets")
         if row["type"] == type and (targets is None or row["name"] in targets)
     }
     return {
-        row["name"]: Subscription(
-            name=row["name"],
-            origin=row["origin"] or row["name"],
-            options=row["options"],
-            target=served[row["deliver_to"]],
-        )
+        row["name"]: Subscription(name=row["name"], target=served[row["deliver_to"]])
         for row in rows
         if row["deliver_to"] in served
     }
@@ -148,12 +149,17 @@ class _Tunnel:
         self.lease = lease
         self.closing = False
         self.deliveries: set[asyncio.Task[None]] = set()
+        self.going: set[str] = set()
+        """The leases that are acked, or about to be, and still have a run."""
 
     def stop(self) -> None:
-        """Takes no more, and gives back what's being delivered."""
+        """Takes no more, and gives back what isn't acked."""
         self.closing = True
         for delivery in self.deliveries:
-            delivery.cancel()
+            if delivery.get_name() not in self.going:
+                delivery.cancel()
+        if self.going:
+            logger.info("%s: waiting for %d runs to end", self.subscription.name, len(self.going))
 
     async def run(self) -> None:
         while not self.closing:
@@ -175,7 +181,9 @@ class _Tunnel:
                 if self.closing:
                     await self._give_back(lease)
                     continue
-                delivery = asyncio.create_task(self._handle(lease, asked + self.lease))
+                delivery = asyncio.create_task(
+                    self._handle(lease, asked + self.lease), name=lease.id
+                )
                 self.deliveries.add(delivery)
                 delivery.add_done_callback(self.deliveries.discard)
         await asyncio.gather(*self.deliveries, return_exceptions=True)
@@ -185,18 +193,34 @@ class _Tunnel:
         name = f"{subscription.name} {lease.key!r}"
         try:
             async with asyncio.timeout_at(until) as held:
+                acked = False
+
+                async def ack() -> None:
+                    # From here on the events may be the harness's, so its run isn't stopped.
+                    nonlocal acked
+                    self.going.add(lease.id)
+                    if not held.expired():
+                        held.reschedule(None)
+                    await self._insist(partial(self.layer.ack, lease))
+                    acked = True
+
                 extending = asyncio.create_task(self._extend(lease, held))
+                problem = "the delivery ended without an ack"
                 try:
-                    settle = partial(self.layer.ack, lease)
                     try:
-                        await self.deliver(subscription, lease)
+                        await self.deliver(subscription, Delivery(**vars(lease), ack=ack))
                     except Exception as error:
                         logger.warning("%s failed", name, exc_info=True)
                         problem = f"{type(error).__name__}: {error}"
-                        settle = partial(self.layer.release, lease, problem)
-                    await self._settle(settle)
+                    if acked:
+                        await self._give_back(lease)
+                    else:
+                        await self._insist(partial(self.layer.release, lease, problem))
+                except LeaseEnded:
+                    pass  # There's nothing left to release.
                 finally:
                     extending.cancel()
+                    self.going.discard(lease.id)
         except TimeoutError:
             logger.warning("%s: the lease was lost, so the delivery stopped", name)
         except asyncio.CancelledError:
@@ -204,7 +228,8 @@ class _Tunnel:
             raise
 
     async def _extend(self, lease: Lease, held: asyncio.Timeout) -> None:
-        """Keeps the lease while its delivery runs. `held` cancels the delivery if it's lost."""
+        """Keeps the lease, or the run's token, while the delivery goes on. `held` cancels it if
+        the lease is lost."""
         clock = asyncio.get_running_loop()
         while True:
             await asyncio.sleep(self.lease / 3)
@@ -218,15 +243,14 @@ class _Tunnel:
                 until = clock.time()
             if held.expired():
                 return
-            held.reschedule(until)
+            if lease.id not in self.going:
+                held.reschedule(until)
 
-    async def _settle(self, call: Callable[[], Awaitable[None]]) -> None:
-        """Acks or releases. The caller's deadline bounds the retries."""
+    async def _insist(self, call: Callable[[], Awaitable[None]]) -> None:
+        """Calls the layer until it answers."""
         while True:
             try:
                 return await call()
-            except LeaseEnded:
-                return  # Such as when an earlier try got through, but its answer didn't.
             except httpx.HTTPError:
                 await asyncio.sleep(RECHECK)
 

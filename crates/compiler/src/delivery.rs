@@ -1,10 +1,10 @@
 //! Subscriptions: which events are a key's, and what a delivery holds.
 
-use switchboard_dialect::bound::{Expr, Select, Subscription, View};
+use switchboard_dialect::bound::{Expr, Subscription, View};
 use switchboard_dialect::types::{Const, Type};
 
 use crate::expr::{constant, expr};
-use crate::{Reads, output, outputs, quoted, relation};
+use crate::{Reads, output, outputs, quoted, record, relation};
 
 /// The longest key kept whole, in bytes. An index can't hold a much longer one.
 const MAX_KEY: usize = 512;
@@ -67,11 +67,20 @@ fn key(parts: &[Expr]) -> String {
     )
 }
 
-/// What `query` selects from the events at `$1::int8[]`, in order.
-pub fn deliver(query: &Select) -> String {
+/// What the subscription selects from the events at `$1::int8[]`, in order, and then the options
+/// that get their value from the event.
+pub fn deliver(subscription: &Subscription) -> String {
+    let query = &subscription.query;
     format!(
-        "SELECT {} FROM ({}) AS e WHERE e._position = ANY($1::int8[]) ORDER BY e._position",
+        "SELECT {}, {} AS options FROM ({}) AS e WHERE e._position = ANY($1::int8[]) \
+         ORDER BY e._position",
         outputs(query),
+        record(
+            subscription
+                .options
+                .iter()
+                .map(|(name, value)| (name, value))
+        ),
         relation(&query.relation, &Reads::default())
     )
 }

@@ -160,7 +160,7 @@ async fn a_key_is_delivered_in_order_and_one_at_a_time() {
     let next = service.take(10, 0.0).await;
     assert_eq!(next[0]["events"], json!([{ "k": "a", "n": 2 }]));
     let again = service.on("subscriptions/ack", &first[0]).await;
-    assert_eq!(again, Err(LEASE_ENDED));
+    again.expect("says again that it's acked");
     // Taking, acking and releasing write nothing.
     service
         .on("subscriptions/release", &next[0])
@@ -455,6 +455,51 @@ async fn what_a_run_writes_says_what_it_responds_to() {
 }
 
 #[tokio::test]
+async fn a_run_keeps_its_token_after_the_ack() {
+    let service = service("swb_worker_run", "").await;
+    service.sql("CREATE EVENT job.done VERSION 1 (n INT)").await;
+    service.queue("a", 1).await;
+    service.queue("a", 2).await;
+    let id = service.sql("SELECT _id FROM job.queued").await[0]["_id"].clone();
+    let lease = service.take(1, 0.0).await.remove(0);
+    let token = &lease["token"];
+    service.on("subscriptions/ack", &lease).await.expect("acks");
+
+    // The key has moved on, and the run still says what it was given.
+    let next = service.take(1, 0.0).await.remove(0);
+    assert_eq!(next["events"][0]["n"], 2);
+    let done = "INSERT INTO job.done (n) VALUES (1);
+                CREATE SUBSCRIPTION watch AS SELECT n FROM job.done DELIVER TO CURRENT";
+    service.as_run(token, done).await.expect("runs");
+    let written = "SELECT _appended_by, _in_response_to FROM job.done";
+    let row = json!({ "_appended_by": "pool", "_in_response_to": [id] });
+    assert_eq!(service.sql(written).await, [row]);
+    service.sql("INSERT INTO job.done (n) VALUES (2)").await;
+    let watched = service.take_from("watch", 1, 0.0).await.remove(0);
+    assert_eq!(watched["thread_id"], lease["thread_id"]);
+
+    // Ending the run, even badly, leaves the key to whoever has it now.
+    let failed = json!({ "lease": lease["lease"], "error": "it crashed" });
+    let released = service.call("subscriptions/release", failed).await;
+    released.expect("ends the run");
+    let late = service.as_run(token, done).await.expect_err("it ended");
+    assert!(late.contains("this lease has ended"), "{late}");
+    for method in ["subscriptions/ack", "subscriptions/release"] {
+        assert_eq!(service.on(method, &lease).await, Err(LEASE_ENDED));
+    }
+    service.on("subscriptions/ack", &next).await.expect("acks");
+
+    // One that nobody extends runs out.
+    let extend = |duration: f64| json!({ "lease": next["lease"], "duration": duration });
+    let extended = service.call("subscriptions/extend", extend(0.1)).await;
+    extended.expect("extends");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    service.take(1, 0.0).await;
+    let extended = service.call("subscriptions/extend", extend(1.0)).await;
+    assert_eq!(extended, Err(LEASE_ENDED));
+}
+
+#[tokio::test]
 async fn deliver_to_current_comes_back_to_the_runs_key() {
     let service = service("swb_worker_current", "").await;
     service
@@ -463,7 +508,7 @@ async fn deliver_to_current_comes_back_to_the_runs_key() {
              CREATE TARGET TYPE agent VERSION 1 SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL, m INT);
              CREATE TARGET fixer TYPE agent;
              CREATE SUBSCRIPTION fix AS SELECT k FROM job.queued PARTITION BY k
-             DELIVER TO fixer WITH (prompt = 'go', m = 1)",
+             DELIVER TO fixer WITH (prompt = k, m = 1)",
         )
         .await;
     service.queue("a", 1).await;
@@ -477,28 +522,22 @@ async fn deliver_to_current_comes_back_to_the_runs_key() {
     };
     let text = watch("watch", "WITH (m = 2)");
     service.as_run(&a["token"], &text).await.expect("creates");
-    let shown = "SELECT deliver_to, options, partition_by, origin, origin_key
+    let shown = "SELECT deliver_to, options, option_columns, partition_by, origin, origin_key
                  FROM system.subscriptions WHERE name = 'watch'";
     let row = json!({
-        "deliver_to": "fixer", "options": { "prompt": "go", "m": 2 }, "partition_by": [],
+        "deliver_to": "fixer", "options": { "prompt": "a", "m": 2 }, "option_columns": {},
+        "partition_by": [],
         "origin": "fix", "origin_key": "a",
     });
     assert_eq!(service.sql(shown).await, [row]);
 
-    // The run is still going, so what comes for its key waits, and then comes in order.
-    let fail = |n: u32| format!("INSERT INTO check.failed (n) VALUES ({n})");
-    service.sql(&fail(1)).await;
-    let none = [] as [Value; 0];
-    assert_eq!(service.take_from("watch", 5, 0.0).await, none);
-    service.on("subscriptions/ack", &a).await.expect("acks");
+    // The run is still going. Whether another can start beside it is up to the worker.
+    service.sql("INSERT INTO check.failed (n) VALUES (1)").await;
     let watched = service.take_from("watch", 5, 0.0).await.remove(0);
     assert_eq!(watched["key"], "a");
+    assert_eq!(watched["origin"], "fix");
+    assert_eq!(watched["options"], json!({ "prompt": "a", "m": 2 }));
     assert_eq!(watched["events"], json!([{ "n": 1 }]));
-    service.queue("a", 2).await;
-    service.queue("c", 1).await;
-    let others = service.take_from("fix", 5, 0.0).await;
-    assert_eq!(others.len(), 1, "`a` is with `watch`");
-    assert_eq!(others[0]["key"], "c");
 
     // A run that `watch` started is `fix`'s too.
     let text = watch("again", "");
@@ -516,4 +555,40 @@ async fn deliver_to_current_comes_back_to_the_runs_key() {
     assert!(refused.contains("can't change which key"), "{refused}");
     let altered = service.as_run(&watched["token"], alter).await;
     altered.expect("alters");
+}
+
+#[tokio::test]
+async fn an_option_can_come_from_the_event() {
+    let service = service("swb_worker_options", "").await;
+    service
+        .sql(
+            "CREATE TARGET TYPE agent VERSION 1
+             SUBSCRIPTION OPTIONS (about TEXT NOT NULL, share DOUBLE PRECISION DEFAULT 5, note TEXT);
+             CREATE TARGET agents TYPE agent;
+             INSERT INTO job.queued (k, n) VALUES ('a', 1), ('a', NULL), (NULL, 3);
+             CREATE SUBSCRIPTION fed AS SELECT n FROM job.queued MAX ATTEMPTS 1
+             FROM POSITION 1 DELIVER TO agents WITH (about = k, share = n, note = 'hi')",
+        )
+        .await;
+    for options in [
+        json!({ "about": "a", "share": 1, "note": "hi" }),
+        // NULL is as if it weren't set.
+        json!({ "about": "a", "share": 5.0, "note": "hi" }),
+    ] {
+        let lease = service.take_from("fed", 1, 0.0).await.remove(0);
+        assert_eq!(lease["origin"], "fed");
+        assert_eq!(lease["options"]["about"], options["about"]);
+        assert_eq!(
+            lease["options"]["share"].as_f64(),
+            options["share"].as_f64()
+        );
+        assert_eq!(lease["options"]["note"], options["note"]);
+        service.on("subscriptions/ack", &lease).await.expect("acks");
+    }
+    let none = [] as [Value; 0];
+    assert_eq!(service.take_from("fed", 1, 0.0).await, none);
+    assert_eq!(service.take_from("fed", 1, 0.0).await, none);
+    let parked = "SELECT error FROM system.key.parked";
+    let error = "the option `about` has to be set, and its column is NULL";
+    assert_eq!(service.sql(parked).await, [json!({ "error": error })]);
 }

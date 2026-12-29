@@ -475,6 +475,13 @@ fn settings() -> impl Strategy<Value = Vec<(Name, InsertValue)>> {
     vec((name(), value()), 1..3)
 }
 
+fn option_value() -> impl Strategy<Value = OptionValue> {
+    prop_oneof![
+        value().prop_map(OptionValue::Constant),
+        name().prop_map(OptionValue::Column),
+    ]
+}
+
 fn options() -> impl Strategy<Value = Vec<OptionDef>> {
     let option = (name(), ty(), any::<bool>(), option::of(value()));
     let option = option.prop_map(|(name, ty, not_null, default)| OptionDef {
@@ -514,7 +521,7 @@ fn subscription() -> impl Strategy<Value = Subscription> {
             4 => name().prop_map(DeliverTo::Target),
             1 => Just(DeliverTo::Current(None)),
         ],
-        prop_oneof![Just(Vec::new()), settings()],
+        prop_oneof![Just(Vec::new()), vec((name(), option_value()), 1..3)],
     )
         .prop_map(
             |(name, query, mut partition_by, coalesce_after, max_attempts, deliver_to, options)| {

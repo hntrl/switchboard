@@ -61,7 +61,7 @@ All of these run inside `cargo xtask gate`.
 | Events know nothing about subscriptions, leases, targets or MCP | `cargo xtask boundaries`: the store `events` module rule and the crate table |
 | The layer never calls a harness. Only MCP listeners make outbound calls | `cargo xtask boundaries` (no path deps into sdks/ or workers/) and `cargo deny check` (HTTP clients only in mcp-events) |
 | Keys and leases exist only on subscriptions | the dialect refuses `PARTITION BY` in a projection and key statements against one: its `projections` snapshots and conformance `projections/define.slt` |
-| `WITH (…)` on a subscription holds only target-type options | the catalog checks it against `SUBSCRIPTION OPTIONS`; conformance `subscriptions/define.slt` |
+| `WITH (…)` on a subscription holds only target-type options, and the layer knows none of them | the catalog checks it against `SUBSCRIPTION OPTIONS`; conformance `subscriptions/define.slt` |
 | Only the layer writes `system.*` | the binder refuses DDL and inserts on `system.*`; conformance `log/insert.slt` and `events/define.slt` |
 | Positions have no gaps and appear in order | one writer at a time, under an advisory lock held until commit (`events::Writer`) |
 | The log survives a server or a Postgres that is killed, and neither one outlives the other | the server's `daemon` test: signals, crashes, orphans and stale pid files |
@@ -72,13 +72,16 @@ All of these run inside `cargo xtask gate`.
 | A projection's rows are what its query gives over the log up to its position | the differential suite reads every projection after each statement and compares it with the reference interpreter, which works it out from the start |
 | A projection's position moves only with its rows | `Store::advance` is the only code that moves it, in one transaction; the conformance `projections` test runs several projectors at once |
 | A web page gets live reads only, and only from an allowed origin. A live read runs one `SELECT` | the conformance `live` test, and a real browser in sdks/ts's `live` test |
-| Ack writes nothing | the conformance `worker` test checks that the log doesn't grow |
+| Ack inserts no event | the conformance `worker` test checks that the log doesn't grow |
 | One worker holds a key at a time, and gets its events in order | the lease fault checker (conformance `leases` test): seeded crashes, cut-off calls and expired leases |
-| A session never has two runs at once, also when several subscriptions deliver to it | they share its origin, and `Store::take` locks by origin; the lease fault checker |
-| A run that lost its key can't go on writing as if it had it | each call with a lease's token checks the lease before it runs anything; the conformance `worker` test |
+| All the events of a delivery have the same options | with `COALESCE AFTER`, an option takes only `PARTITION BY` columns, which the catalog checks; the dialect's `delivery` snapshots |
+| Both SDKs give a delivery the same thread id | their tests expect the same ids |
+| Codex, Claude and Pi run one turn at a time on a thread, within a worker process | `Turns` in sdks/ts; its own test, and the Codex contract test |
+| A run that lost its key can't go on writing as if it had it | each call with a lease's token checks the lease, or after an ack the run, before it runs anything; the conformance `worker` test |
+| A worker acks once its harness has accepted a run, and never before | `deliver` acks explicitly, and ending without that is a failed attempt: the tests of both SDKs, and each worker's contract test |
 | One canonical thing: one parser, one catalog, one insert path | now: `cargo deny check` keeps sqlparser in the dialect, bans other parsers and keeps the Postgres driver in store and conformance. Workers using the SDK, never Postgres, is a review-bar rule: workers aren't in the Cargo workspace |
 | Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md, SKILL.md and the site's pages, with a ratchet for pending blocks of the first two. The conformance `docs` test then runs each one that parses |
-| Harness concepts (threads, sessions) live only in workers/ | review bar. Not tool-enforced yet |
+| Harness concepts (threads, sessions) live only in workers/ and sdks/ | review bar. Not tool-enforced yet |
 | Pre-alpha, zero back-compat | review bar: no migration shims. Dev databases are dropped and recreated |
 
 ## Review bar

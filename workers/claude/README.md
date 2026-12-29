@@ -1,6 +1,6 @@
 # switchboard-claude
 
-Runs Claude on Switchboard events. Each key of a subscription is a session, and each delivery is a query.
+Runs Claude on Switchboard events. Each key of a subscription is a session by default, and each delivery is a query.
 
 ```sh
 pnpm --filter "@switchboard/claude..." install    # not on npm

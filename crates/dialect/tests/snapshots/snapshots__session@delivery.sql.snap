@@ -124,6 +124,31 @@ CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt 
 => error: 1:21: the subscription `s` already exists
 hint: `ALTER SUBSCRIPTION … AS SELECT …` changes it
 
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = title)
+=> error: 1:83: there's no column `title`
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = number)
+=> error: 1:83: `prompt` is TEXT, and `number` is INT
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = repo, prompt = 'go')
+=> error: 1:89: `prompt` is set twice
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued PARTITION BY number COALESCE AFTER 5 SECONDS DELIVER TO fixer WITH (prompt = repo)
+=> error: 1:128: `prompt` can't use `repo`: with COALESCE AFTER, one delivery can have several values of it
+hint: only a PARTITION BY column is the same for all of a delivery's events
+
+CREATE SUBSCRIPTION t AS SELECT number FROM job.queued PARTITION BY number DELIVER TO fixer WITH (prompt = repo)
+=> CREATE SUBSCRIPTION t AS SELECT number FROM job.queued PARTITION BY number MAX ATTEMPTS 5 DELIVER TO fixer WITH (prompt = repo)
+
+SELECT name, options, option_columns FROM system.subscriptions WHERE name = 't'
+=> SELECT name, "options", option_columns FROM system.subscriptions WHERE name = 't'
+
+ALTER SUBSCRIPTION t AS SELECT number FROM job.queued PARTITION BY number DELIVER TO fixer
+=> error: 1:20: the option `prompt` has to be set
+
+DROP SUBSCRIPTION t
+=> DROP SUBSCRIPTION t
+
 ALTER SUBSCRIPTION s AS SELECT repo, number AS next FROM job.queued PARTITION BY repo, next DELIVER TO fixer WITH (prompt = 'go')
 => error: 1:20: `ALTER SUBSCRIPTION` can't change PARTITION BY: each key keeps its position
 hint: create another subscription for the new keys

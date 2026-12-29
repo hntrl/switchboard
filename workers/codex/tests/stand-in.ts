@@ -40,14 +40,13 @@ const asked = { cwd: flag("--cd"), sandbox: flag("--sandbox"), model: flag("--mo
 appendFileSync(join(home, "turns.jsonl"), `${JSON.stringify({ prompts, ...asked })}\n`);
 
 print({ type: "turn.started" });
-const next = act(prompts);
+const next = await act(prompts);
 if (next === "fail") {
   const message = "the model refused";
   print({ type: "error", message });
   print({ type: "turn.failed", error: { message } });
   process.exit(1);
 }
-if (next === "hang") await new Promise((resolve) => setTimeout(resolve, 60_000));
 if (typeof next === "object") {
   const server = "mcp_servers.switchboard";
   const call = {

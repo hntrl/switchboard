@@ -26,8 +26,7 @@ export async function model(t: TestContext, turns: Turn[]): Promise<string> {
     const prompts = texts.filter((text) => text.includes("The events, oldest first"));
     const answered = input.at(-1)?.type === "function_call_output";
     if (!answered) turns.push({ prompts });
-    const next = answered ? "end" : act(prompts);
-    if (next === "hang") return;
+    const next = answered ? "end" : await act(prompts);
     if (next === "fail") {
       response.writeHead(400, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message: "the model refused" } }));

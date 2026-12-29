@@ -126,7 +126,7 @@ impl Display for Listen {
 }
 
 /// `(name = value, …)`
-fn settings(options: &[(Name, InsertValue)]) -> String {
+fn settings<T: Display>(options: &[(Name, T)]) -> String {
     let options: Vec<String> = options.iter().map(|(n, v)| format!("{n} = {v}")).collect();
     format!("({})", list(&options))
 }
@@ -195,6 +195,15 @@ impl Display for Subscription {
             write!(f, " WITH {}", settings(&self.options))?;
         }
         Ok(())
+    }
+}
+
+impl Display for OptionValue {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Constant(value) => write!(f, "{value}"),
+            Self::Column(name) => write!(f, "{name}"),
+        }
     }
 }
 

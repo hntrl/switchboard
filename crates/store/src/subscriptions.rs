@@ -18,7 +18,8 @@ use crate::events::{NewEvent, Writer};
 use crate::statements::Outcome;
 
 /// `subscriptions.position` is the last event that was read. A key's `next` is the first of
-/// its `subscription_events`, and its `position` is the last event it got past.
+/// its `subscription_events`, and its `position` is the last event it got past. `runs` has the
+/// deliveries that were acked and are still going.
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS subscriptions (
   name text PRIMARY KEY,
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS subscription_keys (
   error text,
   lease text UNIQUE,
   token text UNIQUE,
+  options jsonb,
   leased_by text,
   leased_until timestamptz,
   leased_through bigint,
@@ -48,6 +50,17 @@ CREATE TABLE IF NOT EXISTS subscription_events (
   key text NOT NULL,
   position bigint NOT NULL,
   PRIMARY KEY (subscription, key, position)
+);
+CREATE TABLE IF NOT EXISTS runs (
+  lease text PRIMARY KEY,
+  token text NOT NULL UNIQUE,
+  worker text NOT NULL,
+  target text NOT NULL,
+  subscription text NOT NULL,
+  key text NOT NULL,
+  options jsonb NOT NULL,
+  events text[] NOT NULL,
+  ends_at timestamptz NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workers (
   target text NOT NULL,

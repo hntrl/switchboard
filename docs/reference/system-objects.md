@@ -77,7 +77,7 @@ One row for each event type of each attached server.
 
 | column | |
 | --- | --- |
-| `name`, `query`, `partition_by`, `coalesce_after`, `max_attempts`, `deliver_to`, `options` | its definition |
+| `name`, `query`, `partition_by`, `coalesce_after`, `max_attempts`, `deliver_to`, `options`, `option_columns` | its definition. `option_columns` has the options that come from the event, each with its column. For those, `options` shows the default |
 | `origin`, `origin_key` | the subscription and key it belongs to, if it was made with `DELIVER TO CURRENT` |
 | `error` | why it can't go on, if its query failed on an event |
 
@@ -120,7 +120,7 @@ LIMIT 20;
 | `system.mcp_server.attached`, `.altered` | `name`, `url`, `definition`, `events` |
 | `system.target_type.created`, `.altered` | `name`, `version`, `definition` |
 | `system.target.created`, `.altered` | `name`, `type`, `options` |
-| `system.subscription.created`, `.altered` | `name`, `query`, `partition_by`, `deliver_to`, `options`, `coalesce_after`, `max_attempts`, `from_position`, `origin`, `origin_key` |
+| `system.subscription.created`, `.altered` | `name`, `query`, `partition_by`, `deliver_to`, `options`, `option_columns`, `coalesce_after`, `max_attempts`, `from_position`, `origin`, `origin_key` |
 | `system.projection.created`, `.altered` | `name`, `version`, `definition` |
 | `system.aggregate.created` | `name`, `definition` |
 | `system.event.dropped`, and `.dropped` for a target type, target, subscription or projection | `name` |

@@ -60,7 +60,7 @@ fn compile(catalog: &mut Catalog, statement: &Statement) -> Vec<String> {
                     vec![
                         compiler::route(&bound),
                         compiler::reroute(&bound),
-                        compiler::deliver(&bound.query),
+                        compiler::deliver(&bound),
                     ]
                 }
                 Change::Projected(projection) => {

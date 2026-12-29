@@ -3,7 +3,7 @@ title: Claude
 description: Run Claude on events, with a session for each key and a query for each delivery.
 ---
 
-The Claude worker serves targets of type `claude`, using the Claude Agent SDK. Each key of a subscription gets a session, and each delivery is a query in it.
+The Claude worker serves targets of type `claude`, using the Claude Agent SDK. Each key of a subscription gets a session, unless the subscription [names one](overview.md#threads), and each delivery is a query in it.
 
 ## Start the worker
 
@@ -45,6 +45,7 @@ CREATE SUBSCRIPTION review_fixes AS
 | `permission_mode` | `OPTIONS` | a Claude Code permission mode, `dontAsk` by default |
 | `model` | `OPTIONS` | the model, or Claude's own default |
 | `prompt` | `WITH` | what to do with the events. Required |
+| `thread_id` | `WITH` | [the session](overview.md#threads) to use. One for each key by default |
 
 > Whoever can write to the log can create a target with `bypassPermissions`. Run the worker as its own user or in a container.
 
@@ -62,13 +63,14 @@ Claude gets the `prompt`, then the events as JSON, one per line, with a note tha
 
 ## Sessions
 
-A session's id is worked out from the subscription and the key, so the worker has nothing to remember. Claude keeps the sessions themselves, by directory. If you change a target's `repo_path`, its keys start new sessions.
+A session's id is [worked out from the delivery](overview.md#threads), so the worker has nothing to remember. Queries in one session wait for each other. That only holds within one worker process, so run one for each target: two can open the same session at once. Claude keeps the sessions themselves, by directory. If you change a target's `repo_path`, its keys start new sessions.
 
-To run workers on several machines, put `CLAUDE_CONFIG_DIR` on a shared disk.
+To move a worker to another machine, take `CLAUDE_CONFIG_DIR` along.
 
 ## When something goes wrong
 
-- **A query ends in an error, or Claude exits early.** That's a failed attempt. The next one continues the same session, and is told which attempt it is.
-- **The worker stops.** The query is aborted and the key goes back, which doesn't count as a failure.
+- **A query can't start.** That's a failed attempt, and the events are delivered again. If the worker died right after starting one, Claude sees them twice, and is told which attempt it is.
+- **A query fails after it has started.** The worker logs the error and doesn't repeat it. The key's next event continues the same session.
+- **The worker stops.** It gives back what hasn't started, which doesn't count as a failure, and waits for queries that have.
 
 As with [Codex](codex.md#several-pull-requests-at-once), queries of one target share a directory, so raise `--concurrency` only for work that doesn't write.

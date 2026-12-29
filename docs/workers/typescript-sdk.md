@@ -24,9 +24,9 @@ The URL is `http://127.0.0.1:7922` by default. `worker` is the name in `leased_b
 | `live(sql, { signal })` | follows one query's rows, [see below](#live) |
 | `mcp(lease)` | an MCP server configuration (`type`, `url`, `headers`) for the run this lease starts |
 | `take(subscription, { lease, limit, wait })` | leases up to `limit` keys (1 by default), waiting up to `wait` for one |
-| `ack(lease)` | moves the key past the lease's events |
-| `extend(lease, duration)` | keeps the key for `duration` from now |
-| `release(lease, error?)` | gives the key back. With an `error`, that was a failed attempt |
+| `ack(lease)` | moves the key past the lease's events. The token goes on working |
+| `extend(lease, duration)` | keeps the key for `duration` from now, or the token after an ack |
+| `release(lease, error?)` | gives the key back. With an `error`, that was a failed attempt. After an ack, it ends the token |
 
 `serve` calls the last four for you.
 
@@ -63,38 +63,55 @@ useEffect(() => {
 await serve(layer, deliver, { type: "webhook", signal });
 ```
 
-It delivers every subscription to targets of that type until `signal` aborts, then gives back the keys it holds. It picks up new, changed and dropped subscriptions as it goes.
+It delivers every subscription to targets of that type until `signal` aborts. Then it gives back the keys it hasn't acked, and waits for the deliveries it has. It picks up new, changed and dropped subscriptions as it goes.
 
 | option | |
 | --- | --- |
 | `type` | the target type to serve. Required |
 | `signal` | an `AbortSignal` that ends it. Required |
 | `targets` | serve only the targets with these names |
-| `concurrency` | keys at once for each subscription, 10 by default |
+| `concurrency` | deliveries at once for each subscription, 10 by default |
 | `lease` | how long to lease a key for at a time, 60 by default. It's extended while `deliver` runs |
 
 ## deliver
 
 ```ts
-type Deliver = (subscription: Subscription, lease: Lease, signal: AbortSignal) => Promise<void>;
+type Deliver = (subscription: Subscription, lease: Delivery, signal: AbortSignal) => Promise<void>;
 ```
 
-Resolve when the work is done, and reject when it failed. `signal` aborts when the lease is lost or the worker is stopping.
+Call `lease.ack()` once the events are accepted, and resolve when the run is over. Rejecting or resolving without an ack is a failed attempt. `signal` aborts when the lease is lost or the worker is stopping, but not after the ack.
 
 | `subscription` | |
 | --- | --- |
 | `name` | the subscription |
-| `origin` | the subscription its keys belong to. The same as `name`, except after `DELIVER TO CURRENT` |
-| `options` | what its `WITH` set, and defaults for the rest |
 | `target` | the target's `name`, `type` and `options` |
 
 | `lease` | |
 | --- | --- |
+| `ack()` | says that the events are accepted |
 | `key` | the key, as text |
+| `options` | what the subscription's `WITH` comes to for these events, and defaults for the rest |
+| `origin` | the subscription the key belongs to. It's another one after `DELIVER TO CURRENT` |
 | `events` | what the subscription's query selects, oldest first |
 | `positions` | where each event is in the log |
 | `attempt` | 1 on the first try |
 | `id`, `token`, `leasedUntil` | the lease itself, the token for `mcp`, and when it ends unless it's extended |
+
+## Threads
+
+`threadId(lease)` resolves to the UUID of the thread to deliver to, for a target type with the option `thread_id TEXT`. [The rules](overview.md#threads) are the ones our own workers have.
+
+`Turns` makes deliveries to one thread wait for each other, within one process:
+
+```ts
+const turns = new Turns();
+const end = await turns.take(await threadId(lease), signal);
+try {
+  // run the agent
+} finally {
+  end();
+}
+```
 
 ## Errors
 

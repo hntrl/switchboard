@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use serde_json::{Map, Value as Json};
+
 use crate::diagnostic::Location;
 use crate::types::Type;
 
@@ -138,7 +140,7 @@ pub struct Subscription {
     pub coalesce_after: Option<u32>,
     pub max_attempts: u32,
     pub deliver_to: DeliverTo,
-    pub options: Vec<(Name, InsertValue)>,
+    pub options: Vec<(Name, OptionValue)>,
     pub from_position: Option<u64>,
 }
 
@@ -150,11 +152,21 @@ pub enum DeliverTo {
     Current(Option<Run>),
 }
 
+/// What a subscription's `WITH` sets an option to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionValue {
+    Constant(InsertValue),
+    /// What a column holds in the event that's delivered.
+    Column(Name),
+}
+
 /// A delivery that's in progress, by the subscription and the key it's for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     pub subscription: String,
     pub key: String,
+    /// What the options were set to for it, without the defaults.
+    pub options: Map<String, Json>,
 }
 
 /// How many times a key is delivered before it parks, unless `MAX ATTEMPTS` says.

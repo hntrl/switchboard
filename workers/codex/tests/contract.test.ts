@@ -36,7 +36,7 @@ const subscribe = (prompt: string) =>
 const fail = (layer: Switchboard, pr: number, name: string) =>
   layer.runStatement(`INSERT INTO check.failed (pr, name) VALUES (${pr}, '${name}')`);
 
-/** Waits until nothing is queued or leased. */
+/** Waits until nothing is queued or leased. The last runs may still be going. */
 const settled = (layer: Switchboard, keys: number) =>
   until(async () => {
     const rows = await layer.select("SELECT lag, status FROM system.keys");
@@ -58,8 +58,7 @@ test("a key is a thread, and a delivery is a turn", async (t) => {
   await fail(layer, 2, "lint");
   await settled(layer, 2);
 
-  const [first, second, other] = turns();
-  assert.equal(turns().length, 3);
+  const [first, second, other] = await until(() => turns().length === 3 && turns());
   assert.ok(first?.prompts[0]?.startsWith("Fix it.\n"));
   assert.deepEqual(events(first?.prompts[0]), [{ pr: 1, name: "lint" }]);
   assert.equal(second?.prompts.length, 2, "it's the same thread");
@@ -85,14 +84,34 @@ test("a run's statements are its own, and CURRENT is its thread", async (t) => {
   ]);
 });
 
-test("a failed turn is tried again on its thread", async (t) => {
-  const { layer, turns } = await serving(t, "retry");
+test("subscriptions that name one thread take turns in it", async (t) => {
+  const { layer, turns } = await serving(t, "named");
+  for (const name of ["one", "two"]) {
+    await layer.runStatement(
+      `CREATE SUBSCRIPTION ${name} AS SELECT pr, name FROM check.failed
+       DELIVER TO fixer WITH (prompt = 'Fix it.', thread_id = 'ci')`,
+    );
+  }
+  await fail(layer, 1, "lint");
+  await settled(layer, 2);
+  const taken = await until(() => turns().length === 2 && turns());
+  assert.deepEqual(
+    taken.map(({ prompts }) => prompts.length),
+    [1, 2],
+  );
+});
+
+test("a turn that fails once it's started isn't tried again", async (t) => {
+  const { layer, turns } = await serving(t, "fails");
   await layer.runStatement(subscribe("fail once"));
   await fail(layer, 1, "lint");
-  const [, again] = await until(() => turns().length > 1 && turns());
-  assert.equal(again?.prompts.length, 2);
-  assert.match(again?.prompts[1] ?? "", /This is attempt 2 /);
   await settled(layer, 1);
+  await fail(layer, 1, "test");
+  const next = await until(() => turns()[1]);
+  assert.deepEqual(events(next.prompts[1]), [{ pr: 1, name: "test" }], "the next one goes on");
+  await settled(layer, 1);
+  const parked = await layer.select("SELECT error FROM system.key.parked");
+  assert.deepEqual(parked, []);
 });
 
 test("a target it can't serve parks the key, and says why", async (t) => {
@@ -108,7 +127,7 @@ test("a target it can't serve parks the key, and says why", async (t) => {
   assert.deepEqual(turns(), []);
 });
 
-test("stopping the worker stops the turn, and gives the key back", async (t) => {
+test("stopping the worker waits for a turn that has started", async (t) => {
   const layer = await connect(t, "codex_stop");
   const { repo, options, turns } = await harness(t);
   await layer.runStatement(
@@ -116,7 +135,7 @@ test("stopping the worker stops the turn, and gives the key back", async (t) => 
      CREATE TARGET fixer TYPE codex OPTIONS (repo_path = '${repo}');
      CREATE EVENT check.failed VERSION 1 (pr INT, name TEXT);`,
   );
-  await layer.runStatement(subscribe("hang"));
+  await layer.runStatement(subscribe("slowly\nsql: INSERT INTO check.failed (pr) VALUES (2)"));
   const stop = new AbortController();
   const { deliver } = new Worker(layer, options);
   const running = serve(layer, deliver, { type: "codex", signal: stop.signal });
@@ -124,6 +143,7 @@ test("stopping the worker stops the turn, and gives the key back", async (t) => 
   await until(() => turns().length > 0);
   stop.abort();
   await running;
-  const [key] = await layer.select("SELECT status, lag, attempts FROM system.keys");
-  assert.deepEqual(key, { status: "idle", lag: 1, attempts: 0 });
+  const keys = await layer.select("SELECT key, lag FROM system.keys");
+  assert.deepEqual(keys[0], { key: "1", lag: 0 });
+  assert.equal((await layer.select("SELECT pr FROM check.failed WHERE pr = 2")).length, 1);
 });
