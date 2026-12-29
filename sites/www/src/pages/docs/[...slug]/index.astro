@@ -1,0 +1,21 @@
+---
+import { render } from "astro:content";
+
+import Docs from "../../../layouts/Docs.astro";
+import { getPages } from "../../../lib/docs.ts";
+
+export async function getStaticPaths() {
+  const pages = await getPages();
+  return pages.map((page, at) => ({
+    params: { slug: page.id },
+    props: { page, previous: pages[at - 1], next: pages[at + 1] },
+  }));
+}
+
+const { page, previous, next } = Astro.props;
+const { Content, headings } = await render(page.entry);
+---
+
+<Docs {page} {previous} {next} {headings}>
+  <Content />
+</Docs>

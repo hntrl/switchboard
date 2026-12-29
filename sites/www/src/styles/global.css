@@ -1,0 +1,99 @@
+@import "tailwindcss";
+@import "@fontsource-variable/ibm-plex-sans/wght.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
+@theme {
+  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --color-ink: #16181d;
+  --color-soft: #545a68;
+  --color-line: #e0e3e9;
+  --color-wash: #f5f6f8;
+  /* The colors of the patch cords. */
+  --color-red: #c93a24;
+  --color-amber: #f0a92e;
+}
+
+@layer base {
+  html {
+    scroll-padding-top: 5rem;
+  }
+  body {
+    @apply bg-white font-sans text-ink antialiased;
+  }
+  mark {
+    @apply bg-amber/35 text-inherit;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-red;
+  }
+}
+
+@layer components {
+  .code {
+    @apply overflow-hidden rounded-md border border-line bg-white;
+
+    figcaption {
+      @apply border-b border-line bg-wash px-4 py-2 text-[0.8125rem] text-soft;
+    }
+    pre {
+      @apply overflow-x-auto px-4 py-3.5 font-mono text-[0.8125rem] leading-[1.65];
+    }
+  }
+
+  .button {
+    @apply inline-flex h-11 cursor-pointer items-center rounded-md border border-ink px-5 font-medium transition-colors;
+  }
+
+  .prose {
+    @apply leading-7;
+
+    > * + * {
+      @apply mt-5;
+    }
+    h2 {
+      @apply mt-12 text-2xl font-semibold tracking-tight;
+    }
+    h3 {
+      @apply mt-9 text-lg font-semibold;
+    }
+    :is(h2, h3) + * {
+      @apply mt-3;
+    }
+    a {
+      @apply text-red underline decoration-red/35 underline-offset-3 hover:decoration-red;
+    }
+    ul {
+      @apply list-disc pl-5;
+    }
+    ol {
+      @apply list-decimal pl-5;
+    }
+    li + li {
+      @apply mt-2;
+    }
+    li::marker {
+      @apply text-soft;
+    }
+    strong {
+      @apply font-semibold;
+    }
+    blockquote {
+      @apply rounded-md border border-amber/60 bg-amber/10 px-4 py-3 text-[0.9375rem] leading-6;
+    }
+    :not(pre) > code {
+      @apply rounded-sm bg-wash px-1 py-0.5 font-mono text-[0.86em] wrap-break-word;
+    }
+    /* A wide table scrolls on its own, not with the page. */
+    table {
+      @apply block overflow-x-auto text-[0.9375rem] leading-6;
+    }
+    :is(th, td) {
+      @apply min-w-32 border-b border-line py-2.5 pr-6 text-left align-top;
+    }
+    th {
+      @apply font-semibold;
+    }
+  }
+}

@@ -1,0 +1,94 @@
+---
+import type { MarkdownHeading } from "astro";
+
+import Sidebar from "../components/Sidebar.astro";
+import type { Page } from "../lib/docs.ts";
+import { GITHUB, markdownUrl, pageUrl } from "../lib/links.ts";
+import Base from "./Base.astro";
+
+interface Props {
+  page: Page;
+  previous: Page | undefined;
+  next: Page | undefined;
+  headings: MarkdownHeading[];
+}
+
+const { page, previous, next, headings } = Astro.props;
+const contents = headings.filter(({ depth }) => depth === 2 || depth === 3);
+const source = `${GITHUB}/blob/main/${page.entry.filePath?.replace(/^(\.\.\/)+/, "")}`;
+---
+
+<Base
+  title={`${page.title} | Switchboard`}
+  description={page.description}
+  markdown={markdownUrl(page.id)}
+>
+  <details class="group border-b border-line lg:hidden">
+    <summary class="cursor-pointer px-5 py-3 text-[0.9375rem]">
+      {page.section}: <span class="font-medium">{page.label}</span>
+    </summary>
+    <div class="px-5 pt-2 pb-6">
+      <Sidebar current={page.id} />
+    </div>
+  </details>
+  <div class="mx-auto max-w-[90rem] px-5 lg:grid lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-12 lg:px-8 xl:grid-cols-[14rem_minmax(0,46rem)_14rem] xl:justify-between">
+    <aside class="sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto py-10 max-lg:hidden">
+      <Sidebar current={page.id} />
+    </aside>
+    <main id="main" class="min-w-0 py-8 lg:py-10">
+      <article data-pagefind-body>
+        <h1 class="text-3xl font-semibold tracking-tight wrap-break-word lg:text-4xl">
+          {page.title}
+        </h1>
+        {page.description && <p class="mt-3 text-lg text-soft">{page.description}</p>}
+        <p
+          class="mt-4 mb-8 flex gap-5 border-b border-line pb-5 text-sm text-soft"
+          data-pagefind-ignore
+        >
+          <a href={markdownUrl(page.id)} class="hover:text-red">
+            View as Markdown
+          </a>
+          <a href={source} class="hover:text-red">
+            Source on GitHub
+          </a>
+        </p>
+        <div class="prose">
+          <slot />
+        </div>
+      </article>
+      <nav
+        aria-label="Next and previous pages"
+        class="mt-16 flex justify-between gap-6 border-t border-line pt-6"
+      >
+        {previous && (
+          <a href={pageUrl(previous.id)} rel="prev" class="hover:text-red">
+            <span class="block text-sm text-soft">Previous</span>
+            {previous.label}
+          </a>
+        )}
+        {next && (
+          <a href={pageUrl(next.id)} rel="next" class="ml-auto text-right hover:text-red">
+            <span class="block text-sm text-soft">Next</span>
+            {next.label}
+          </a>
+        )}
+      </nav>
+    </main>
+    <aside class="sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto py-10 text-sm max-xl:hidden">
+      {contents.length > 1 && (
+        <nav aria-label="On this page">
+          <p class="mb-2 font-semibold">On this page</p>
+          <ul class="space-y-1.5">
+            {contents.map(({ depth, slug, text }) => (
+              <li class:list={{ "pl-3": depth === 3 }}>
+                <a href={`#${slug}`} class="text-soft hover:text-ink">
+                  {text}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
+    </aside>
+  </div>
+</Base>

@@ -12,6 +12,8 @@ Read skills/switchboard/SKILL.md, docs/spec.md and docs/invariants.md before edi
 - **How the spec is built (crates, storage, test suites):** docs/architecture.md
 - **Owners, layering, review bar:** docs/invariants.md (check before adding a helper,
   parser, table, or background loop)
+- **The homepage and docs site:** sites/www publishes docs/spec.md and docs/{guide,reference,workers,cli}/.
+  Pages explain the spec and add no rules to it.
 - **Loop and gates:** docs/workflow.md
 - **Harness specifics:** workers/*/AGENTS.md (never in crates/)
 - **Doc freshness:** no inventories or file:line refs in markdown; keep this file <= 8 KiB.
@@ -25,7 +27,8 @@ cargo test -p switchboard-dialect -- name     # inner loop
 cargo insta review                            # accept dialect snapshot changes
 cargo xtask conformance subscriptions/        # .slt scenarios on real Postgres
 cargo xtask sdks langgraph                    # or ts, python, codex, claude: one suite of sdks/ or workers/
-cargo xtask gate                              # finish: fmt, clippy, boundaries, deny, every suite
+cargo xtask site                              # build sites/www and check its links
+cargo xtask gate                              # finish: fmt, clippy, boundaries, deny, every suite, the site
 cargo xtask repro <seed>                      # replay a randomized failure (SWITCHBOARD_SEED=<n>)
 cargo run -p switchboard-server               # the switchboard_run_statement tool, at http://127.0.0.1:7922/mcp
 ```
@@ -51,12 +54,12 @@ before merging.
   lease implementation. Extend the owner; never parse SQL or touch Postgres from a worker.
 - **System events:** only the layer writes system.*; the worker protocol writes no events.
 - **Spec, skill, code in one commit:** a grammar or semantics change updates docs/spec.md,
-  SKILL.md and conformance together; the drift test fails otherwise.
+  SKILL.md, the pages about it and conformance together; the drift test fails otherwise.
 - **Pre-alpha, zero back-compat:** no compat layers, deprecated flags or migration shims.
   Delete the old path and sweep callers, docs and tests in one commit. Dev databases are
   dropped and recreated.
 - **Languages:** Rust in crates/, conformance/, reference/, evals/ and tools/ (xtask);
-  TypeScript and Python only in sdks/ and workers/. No new .sh or heavy CI YAML.
+  TypeScript and Python only in sdks/ and workers/, and TypeScript in sites/. No new .sh or heavy CI YAML.
 - **Three-round review stop:** if a PR keeps hitting the same class of edge case past round
   3, stop patching and simplify the approach.
 - **Measure first:** benchmark take/append/fold before optimizing; no speculative caches.

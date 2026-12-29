@@ -1,0 +1,26 @@
+import type { APIRoute } from "astro";
+
+import { getPages } from "../lib/docs.ts";
+import { GITHUB, markdownUrl } from "../lib/links.ts";
+
+/** Where the homepage's prompt sends an agent. */
+export const GET: APIRoute = async () => {
+  const pages = (await getPages()).map(({ id, title, description }) => {
+    const about = description ? `: ${description}` : "";
+    return `- [${title}](${markdownUrl(id)})${about}`;
+  });
+  return new Response(`# Start with Switchboard
+
+You're helping someone set up Switchboard, a durable event log for agents behind one SQL interface. The source is at ${GITHUB}.
+
+1. Read [Getting started](${markdownUrl("guide/getting-started")}) and follow it: run the server, then connect this client to it.
+2. Read the server's MCP instructions, or skills/switchboard/SKILL.md in the source, before you write any SQL. The dialect looks like Postgres, but it's a small language of its own.
+3. Ask what should happen on which events. Then create the event types, targets and subscriptions for it. [Workers](${markdownUrl("workers/overview")}) says how to run Codex, Claude or LangGraph on them.
+
+Ask before you run a worker. It starts agents that can change files, with the login of whoever runs it.
+
+## Pages
+
+${pages.join("\n")}
+`);
+};

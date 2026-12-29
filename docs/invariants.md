@@ -20,6 +20,7 @@ Each thing below has exactly one owner. Before adding a helper, parser, table or
 | Conformance | switchboard-conformance (conformance/) | state shared between .slt files |
 | What a statement should do, without SQL | switchboard-reference (reference/) | code shared with the compiler or the store |
 | Evals | switchboard-evals (evals/) | a model client; the agent is a command |
+| The homepage and docs site | sites/www | docs text in the app: pages are files in docs/, listed in its sidebar |
 | Repo checks | xtask (tools/xtask) | .sh scripts, or check logic in CI YAML |
 
 ## Layering rules
@@ -46,7 +47,7 @@ Dependencies point inward: edge, then service, then core.
 | HTTP clients (reqwest, ureq, isahc, surf, attohttpc, curl, awc) are direct dependencies only of switchboard-mcp-events | `cargo deny check` |
 | `tokio-postgres` is a direct dependency only of switchboard-store and switchboard-conformance. sqlx, diesel, sea-orm and postgres are banned | `cargo deny check` |
 | Licenses, advisories and sources | `cargo deny check` |
-| TypeScript uses no Node globals: what needs Node imports it from `node:`. sdks/ts/src imports nothing from Node, only web-standard APIs | oxlint (.oxlintrc.json), in `cargo xtask sdks` |
+| TypeScript uses no Node globals: what needs Node imports it from `node:`. sdks/ts/src imports nothing from Node, only web-standard APIs | oxlint (.oxlintrc.json), in `cargo xtask sdks` and `cargo xtask site` |
 
 All of these run inside `cargo xtask gate`.
 
@@ -70,7 +71,7 @@ All of these run inside `cargo xtask gate`.
 | A session never has two runs at once, also when several subscriptions deliver to it | they share its origin, and `Store::take` locks by origin; the lease fault checker |
 | A run that lost its key can't go on writing as if it had it | each call with a lease's token checks the lease before it runs anything; the conformance `worker` test |
 | One canonical thing: one parser, one catalog, one insert path | now: `cargo deny check` keeps sqlparser in the dialect, bans other parsers and keeps the Postgres driver in store and conformance. Workers using the SDK, never Postgres, is a review-bar rule: workers aren't in the Cargo workspace |
-| Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md and SKILL.md, with a ratchet for pending blocks. The conformance `docs` test then runs each one that parses |
+| Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md, SKILL.md and the site's pages, with a ratchet for pending blocks of the first two. The conformance `docs` test then runs each one that parses |
 | Harness concepts (threads, sessions) live only in workers/ | review bar. Not tool-enforced yet |
 | Pre-alpha, zero back-compat | review bar: no migration shims. Dev databases are dropped and recreated |
 

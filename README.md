@@ -16,4 +16,4 @@ switchboard-langgraph                # serves every target of type `langgraph`
 
 `workers/codex` and `workers/claude` do the same for Codex and Claude, with a session per key in a checkout of yours.
 
-Pre-alpha, under construction. The event log, attached MCP servers, subscriptions, targets, projections and all three workers work. Start with `docs/spec.md` (normative) and `docs/architecture.md`.
+Pre-alpha, under construction. The event log, attached MCP servers, subscriptions, targets, projections and all three workers work. Start with `docs/guide/getting-started.md`, then `docs/spec.md` (normative) and `docs/architecture.md`.

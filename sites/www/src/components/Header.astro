@@ -1,0 +1,22 @@
+---
+import { GITHUB } from "../lib/links.ts";
+import Logo from "./Logo.astro";
+import Search from "./Search.astro";
+---
+
+<header class="sticky top-0 z-20 border-b border-line bg-white">
+  <div class="mx-auto flex h-14 max-w-[90rem] items-center gap-6 px-5 lg:px-8">
+    <a href="/" class="flex" aria-label="Switchboard home">
+      <Logo />
+    </a>
+    <nav class="ml-auto flex items-center gap-5 text-[0.9375rem]">
+      <Search />
+      <a href="/docs/" class="hover:text-red">
+        Docs
+      </a>
+      <a href={GITHUB} class="hover:text-red">
+        GitHub
+      </a>
+    </nav>
+  </div>
+</header>

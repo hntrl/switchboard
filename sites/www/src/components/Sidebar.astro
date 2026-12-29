@@ -1,0 +1,27 @@
+---
+import { pageUrl } from "../lib/links.ts";
+import { sections } from "../lib/navigation.ts";
+
+const { current } = Astro.props as { current: string };
+---
+
+<nav aria-label="Docs" class="space-y-7 text-[0.9375rem]">
+  {sections.map(({ title, pages }) => (
+    <div>
+      <p class="mb-2 font-semibold">{title}</p>
+      <ul class="border-l border-line">
+        {pages.map(({ id, label }) => (
+          <li>
+            <a
+              href={pageUrl(id)}
+              aria-current={id === current ? "page" : undefined}
+              class="-ml-px block border-l border-transparent py-1 pl-4 text-soft wrap-break-word hover:text-ink aria-[current]:border-red aria-[current]:font-medium aria-[current]:text-ink"
+            >
+              {label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  ))}
+</nav>

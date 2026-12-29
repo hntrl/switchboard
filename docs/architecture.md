@@ -31,7 +31,7 @@ Dependencies only point inward: edge → service → core. `dialect` imports not
 The front end is `sqlparser-rs`, the SQL parser the Rust ecosystem shares.
 
 - **Its tokens and expressions, our statements.** `sqlparser` tokenizes the text and parses each expression. Our own parser reads the statements around them, `SELECT` and `INSERT` included, so what the grammar allows is written in one place, and an error can say what we'd accept instead of what Postgres would.
-- **Single source of truth.** `docs/spec.md` carries a normative EBNF of our additions. A corpus test makes every statement in the spec and `SKILL.md` parse, and makes every listed counter-example fail with its documented diagnostic.
+- **Single source of truth.** `docs/spec.md` carries a normative EBNF of our additions. A corpus test makes every statement in the spec, `SKILL.md` and the site's pages parse, and makes every listed counter-example fail with its documented diagnostic.
 - **Diagnostics for agents** are our own layer on top of `sqlparser`'s errors: spans, expected tokens, and a "did you mean" table built from the `SKILL.md` "Not" column (`KEY BY` → `PARTITION BY`). The evals measure them.
 
 ## A narrow language, not all of SQL
@@ -57,16 +57,17 @@ switchboard/
   AGENTS.md                      # <= 8 KiB router + invariants
   skills/switchboard/
     SKILL.md                     # how to WRITE the dialect: "Write this / Not" table
-    references/                  # statements, system objects, worker SDK
   docs/
     spec.md                      # the spec plus EBNF of our statements. Status: normative
     architecture.md              # this page
     invariants.md                # owners table, layering rules, review bar. Status: normative
     workflow.md                  # inner loop, finish gate, local Postgres
+    guide/  reference/  workers/ # the docs site's pages, which explain the spec
   Cargo.toml                     # workspace
   crates/{dialect,compiler,store,mcp-events,server,cli}/
   sdks/{ts,python}/              # thin worker SDKs (protocol client only)
   workers/{langgraph,codex,claude}/   # harness-native languages, each with its own AGENTS.md
+  sites/www/                     # the homepage and docs site (Astro), built from docs/
   conformance/                   # sqllogictest files on real Postgres, lease fault scenarios
   reference/                     # in-memory reference interpreter of our AST
   evals/                         # agents writing dialect statements from SKILL.md alone
@@ -83,7 +84,7 @@ Each suite is part of the codebase it covers. `AGENTS.md` asks contributors to r
 | dialect snapshots (`insta`) | statement → our AST plus diagnostics, and AST → emitted SQL |
 | parser properties and fuzzing (`proptest`, `cargo-fuzz`) | no panics, and printing then re-parsing gives the same AST |
 | reference interpreter plus differential runner (`reference/`) | an in-memory interpreter of our AST agrees with Postgres running the compiled SQL, over generated logs and queries |
-| conformance (`sqllogictest` on real Postgres) | the system matches the spec end to end. Every SQL block in `docs/spec.md` and `SKILL.md` is extracted into it |
+| conformance (`sqllogictest` on real Postgres) | the system matches the spec end to end. Every SQL block in `docs/spec.md`, `SKILL.md` and the site's pages is extracted into it |
 | lease fault checker | per-key order, one holder per key, at-least-once delivery, and no lost or duplicated appends, under killed workers, server crashes and expired leases |
 | MCP Events conformance | one Switchboard attached to another, in the gate. The `everything` server and the MCP conformance Events suite run by hand (docs/workflow.md) |
 | worker contract suites | each worker against recorded harness behavior, with live harness runs opt-in |
