@@ -32,7 +32,7 @@ Scenarios are sqllogictest files at conformance/slt/<area>/<name>.slt. Each file
 cargo xtask conformance subscriptions/        # files matching the filter; no filter runs all
 ```
 
-Statements go through the `sql` tool's own path. Each named `connection` in a file is another caller: `caller-1`, `caller-2` and so on, in order of first use. `statement count` counts the events an insert added, so not duplicates.
+Statements go through the `switchboard_run_statement` tool's own path. Each named `connection` in a file is another caller: `caller-1`, `caller-2` and so on, in order of first use. `statement count` counts the events an insert added, so not duplicates.
 
 ## Drift ratchet
 

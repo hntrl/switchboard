@@ -1,4 +1,4 @@
-//! Runs the text of a `sql` call. Conformance and the evals use this path too.
+//! Runs the text of a `switchboard_run_statement` call. Conformance and the evals use this path too.
 
 use std::fmt;
 
@@ -49,7 +49,7 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// What the `sql` tool returns for each statement.
+/// What the `switchboard_run_statement` tool returns for each statement.
 pub fn to_json(outcome: &Outcome) -> Value {
     match outcome {
         Outcome::Changed {

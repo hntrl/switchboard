@@ -15,7 +15,7 @@ Each thing below has exactly one owner. Before adding a helper, parser, table or
 | Subscription keys and leases | switchboard-store | lease logic in the server, a worker or an SDK; keys on events or projections |
 | Projector state | switchboard-store | advance a projector's position outside the transaction that writes its state |
 | MCP listeners and the read-only Events surface | switchboard-mcp-events (crates/mcp-events) | an outbound connection from any other crate |
-| The `sql` MCP tool and the worker protocol | switchboard-server (crates/server) | a protocol call that writes events |
+| The `switchboard_run_statement` MCP tool and the worker protocol | switchboard-server (crates/server) | a protocol call that writes events |
 | The CLI (`swb`) | switchboard-cli (crates/cli) | logic another crate should own; the CLI is a client |
 | Conformance | switchboard-conformance (conformance/) | state shared between .slt files |
 | What a statement should do, without SQL | switchboard-reference (reference/) | code shared with the compiler or the store |

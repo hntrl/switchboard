@@ -26,7 +26,7 @@ cargo insta review                            # accept dialect snapshot changes
 cargo xtask conformance subscriptions/        # .slt scenarios on real Postgres
 cargo xtask gate                              # finish: fmt, clippy, boundaries, deny, every suite
 cargo xtask repro <seed>                      # replay a differential failure (SWITCHBOARD_SEED=<n>)
-cargo run -p switchboard-server               # the sql tool, at http://127.0.0.1:7922/mcp
+cargo run -p switchboard-server               # the switchboard_run_statement tool, at http://127.0.0.1:7922/mcp
 ```
 
 Run the gate once at the end. CI runs the same command. Wait for green CI and review

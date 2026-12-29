@@ -1,4 +1,4 @@
-//! The `sql` tool over MCP's streamable HTTP transport.
+//! The `switchboard_run_statement` tool over MCP's streamable HTTP transport.
 
 use std::sync::Arc;
 
@@ -42,7 +42,7 @@ pub struct Tools {
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
-struct SqlRequest {
+struct RunStatement {
     /// One or more statements, separated by `;`.
     sql: String,
 }
@@ -54,9 +54,9 @@ impl Tools {
     /// Statements run in order, each on its own, and stop at the first error. Returns one
     /// result per statement.
     #[tool]
-    async fn sql(
+    async fn switchboard_run_statement(
         &self,
-        Parameters(request): Parameters<SqlRequest>,
+        Parameters(request): Parameters<RunStatement>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         match sql::run(&self.store, &caller(&context), &request.sql).await {
