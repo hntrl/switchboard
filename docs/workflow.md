@@ -7,6 +7,7 @@ Status: normative
 - Rust: rustup reads rust-toolchain.toml (1.101.0, edition 2024). Nothing to install by hand.
 - `cargo install --locked cargo-deny`, or use a prebuilt binary.
 - `cargo install cargo-insta`, for reviewing snapshots.
+- [uv](https://docs.astral.sh/uv/), for the Python packages. It installs everything else they need, Python included.
 - Postgres 17: `cargo xtask db` starts one in Docker (container switchboard-postgres, port 5432) and prints the `export SWITCHBOARD_DATABASE_URL=...` line to run. Or point `SWITCHBOARD_DATABASE_URL` at any Postgres 17 you own. The conformance harness gives each .slt file its own database on it (`swb_conformance_<path>`), dropped and recreated on every run.
 
 There are no migrations before 1.0. Dev databases are dropped and recreated.
@@ -42,7 +43,7 @@ Statements go through the `switchboard_run_statement` tool's own path. Each name
 cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex` or `claude` runs one
 ```
 
-Each test gets a server on its own fresh log. The Python packages share the environment in target/python. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each is checked with oxfmt and oxlint: `pnpm exec oxfmt sdks workers` formats them all. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
+Each test gets a server on its own fresh log. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each TypeScript package is checked with oxfmt and oxlint: `pnpm exec oxfmt sdks workers` formats them all. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
 
 ## Drift ratchet
 
@@ -54,7 +55,7 @@ The drift test parses every `sql` code block in docs/spec.md and skills/switchbo
 cargo xtask gate
 ```
 
-In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks`. Snapshots, drift and conformance all run inside the tests, so it needs `SWITCHBOARD_DATABASE_URL`, and the SDKs need Node 20.19, pnpm and Python 3.11 or newer. Run it once at the end. CI runs the same command against a Postgres 17 service.
+In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks`. Snapshots, drift and conformance all run inside the tests, so it needs `SWITCHBOARD_DATABASE_URL`, and the SDKs need Node 20.19 or newer, pnpm and uv. Run it once at the end. CI runs the same command against a Postgres 17 service.
 
 ## Randomized suites
 
