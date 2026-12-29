@@ -48,4 +48,11 @@ export const sections: Section[] = [
       { id: "reference/spec", label: "Spec" },
     ],
   },
+  {
+    title: "Command line",
+    pages: [
+      { id: "cli/overview", label: "swb" },
+      { id: "cli/docs", label: "swb docs" },
+    ],
+  },
 ];
