@@ -22,18 +22,32 @@ const source = `${GITHUB}/blob/main/${page.entry.filePath?.replace(/^(\.\.\/)+/,
   title={`${page.title} | Switchboard`}
   description={page.description}
   markdown={markdownUrl(page.id)}
+  section={page.section}
 >
   <details class="group border-b border-line lg:hidden">
-    <summary class="cursor-pointer px-5 py-3 text-[0.9375rem]">
-      {page.section}: <span class="font-medium">{page.label}</span>
+    <summary class="flex cursor-pointer items-center gap-2 px-5 py-3 text-[0.9375rem] [&::-webkit-details-marker]:hidden">
+      <span class="min-w-0 font-medium wrap-break-word">{page.title}</span>
+      <span class="ml-auto flex-none text-soft">{page.section.title} pages</span>
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.75"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        class="size-4 flex-none text-soft group-open:rotate-180"
+      >
+        <path d="m4 6 4 4 4-4" />
+      </svg>
     </summary>
     <div class="px-5 pt-2 pb-6">
-      <Sidebar current={page.id} />
+      <Sidebar section={page.section} current={page.id} />
     </div>
   </details>
   <div class="mx-auto max-w-[90rem] px-5 lg:grid lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-12 lg:px-8 xl:grid-cols-[14rem_minmax(0,46rem)_14rem] xl:justify-between">
     <aside class="sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto py-10 max-lg:hidden">
-      <Sidebar current={page.id} />
+      <Sidebar section={page.section} current={page.id} />
     </aside>
     <main id="main" class="min-w-0 py-8 lg:py-10">
       <article data-pagefind-body>
@@ -63,13 +77,13 @@ const source = `${GITHUB}/blob/main/${page.entry.filePath?.replace(/^(\.\.\/)+/,
         {previous && (
           <a href={pageUrl(previous.id)} rel="prev" class="hover:text-blue">
             <span class="block text-sm text-soft">Previous</span>
-            {previous.label}
+            {previous.title}
           </a>
         )}
         {next && (
           <a href={pageUrl(next.id)} rel="next" class="ml-auto text-right hover:text-blue">
             <span class="block text-sm text-soft">Next</span>
-            {next.label}
+            {next.title}
           </a>
         )}
       </nav>

@@ -5,6 +5,7 @@ import { Font } from "astro:assets";
 
 import Header from "../components/Header.astro";
 import { siteUrl } from "../lib/links.ts";
+import type { Section } from "../lib/navigation.ts";
 
 interface Props {
   title: string;
@@ -13,9 +14,11 @@ interface Props {
   markdown?: string;
   /** The homepage's header is narrower, with no line under it. */
   home?: boolean;
+  /** The section of the docs it's in. */
+  section?: Section;
 }
 
-const { title, description, markdown, home = false } = Astro.props;
+const { title, description, markdown, home = false, section } = Astro.props;
 ---
 
 <!doctype html>
@@ -44,7 +47,7 @@ const { title, description, markdown, home = false } = Astro.props;
     >
       Skip to content
     </a>
-    <Header {home} />
+    <Header {home} {section} />
     <slot />
   </body>
 </html>

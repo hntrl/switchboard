@@ -1,35 +1,33 @@
 ---
-import Sidebar from "../../components/Sidebar.astro";
 import Base from "../../layouts/Base.astro";
 import { getPages } from "../../lib/docs.ts";
 import { pageUrl } from "../../lib/links.ts";
 import { sections } from "../../lib/navigation.ts";
 
-const pages = await getPages();
+const pages = new Map((await getPages()).map((page) => [page.id, page]));
 ---
 
 <Base title="Docs | Switchboard" description="Guides and reference for Switchboard.">
-  <div class="mx-auto max-w-[90rem] px-5 lg:grid lg:grid-cols-[14rem_minmax(0,46rem)] lg:gap-12 lg:px-8">
-    <aside class="py-10 max-lg:hidden">
-      <Sidebar current="" />
-    </aside>
-    <main id="main" class="py-8 lg:py-10">
-      <h1 class="text-3xl font-semibold tracking-tight lg:text-4xl">Docs</h1>
-      {sections.map(({ title }) => (
-        <section class="mt-10">
-          <h2 class="border-b border-line pb-2 font-semibold">{title}</h2>
-          {pages
-            .filter((page) => page.section === title)
-            .map((page) => (
-              <a href={pageUrl(page.id)} class="group block border-b border-line py-4">
-                <span class="font-medium wrap-break-word group-hover:text-blue">{page.label}</span>
+  <main id="main" class="mx-auto max-w-[48.5rem] px-5 py-8 lg:py-10">
+    <h1 class="text-3xl font-semibold tracking-tight lg:text-4xl">Docs</h1>
+    {sections.map((section) => (
+      <section class="mt-10">
+        <h2 class="border-b border-line pb-2 text-xl font-semibold">{section.title}</h2>
+        {section.groups.map((group) => (
+          <>
+            {group.title && <h3 class="mt-6 font-semibold text-soft">{group.title}</h3>}
+            {group.pages.map(({ id, label }) => (
+              <a href={pageUrl(id)} class="group block border-b border-line py-4">
+                <span class="font-medium wrap-break-word group-hover:text-blue">{label}</span>
                 <span class="mt-1 block text-soft">
-                  {page.description ?? "The whole language, and what each part of it means."}
+                  {pages.get(id)?.description ??
+                    "The whole language, and what each part of it means."}
                 </span>
               </a>
             ))}
-        </section>
-      ))}
-    </main>
-  </div>
+          </>
+        ))}
+      </section>
+    ))}
+  </main>
 </Base>

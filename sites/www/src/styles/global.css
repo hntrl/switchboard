@@ -15,7 +15,7 @@
 
 @layer base {
   html {
-    scroll-padding-top: 5rem;
+    @apply scroll-pt-28 sm:scroll-pt-20;
   }
   body {
     @apply bg-paper font-sans text-ink antialiased;
@@ -46,6 +46,14 @@
 
   .button-ink {
     @apply bg-ink text-white hover:bg-black;
+  }
+
+  .icon-button {
+    @apply inline-flex size-11 items-center justify-center hover:text-blue;
+
+    svg {
+      @apply size-5;
+    }
   }
 
   .heading {
