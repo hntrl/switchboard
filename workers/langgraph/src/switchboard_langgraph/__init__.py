@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from collections.abc import Mapping
 from typing import Any
 
 import httpx
@@ -48,14 +47,9 @@ def run_input(input_map: Any, events: list[dict[str, Any]]) -> Any:
 
 
 class Worker:
-    """Delivers leases to deployments.
+    """Delivers leases to deployments. Each is sent the API key in the environment, if any."""
 
-    `api_keys` holds each deployment's key by its URL. A target can name any URL, so a key only
-    ever goes to the one it was configured for.
-    """
-
-    def __init__(self, api_keys: Mapping[str, str] | None = None) -> None:
-        self._api_keys = {url.rstrip("/"): key for url, key in (api_keys or {}).items()}
+    def __init__(self) -> None:
         self._clients: dict[str, LangGraphClient] = {}
 
     async def deliver(self, subscription: Subscription, lease: Delivery) -> None:
@@ -106,10 +100,8 @@ class Worker:
         )
 
     def _client(self, url: str) -> LangGraphClient:
-        url = url.rstrip("/")
         if url not in self._clients:
-            # Passing None keeps the SDK from sending the key it finds in the environment.
-            self._clients[url] = get_client(url=url, api_key=self._api_keys.get(url))
+            self._clients[url] = get_client(url=url)
         return self._clients[url]
 
 

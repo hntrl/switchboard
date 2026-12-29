@@ -20,4 +20,4 @@ CREATE SUBSCRIPTION triage_prs AS
   WITH (input_map = '{"messages": [{"role": "user", "content": "$title"}]}');
 ```
 
-`--api-keys` takes a JSON file of keys by deployment URL. AGENTS.md says how runs, failures and redeliveries behave.
+It sends every deployment the API key in `LANGSMITH_API_KEY`. AGENTS.md says how runs, failures and redeliveries behave.

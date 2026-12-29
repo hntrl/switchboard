@@ -165,18 +165,15 @@ async def test_an_outage_is_waited_out(
         await Worker().deliver(sub, lease(thread, {"n": 2}, first=2))
 
 
-async def test_a_key_goes_only_to_the_deployment_it_is_for(
+async def test_the_key_in_the_environment_is_sent(
     url: str,
     thread: str,
     failures: list[int],
     keys: list[str | None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("LANGGRAPH_API_KEY", "from the environment")
-    await Worker({"https://other.example.com": "secret"}).deliver(
-        subscription(url), lease(thread, {"n": 1})
-    )
-    assert set(keys) == {None}
-    keys.clear()
-    await Worker({f"{url}/": "secret"}).deliver(subscription(url), lease(thread, {"n": 1}))
+    for name in ("LANGGRAPH_API_KEY", "LANGCHAIN_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANGSMITH_API_KEY", "secret")
+    await Worker().deliver(subscription(url), lease(thread, {"n": 1}))
     assert set(keys) == {"secret"}

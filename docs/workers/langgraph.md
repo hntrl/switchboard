@@ -17,16 +17,11 @@ uv run --package switchboard-langgraph switchboard-langgraph --url http://127.0.
 | --- | --- |
 | `--url` | the Switchboard server. `SWITCHBOARD_URL` works too |
 | `--target` | serve only this target. Repeat it for more. All `langgraph` targets by default |
-| `--api-keys` | a JSON file of API keys, by deployment URL. `SWITCHBOARD_LANGGRAPH_KEYS` works too |
 | `--concurrency` | deliveries at once for each subscription, 10 by default |
 
-If the deployment needs a key, put it in the file:
+If your deployment needs an API key, set `LANGSMITH_API_KEY` where the worker runs.
 
-```json title="keys.json"
-{ "https://triage.example.com": "your-api-key" }
-```
-
-The worker doesn't use a key from the environment. Whoever can write to the log can name any URL in a target, so each key is sent only to its own deployment.
+> The key is sent to the `deployment_url` of every target the worker serves, and whoever can write to the log can create a target with any URL. So treat it as shared with everyone who can write there.
 
 ## Create a target
 

@@ -1,10 +1,8 @@
 import argparse
 import asyncio
-import json
 import logging
 import os
 import signal
-from pathlib import Path
 
 from switchboard_sdk import Switchboard, serve
 
@@ -28,19 +26,12 @@ def main() -> None:
         help="serve only this target. Repeatable; every `langgraph` target by default",
     )
     parser.add_argument(
-        "--api-keys",
-        type=Path,
-        default=os.environ.get("SWITCHBOARD_LANGGRAPH_KEYS"),
-        help="a JSON file of API keys, by deployment URL (SWITCHBOARD_LANGGRAPH_KEYS)",
-    )
-    parser.add_argument(
         "--concurrency", type=int, default=10, help="deliveries at once per subscription (10)"
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    worker = Worker(json.loads(args.api_keys.read_text()) if args.api_keys else None)
-    asyncio.run(_main(args.url, worker, args.targets, args.concurrency))
+    asyncio.run(_main(args.url, Worker(), args.targets, args.concurrency))
 
 
 async def _main(url: str, worker: Worker, targets: list[str] | None, concurrency: int) -> None:
