@@ -13,6 +13,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   conformance [filter]  run conformance/slt files on SWITCHBOARD_DATABASE_URL
   db                    start a local Postgres in Docker
   sdks [name]           run the suites of sdks/ and workers/: ts, python, langgraph, codex, claude
+  site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
 
 const DATABASE_URL: &str = "SWITCHBOARD_DATABASE_URL";
@@ -40,6 +41,7 @@ fn main() -> Result<()> {
         ["db"] => db(),
         ["sdks"] => sdks(SDKS),
         ["sdks", name] => sdks(&[name]),
+        ["site"] => site(),
         ["repro", seed] => run(Command::new(cargo_bin())
             .args([
                 "test",
@@ -81,6 +83,7 @@ fn gate() -> Result<()> {
         .args(["test", "--workspace", "--locked"])
         .env("INSTA_UPDATE", "no"))?;
     sdks(SDKS)?;
+    site()?;
     println!("gate: green");
     Ok(())
 }
@@ -124,12 +127,29 @@ fn typescript(root: &Path, directory: &str, package: &str) -> Result<()> {
             .env("pnpm_config_verify_deps_before_run", "false")
             .current_dir(root))
     };
-    pnpm(&[&install[..], &["!switchboard", "--no-optional"]].concat())?;
+    let packages = [
+        "!switchboard",
+        "--filter",
+        "!@switchboard/www",
+        "--no-optional",
+    ];
+    pnpm(&[&install[..], &packages].concat())?;
     pnpm(&[&install[..], &["switchboard"]].concat())?;
     pnpm(&["exec", "oxfmt", "--check", directory])?;
     pnpm(&["exec", "oxlint", directory])?;
     pnpm(&["--filter", &format!("{package}^..."), "run", "build"])?;
     pnpm(&["--filter", package, "run", "test"])
+}
+
+/// Builds the homepage and the docs. A page that isn't in the sidebar, or a dead link, fails it.
+fn site() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pnpm = |args: &[&str]| run(Command::new("pnpm").args(args).current_dir(&root));
+    let packages = ["--filter", "switchboard", "--filter", "@switchboard/www"];
+    pnpm(&[&["install", "--frozen-lockfile"], &packages[..]].concat())?;
+    pnpm(&["exec", "oxfmt", "--check", "sites/www"])?;
+    pnpm(&["exec", "oxlint", "sites/www"])?;
+    pnpm(&["--filter", "@switchboard/www", "run", "check"])
 }
 
 /// Checks and tests a Python package, in the environment uv.lock describes.

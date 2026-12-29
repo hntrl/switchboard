@@ -1,12 +1,16 @@
-//! Every `sql` block in the spec and the skill runs, in order, on one log per document. A
-//! block that doesn't parse yet is in the drift test's pending list, and is skipped here.
+//! Every `sql` block in the spec, the skill and the pages of the docs site runs, in order, on one
+//! log per document. A block that doesn't parse is the drift test's to judge, and is skipped here.
 
+use std::path::Path;
 use std::time::Duration;
 
 use switchboard_conformance::{DATABASE_URL, fresh_log, serve};
 use switchboard_dialect::parse;
 use switchboard_mcp_events::Listeners;
 use switchboard_server::sql;
+
+#[path = "../../crates/dialect/tests/support/docs.rs"]
+mod docs;
 
 /// The documents' MCP servers, all in one.
 const OFFERED: &str = "
@@ -50,22 +54,27 @@ async fn documented_statements_run() {
         .await
         .expect("defined");
     let (upstream, _stop) = serve(upstream, 0).await;
-    for (doc, text) in [
-        ("docs/spec.md", include_str!("../../docs/spec.md")),
-        (
-            "SKILL.md",
-            include_str!("../../skills/switchboard/SKILL.md"),
-        ),
-    ] {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let pages = docs::pages(&root);
+    let documents = ["docs/spec.md", "skills/switchboard/SKILL.md"].map(str::to_owned);
+    // The target types that the workers create when they connect, which pages take as given.
+    let mut types = String::new();
+    for doc in documents.iter().chain(&pages) {
+        let text = std::fs::read_to_string(root.join(doc)).expect("read doc");
         let log = fresh_log(&url, "swb_docs").await.expect("a fresh log");
-        let given = (doc == "docs/spec.md").then_some(GIVEN);
-        let blocks = text.split("```sql\n").skip(1);
-        let blocks = blocks.map(|block| block.split("```").next().unwrap_or_default());
+        let blocks = docs::sql_blocks(&text).filter(|block| !block.fails);
+        let blocks = blocks.map(|block| block.sql);
         let blocks = blocks.filter(|block| parse(block).is_ok());
         // The spec describes subscriptions before the targets they deliver to.
-        let (targets, others): (Vec<_>, Vec<_>) =
+        let (mut first, others): (Vec<_>, Vec<_>) =
             blocks.partition(|block| block.starts_with("CREATE TARGET TYPE"));
-        for block in targets.into_iter().chain(given).chain(others) {
+        if doc == "docs/spec.md" {
+            types = first.concat();
+            first.push(GIVEN.to_owned());
+        } else if pages.contains(doc) {
+            first.push(types.clone());
+        }
+        for block in first.into_iter().chain(others) {
             let block = block
                 .replace("https://mcp.github.com", &upstream)
                 .replace("https://mcp.pagerduty.com", &upstream)

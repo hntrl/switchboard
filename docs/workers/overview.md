@@ -1,0 +1,86 @@
+---
+title: Workers
+description: How events reach Codex, Claude and LangGraph, and how to run the worker for each.
+---
+
+The server never calls an agent. A worker does: it connects to the server, takes events from the subscriptions it serves, and runs an agent on them. Workers hold the agents' credentials, so the server doesn't have to.
+
+Switchboard comes with three:
+
+| worker | target type | a key is | a delivery is |
+| --- | --- | --- | --- |
+| [Codex](../../workers/codex/README.md) | `codex` | a Codex thread | a turn |
+| [Claude](../../workers/claude/README.md) | `claude` | a Claude session | a query |
+| [LangGraph](../../workers/langgraph/README.md) | `langgraph` | a thread on a deployment | a run |
+
+## Run one
+
+None of them are published yet, so build them from the repo. Codex and Claude need Node 20 or newer, and use the login or API key of whoever runs the worker:
+
+```sh title="Codex"
+pnpm --filter "@switchboard/codex..." install
+pnpm --filter "@switchboard/codex..." build
+node workers/codex/dist/src/main.js --url http://127.0.0.1:7922
+```
+
+```sh title="Claude"
+pnpm --filter "@switchboard/claude..." install
+pnpm --filter "@switchboard/claude..." build
+node workers/claude/dist/src/main.js --url http://127.0.0.1:7922
+```
+
+LangGraph needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer:
+
+```sh title="LangGraph"
+uv run --package switchboard-langgraph switchboard-langgraph --url http://127.0.0.1:7922
+```
+
+A worker creates its target type when it connects, and serves every target of that type. `--target` limits it to the ones you name.
+
+> Anyone who can write to the log can create a target, which picks the directory and what the agent may do there. Give a Codex or Claude worker its own user or container.
+
+## Give it work
+
+A target is where the work happens, and a subscription says which events go there:
+
+```sql title="A target and a subscription"
+CREATE EVENT ci.check.failed VERSION 1 (
+  repo TEXT NOT NULL, number INT NOT NULL, name TEXT NOT NULL
+);
+
+CREATE TARGET ci_fixer TYPE codex OPTIONS (repo_path = '/workspace/app');
+
+CREATE SUBSCRIPTION fix_checks AS
+  SELECT * FROM ci.check.failed
+  PARTITION BY repo, number
+  DELIVER TO ci_fixer
+  WITH (prompt = 'Fix the failed check and push.');
+```
+
+`SHOW TARGET TYPES` lists the options each type takes. `OPTIONS` belong to the target, and `WITH` to the subscription.
+
+## What happens to a delivery
+
+1. The worker takes a key's next event, or a batch of them with `COALESCE AFTER`. The key is leased, so nobody else gets it.
+2. It finds the key's session, or starts one, and gives the agent the events.
+3. Codex and Claude get `switchboard_run_statement` for that run, and what they insert names the events they were given. The LangGraph worker doesn't pass it on, so a graph that writes events has to connect to the server itself.
+4. When the run succeeds, the key moves on. When it fails, that's a failed attempt, and the same events are delivered again.
+5. After five failed attempts, or your `MAX ATTEMPTS`, the key parks. `RESUME KEY` tries again and `SKIP EVENT` moves past the event.
+
+The worker extends the lease for as long as the run takes. If the worker dies, the lease runs out and another worker can take the key. An agent can see the same event twice, so record anything that must happen once as an event with a `UNIQUE` constraint first.
+
+## See what's going on
+
+```sql title="Backlog and stuck keys"
+SHOW TARGETS;
+
+SELECT subscription, key, lag, attempts, status
+FROM system.keys
+WHERE status = 'parked' OR lag > 0;
+```
+
+`workers_online` in `SHOW TARGETS` counts the workers that asked for work in the last minute. A target with none of them only builds up a `backlog`.
+
+## Write your own
+
+The SDKs in [`sdks/ts`](../../sdks/ts/src/index.ts) and [`sdks/python`](../../sdks/python/src/switchboard_sdk/__init__.py) do the leasing. You write `deliver`, and create a target type for it. [The spec](../spec.md#targets-and-workers) describes both.

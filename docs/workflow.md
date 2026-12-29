@@ -45,9 +45,21 @@ cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `code
 
 Each test gets a server on its own fresh log. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each TypeScript package is checked with oxfmt and oxlint: `pnpm exec oxfmt sdks workers` formats them all. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
 
+## Docs site
+
+```sh
+pnpm --filter @switchboard/www install
+pnpm --filter @switchboard/www dev            # http://localhost:4321, reloads as docs/ changes
+cargo xtask site                              # what the gate runs: format, lint, types, build, links
+```
+
+sites/www publishes docs/spec.md and the pages in docs/guide, docs/reference, docs/workers and docs/cli. A new page is a Markdown file with a `title` and a `description`, plus a line in sites/www/src/lib/navigation.ts. Link to other files by relative path, so links work on GitHub too: the build points them at pages, or at GitHub for files that aren't published.
+
+A page's `sql` blocks run in order on a fresh log, with the workers' target types already there. A fence can have a title (`sql title="…"`), and `sql error` marks a statement that must not parse.
+
 ## Drift ratchet
 
-The drift test parses every `sql` code block in docs/spec.md and skills/switchboard/SKILL.md with the dialect. Blocks it can't parse yet are listed in crates/dialect/tests/drift.pending, one per line as `<file>#<n> | <first line of the block>`. The test fails on a non-pending block that fails, a pending block that now parses, or a stale entry. Landing a statement means deleting its entries.
+The drift test parses every `sql` code block in docs/spec.md, skills/switchboard/SKILL.md and the site's pages with the dialect. Blocks of the spec and the skill that it can't parse yet are listed in crates/dialect/tests/drift.pending, one per line as `<file>#<n> | <first line of the block>`. The test fails on a non-pending block that fails, a pending block that now parses, or a stale entry. Landing a statement means deleting its entries.
 
 ## Finish gate
 
@@ -55,7 +67,7 @@ The drift test parses every `sql` code block in docs/spec.md and skills/switchbo
 cargo xtask gate
 ```
 
-In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks`. Snapshots, drift and conformance all run inside the tests, so it needs `SWITCHBOARD_DATABASE_URL`, and the SDKs need Node 20.19 or newer, pnpm and uv. Run it once at the end. CI runs the same command against a Postgres 17 service.
+In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks` and `cargo xtask site`. Snapshots, drift and conformance all run inside the tests, so it needs `SWITCHBOARD_DATABASE_URL`, and the SDKs and the site need Node 22.23.4 or newer, pnpm and uv. Run it once at the end. CI runs the same command against a Postgres 17 service.
 
 ## Randomized suites
 

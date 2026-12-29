@@ -1,16 +1,21 @@
-//! The drift test: every ```sql block in the spec and the skill must parse.
+//! The drift test: every ```sql block in the spec, the skill and the pages of the docs site
+//! must parse, and every ```sql error block must not.
 //!
-//! Blocks the dialect can't parse yet are listed in `drift.pending` as
-//! `<file>#<n> | <first line>`. It's a ratchet: a block that fails without an entry, an
-//! entry whose block now parses, and an entry that matches no block all fail.
+//! Blocks of the spec and the skill that the dialect can't parse yet are listed in
+//! `drift.pending` as `<file>#<n> | <first line>`. It's a ratchet: a block that fails without
+//! an entry, an entry whose block now parses, and an entry that matches no block all fail.
+//! Pages have no entries: they only describe what works.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const DOCS: &[&str] = &["docs/spec.md", "skills/switchboard/SKILL.md"];
+#[path = "support/docs.rs"]
+mod docs;
+
+const RATCHETED: &[&str] = &["docs/spec.md", "skills/switchboard/SKILL.md"];
 
 #[test]
-fn spec_and_skill_parse() {
+fn documented_statements_parse() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let pending_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/drift.pending");
     let mut pending: BTreeMap<String, String> = std::fs::read_to_string(&pending_file)
@@ -24,13 +29,24 @@ fn spec_and_skill_parse() {
         .collect();
 
     let mut problems = Vec::new();
-    for doc in DOCS {
-        let text = std::fs::read_to_string(root.join(doc)).expect("read doc");
-        for (n, block) in sql_blocks(&text).into_iter().enumerate() {
+    let pages = docs::pages(&root);
+    let ratcheted = RATCHETED.iter().map(|&doc| doc.to_owned());
+    for doc in ratcheted.chain(pages.iter().cloned()) {
+        let text = std::fs::read_to_string(root.join(&doc)).expect("read doc");
+        for (n, docs::Block { sql: block, fails }) in docs::sql_blocks(&text).enumerate() {
             let key = format!("{doc}#{}", n + 1);
             let first = block.lines().next().unwrap_or_default().trim().to_owned();
             let parsed = switchboard_dialect::parse(&block);
+            if fails {
+                if parsed.is_ok() {
+                    problems.push(format!("{key} is marked `error`, but it parses"));
+                }
+                continue;
+            }
             match (pending.remove(&key), parsed) {
+                (Some(_), _) if pages.contains(&doc) => {
+                    problems.push(format!("{key}: a page can't be in drift.pending"))
+                }
                 (None, Ok(_)) => {}
                 (None, Err(diagnostic)) => problems.push(format!(
                     "{key} doesn't parse: {diagnostic}\n  fix the block or the dialect \
@@ -52,22 +68,4 @@ fn spec_and_skill_parse() {
             .map(|key| format!("{key} matches no block: delete it from drift.pending")),
     );
     assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
-}
-
-/// The contents of each fenced ```sql block, in order.
-fn sql_blocks(markdown: &str) -> Vec<String> {
-    let mut blocks = Vec::new();
-    let mut current: Option<String> = None;
-    for line in markdown.lines() {
-        match current.as_mut() {
-            None if line.trim_start() == "```sql" => current = Some(String::new()),
-            None => {}
-            Some(_) if line.trim_start() == "```" => blocks.extend(current.take()),
-            Some(block) => {
-                block.push_str(line);
-                block.push('\n');
-            }
-        }
-    }
-    blocks
 }
