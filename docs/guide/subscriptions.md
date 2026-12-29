@@ -120,4 +120,4 @@ DROP SUBSCRIPTION supervise;
 
 - [Agent runs](agent-runs.md) covers what an agent can do from inside a delivery.
 - [Workers](../workers/overview.md) has the options of each target type.
-- [The spec](../spec.md#subscriptions) has every clause.
+- [The reference](../reference/sql/subscriptions.md) has every clause.

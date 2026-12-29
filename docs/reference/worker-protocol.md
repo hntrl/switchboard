@@ -1,0 +1,96 @@
+---
+title: Worker protocol
+description: The four calls a worker uses to take events and finish them.
+---
+
+The [SDKs](../workers/custom.md) use this protocol for you. Read this page to write a worker in another language.
+
+Each call is a JSON-RPC 2.0 request, sent as a `POST` to `/worker`. The `Switchboard-Caller` header is the worker's name. Give each process its own, because `system.keys` shows it.
+
+```sh title="Take a key"
+curl http://127.0.0.1:7922/worker \
+  -H 'Content-Type: application/json' \
+  -H 'Switchboard-Caller: mailer-1' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "subscriptions/take",
+       "params": {"subscription": "announce_deploys", "lease": 60, "wait": 30}}'
+```
+
+All times are in seconds.
+
+## subscriptions/take
+
+Leases keys that have events waiting. While a key is leased, nobody else can take it.
+
+| parameter | |
+| --- | --- |
+| `subscription` | which one to take from. Required |
+| `lease` | how long to keep the keys, up to a day. Required |
+| `limit` | how many keys, from 1 to 100. 1 by default |
+| `wait` | how long to wait for a key if there's none, up to 30. 0 by default |
+
+```json title="Result"
+{
+  "leases": [
+    {
+      "lease": "c3fe39b1-e05c-4540-8e62-deca828afb1f",
+      "token": "cf17ac93-0659-4cec-b22d-e8971e73d654",
+      "key": "api",
+      "attempt": 1,
+      "leased_until": "2026-01-31T09:31:00.067714Z",
+      "positions": [5],
+      "events": [{ "service": "api", "version": "1.4.0" }]
+    }
+  ]
+}
+```
+
+| field | |
+| --- | --- |
+| `lease` | the lease's id, for the other calls |
+| `token` | for the run you start, [see below](#give-the-run-its-token) |
+| `key` | the key, [as text](sql/subscriptions.md#keys-as-text) |
+| `attempt` | 1 on the first try |
+| `positions`, `events` | where each event is in the log, and what the subscription's query selects |
+
+If there's nothing to take, `leases` is empty. There's one event for each key, or a batch with `COALESCE AFTER`.
+
+## subscriptions/ack
+
+`{"lease": "…"}`. The work is done: moves the key past these events and frees it. The result is `{}`.
+
+If the lease ran out but the key hasn't been freed yet, the `ack` still counts.
+
+## subscriptions/extend
+
+`{"lease": "…", "duration": 60}`. Keeps the key for that long from now, up to a day. The result has the new `leased_until`.
+
+## subscriptions/release
+
+`{"lease": "…", "error": "…"}`. Frees the key without moving it on. With an `error`, it counts as a failed attempt. Without one, such as when the worker is stopping, it doesn't.
+
+A lease that runs out is a failed attempt too. After `MAX ATTEMPTS`, the key parks.
+
+## Errors
+
+They're JSON-RPC errors, in a response with status 200:
+
+| code | when |
+| --- | --- |
+| `-32001` | the lease has ended. Stop the work, because another worker may have the key |
+| `-32602` | a parameter is wrong, or there's no such subscription |
+| `-32601` | there's no such method |
+| `-32603` | something failed on the server, such as its database connection. Try again |
+
+## Give the run its token
+
+If your worker starts an agent, give it [`switchboard_run_statement`](run-statement.md) for that run, with the lease's `token` in a `Switchboard-Token` header. The agent's inserts then say what they're in response to, and `DELIVER TO CURRENT` works. The token works for as long as the lease does. It can't be used to finish the lease.
+
+## The life of a worker
+
+1. Run `CREATE TARGET TYPE IF NOT EXISTS …` with the tool.
+2. Read `system.targets` and `system.subscriptions` for the ones to serve.
+3. Look for new `system.subscription.*` and `system.target.*` events now and then, and read those views again when there are some.
+4. For each subscription, `take` in a loop. Do the work, `extend` while it takes long, then `ack`, or `release` with the error.
+5. When stopping, `release` what you hold without an error.
+
+Acknowledge after the work, so that a crash repeats it instead of losing it.
