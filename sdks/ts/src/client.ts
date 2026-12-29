@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 
+import { z } from "zod";
+
 const LEASE_ENDED = -32001;
 
 /** The layer refused a call. */
@@ -12,23 +14,48 @@ export class LeaseEnded extends Refused {}
 /** A statement failed. The ones before it in the same text took effect. */
 export class StatementFailed extends Error {}
 
-export type Row = Record<string, unknown>;
+export const Row = z.record(z.string(), z.unknown());
+export type Row = z.infer<typeof Row>;
+
+const Lease = z
+  .object({
+    lease: z.string(),
+    /** For the run this delivery starts: see `mcp`. */
+    token: z.string(),
+    key: z.string(),
+    attempt: z.number(),
+    leased_until: z.string(),
+    /** Where each event is in the log. A redelivery starts with the same ones. */
+    positions: z.array(z.number()),
+    events: z.array(Row),
+  })
+  .transform(({ lease: id, leased_until: leasedUntil, ...rest }) => ({ id, leasedUntil, ...rest }));
 
 /** A key that's this worker's until `leasedUntil`, and what to deliver for it. */
-export interface Lease {
-  id: string;
-  /** For the run this delivery starts: see `mcp`. */
-  token: string;
-  key: string;
-  attempt: number;
-  leasedUntil: string;
-  /** Where each event is in the log. A redelivery starts with the same ones. */
-  positions: number[];
-  events: Row[];
-}
+export type Lease = z.infer<typeof Lease>;
+
+const Taken = z.object({ leases: z.array(Lease) });
+
+const Result = z.looseObject({
+  rows: z.array(Row).optional(),
+  truncated: z.boolean().optional(),
+});
 
 /** What a statement answers. A query has `rows`. */
-export type Result = { rows?: Row[]; truncated?: boolean } & Row;
+export type Result = z.infer<typeof Result>;
+
+const ToolAnswer = z.discriminatedUnion("isError", [
+  z.object({ isError: z.literal(true), content: z.array(z.object({ text: z.string() })) }),
+  z.object({
+    isError: z.literal(false),
+    structuredContent: z.object({ results: z.array(Result) }),
+  }),
+]);
+
+const Answer = z.union([
+  z.object({ error: z.object({ code: z.number(), message: z.string() }) }),
+  z.object({ result: z.unknown() }),
+]);
 
 /** An MCP server, as harnesses take it. */
 export interface McpServer {
@@ -60,11 +87,8 @@ export class Switchboard {
 
   /** Runs statements, and returns the result of each. */
   async runStatement(sql: string): Promise<Result[]> {
-    const answer = await this.#call<{
-      isError: boolean;
-      content: { text: string }[];
-      structuredContent: { results: Result[] };
-    }>("/mcp", "tools/call", { name: "switchboard_run_statement", arguments: { sql } });
+    const params = { name: "switchboard_run_statement", arguments: { sql } };
+    const answer = ToolAnswer.parse(await this.#call("/mcp", "tools/call", params));
     if (answer.isError) throw new StatementFailed(answer.content[0]?.text);
     return answer.structuredContent.results;
   }
@@ -81,14 +105,8 @@ export class Switchboard {
     options: { lease: number; limit?: number; wait?: number },
   ): Promise<Lease[]> {
     const { lease, limit = 1, wait = 0 } = options;
-    const { leases } = await this.#call<{
-      leases: (Omit<Lease, "id" | "leasedUntil"> & { lease: string; leased_until: string })[];
-    }>("/worker", "subscriptions/take", { subscription, limit, lease, wait });
-    return leases.map(({ lease: id, leased_until: leasedUntil, ...rest }) => ({
-      id,
-      leasedUntil,
-      ...rest,
-    }));
+    const params = { subscription, limit, lease, wait };
+    return Taken.parse(await this.#call("/worker", "subscriptions/take", params)).leases;
   }
 
   /** Moves the key past the lease's events, and frees it. */
@@ -107,7 +125,7 @@ export class Switchboard {
   }
 
   /** Throws `Refused` for the layer's own errors, and anything else when it can't be reached. */
-  async #call<T>(path: string, method: string, params: object): Promise<T> {
+  async #call(path: string, method: string, params: object): Promise<unknown> {
     const response = await fetch(new URL(path, this.#url), {
       method: "POST",
       headers: {
@@ -120,9 +138,7 @@ export class Switchboard {
       signal: AbortSignal.timeout(60_000),
     });
     if (!response.ok) throw new Error(`${path} answered ${response.status}`);
-    const answer = (await response.json()) as
-      | { result: T }
-      | { error: { code: number; message: string } };
+    const answer = Answer.parse(await response.json());
     if ("result" in answer) return answer.result;
     const { code, message } = answer.error;
     throw new (code === LEASE_ENDED ? LeaseEnded : Refused)(message);

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+
+import { ZodError } from "zod";
 
 import { type Deliver, LeaseEnded, StatementFailed, Switchboard, serve } from "../src/index.js";
 import * as testing from "./testing.js";
@@ -175,6 +179,23 @@ test("the client says what was refused", async (t) => {
   assert.ok(lease);
   await layer.ack(lease);
   await assert.rejects(layer.extend(lease, 60), LeaseEnded);
+});
+
+test("an answer of another shape is an error", async (t) => {
+  let answer: object = {};
+  const server = createServer((_, response) => response.end(JSON.stringify(answer)));
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const layer = new Switchboard(`http://127.0.0.1:${address.port}`);
+  await assert.rejects(layer.take("s", { lease: 60 }), ZodError);
+  answer = { result: { leases: [{ lease: "l", key: 1 }] } };
+  await assert.rejects(layer.take("s", { lease: 60 }), ZodError);
+  answer = { result: { isError: false } };
+  await assert.rejects(layer.runStatement("SELECT 1"), ZodError);
+  answer = { error: { code: -32001, message: "ended" } };
+  await assert.rejects(layer.take("s", { lease: 60 }), LeaseEnded);
 });
 
 test("a run's own statements come back to its key", async (t) => {
