@@ -1,16 +1,15 @@
 /** The homepage's art: an ensemble of agents, seated in rows around Switchboard, and the lines between them. */
 
-/** The size of a cell of the dither on the page, in pixels. */
-export const CELL = 2;
-
-/** Indexes into the palette. What isn't drawn on is clear, and paper hides the lines behind a dot. */
-export const PALETTE = ["#000000", "#e8edf4", "#1c2f66", "#1257ff"];
-const [PAPER, NAVY, BLUE] = [1, 2, 3];
+/** Red, green and blue. An agent is shaded with the first on the second, which is the page's background. */
+const [NAVY, PAPER] = [
+  [28, 47, 102],
+  [232, 237, 244],
+] as const;
 
 interface Layout {
   /** Where the rows are, seen from Switchboard: 0 is to its right, and a quarter turn is below it. */
   facing: number;
-  /** How far away the first row is, and how far each row is from the one before, in cells. */
+  /** How far away the first row is, and how far each row is from the one before, in pixels. */
   first: number;
   step: number;
   rows: number;
@@ -25,15 +24,15 @@ interface Layout {
 export const layouts = {
   small: {
     facing: Math.PI / 2,
-    first: 38,
-    step: 22,
+    first: 76,
+    step: 44,
     rows: 5,
     angle: [1.05, 0.68],
-    gap: 16,
-    radius: 5,
+    gap: 32,
+    radius: 10,
   },
-  medium: { facing: 0, first: 58, step: 27, rows: 6, angle: [1.02, 0.8], gap: 18, radius: 6 },
-  large: { facing: 0, first: 68, step: 30, rows: 8, angle: [1.02, 0.63], gap: 19, radius: 6 },
+  medium: { facing: 0, first: 116, step: 54, rows: 6, angle: [1.02, 0.8], gap: 36, radius: 12 },
+  large: { facing: 0, first: 136, step: 60, rows: 8, angle: [1.02, 0.63], gap: 38, radius: 12 },
 } satisfies Record<string, Layout>;
 
 export type Size = keyof typeof layouts;
@@ -42,8 +41,6 @@ export interface Dot {
   x: number;
   y: number;
   radius: number;
-  /** How much of it is orange, 0 to 1. */
-  shade: number;
 }
 
 export interface Ensemble {
@@ -51,11 +48,13 @@ export interface Ensemble {
   height: number;
   switchboard: Dot;
   agents: Dot[];
+  /** How dark an agent is at a point, 0 to 1. */
+  shade: (x: number, y: number) => number;
 }
 
 export function getEnsemble(size: Size): Ensemble {
   const { facing, first, step, rows, angle, gap, radius }: Layout = layouts[size];
-  const switchboard = { x: 0, y: 0, radius: Math.round(radius * 1.6), shade: 0 };
+  const switchboard = { x: 0, y: 0, radius: Math.round(radius * 1.65) };
   const agents: Dot[] = [];
   for (let row = 0; row < rows; row += 1) {
     const away = first + row * step;
@@ -63,13 +62,10 @@ export function getEnsemble(size: Size): Ensemble {
     const last = Math.round((2 * half * away) / gap);
     for (let seat = 0; seat <= last; seat += 1) {
       const turn = half * ((2 * seat) / last - 1);
-      // The light falls on the rows in the middle, and wanders a little.
-      const light = (row - rows * 0.32 - Math.sin(turn * 1.6 + 0.5)) / (rows * 0.27);
       agents.push({
         x: Math.round(Math.cos(facing + turn) * away),
         y: Math.round(Math.sin(facing + turn) * away),
         radius,
-        shade: 0.3 + 0.62 * Math.exp(-light * light),
       });
     }
   }
@@ -85,45 +81,52 @@ export function getEnsemble(size: Size): Ensemble {
     height: Math.max(...dots.map((dot) => dot.y + dot.radius)),
     switchboard,
     agents,
+    /** It's darkest in the rows in the middle, and that wanders a little. */
+    shade(x, y) {
+      const [right, down] = [x - switchboard.x, y - switchboard.y];
+      const row = (Math.hypot(right, down) - first) / step;
+      const turn = Math.atan2(down, right) - facing;
+      const light = (row - rows * 0.32 - Math.sin(turn * 1.6 + 0.5)) / (rows * 0.27);
+      return 0.14 + 0.8 * Math.exp(-light * light);
+    },
   };
 }
 
-/** How far a dot reaches to each side, for each of its rows of cells from the top. */
-const reaches = (radius: number) =>
-  Array.from({ length: radius * 2 }, (_, row) =>
-    Math.round(Math.sqrt(radius * radius - (row + 0.5 - radius) ** 2)),
-  );
-
-/** The outline of a dot as an SVG path. It covers the same cells as the drawing. */
-export function outline({ x, y, radius }: Dot): string {
-  return reaches(radius)
-    .map((reach, row) => `M${x - reach} ${y - radius + row}h${reach * 2}v1h${-reach * 2}z`)
-    .join("");
-}
-
-/** Bayer's 8 by 8 matrix: how much shade a cell needs before it's filled, 0 to 1. */
-function threshold(x: number, y: number): number {
-  let order = 0;
-  for (let bit = 0; bit < 3; bit += 1) {
-    const [right, down] = [(x >> bit) & 1, (y >> bit) & 1];
-    order = order * 4 + ((right ^ down) * 2 + down);
-  }
-  return (order + 0.5) / 64;
-}
-
-/** The dots as indexes into the palette, row by row. */
-export function drawDots({ width, height, switchboard, agents }: Ensemble): Uint8Array {
-  const pixels = new Uint8Array(width * height);
-  for (const dot of [switchboard, ...agents]) {
-    reaches(dot.radius).forEach((reach, row) => {
-      const y = dot.y - dot.radius + row;
-      for (let x = dot.x - reach; x < dot.x + reach; x += 1) {
-        const color = dot.shade > threshold(x, y) ? NAVY : PAPER;
-        pixels[y * width + x] = dot === switchboard ? BLUE : color;
+/**
+ * The agents as red, green, blue and alpha, with `density` pixels to each pixel of the page. The points of
+ * their shading are one pixel each. What a point rounds off is passed on to the pixels after it, which
+ * spaces the points evenly, and a little chance keeps them from lining up.
+ */
+export function drawAgents(ensemble: Ensemble, density: number, random: () => number) {
+  const width = Math.ceil(ensemble.width * density);
+  const height = Math.ceil(ensemble.height * density);
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  for (const agent of ensemble.agents) {
+    const [x, y, radius] = [agent.x * density, agent.y * density, agent.radius * density];
+    const [left, right] = [Math.floor(x - radius), Math.ceil(x + radius)];
+    let owed = new Float32Array(right - left + 2);
+    for (let row = Math.floor(y - radius); row < Math.ceil(y + radius); row += 1) {
+      const below = new Float32Array(owed.length);
+      for (let column = left; column < right; column += 1) {
+        // A pixel on the edge is partly covered.
+        const cover = radius + 0.5 - Math.hypot(column + 0.5 - x, row + 0.5 - y);
+        if (cover <= 0) continue;
+        const at = column - left + 1;
+        const shade = ensemble.shade(column / density, row / density) + owed[at]!;
+        const filled = shade > 0.25 + random() * 0.5;
+        const rest = shade - Number(filled);
+        owed[at + 1]! += (rest * 7) / 16;
+        below[at - 1]! += (rest * 3) / 16;
+        below[at]! += (rest * 5) / 16;
+        below[at + 1]! += rest / 16;
+        const pixel = (row * width + column) * 4;
+        pixels.set(filled ? NAVY : PAPER, pixel);
+        pixels[pixel + 3] = cover * 255;
       }
-    });
+      owed = below;
+    }
   }
-  return pixels;
+  return { width, height, pixels };
 }
 
 const between = (from: Dot, to: Dot) => Math.hypot(to.x - from.x, to.y - from.y);
@@ -143,7 +146,7 @@ export function connect(from: Dot, to: Dot, { agents }: Ensemble, random: () => 
           a * from.x + b * middle.x + c * to.x - agent.x,
           a * from.y + b * middle.y + c * to.y - agent.y,
         ];
-        return Math.hypot(dx, dy) < agent.radius + 1;
+        return Math.hypot(dx, dy) < agent.radius + 2;
       });
     }).length;
     const path = `M${from.x} ${from.y}Q${middle.x.toFixed(1)} ${middle.y.toFixed(1)} ${to.x} ${to.y}`;
@@ -184,4 +187,13 @@ export function getOpening(ensemble: Ensemble, random: () => number): [Dot, Dot]
     lines.push([from, to]);
   }
   return lines;
+}
+
+/** A small seeded generator, so that every build has the same still image. */
+export function seeded(seed: number) {
+  let state = seed;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
 }
