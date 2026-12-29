@@ -107,4 +107,4 @@ The worker notices the subscription within about a second. You don't need to res
 - **Give an agent the tool.** `layer.mcp(…)` returns an MCP server configuration for one run. Mount it in your harness, and what the agent writes [says what it's in response to](../guide/agent-runs.md).
 - **Take long if you need to.** The lease is extended for as long as `deliver` runs.
 
-The two SDK pages list everything else: [TypeScript](typescript-sdk.md) and [Python](python-sdk.md). To write a worker in another language, use [the worker protocol](../spec.md#the-worker-protocol) directly.
+The two SDK pages list everything else: [TypeScript](typescript-sdk.md) and [Python](python-sdk.md). To write a worker in another language, use [the worker protocol](../reference/worker-protocol.md) directly.
