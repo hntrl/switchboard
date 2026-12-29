@@ -1,0 +1,185 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: output
+input_file: crates/dialect/tests/inputs/session/delivery.sql
+---
+CREATE EVENT job.queued VERSION 1 (repo TEXT, number INT, tags JSONB)
+=> CREATE EVENT job.queued VERSION 1 (repo TEXT, number INT, tags JSONB)
+
+CREATE TARGET fixer TYPE codex
+=> error: 1:26: there's no target type `codex`
+
+CREATE TARGET TYPE codex VERSION 1 TARGET OPTIONS (repo_path TEXT NOT NULL, sandbox TEXT NOT NULL DEFAULT 'none', depth INT) SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL)
+=> CREATE TARGET TYPE codex VERSION 1 TARGET OPTIONS (repo_path TEXT NOT NULL, sandbox TEXT NOT NULL DEFAULT 'none', depth INT) SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL)
+
+CREATE TARGET TYPE codex VERSION 1
+=> error: 1:20: version 1 of the target type `codex` has other options
+hint: to change it, use VERSION 2
+
+CREATE TARGET TYPE IF NOT EXISTS codex VERSION 1
+=> error: 1:34: version 1 of the target type `codex` has other options
+hint: to change it, use VERSION 2
+
+CREATE TARGET TYPE IF NOT EXISTS codex VERSION 1 TARGET OPTIONS (repo_path TEXT NOT NULL, sandbox TEXT NOT NULL DEFAULT 'none', depth INT) SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL)
+=> CREATE TARGET TYPE IF NOT EXISTS codex VERSION 1 TARGET OPTIONS (repo_path TEXT NOT NULL, sandbox TEXT NOT NULL DEFAULT 'none', depth INT) SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL)
+
+CREATE TARGET TYPE other VERSION 1 TARGET OPTIONS (a INT DEFAULT 'x')
+=> error: 1:52: `a` is INT: expected INT, got a string
+
+CREATE TARGET TYPE other VERSION 1 TARGET OPTIONS (a INT NOT NULL DEFAULT NULL)
+=> error: 1:52: `a` is NOT NULL, so its DEFAULT can't be NULL
+
+CREATE TARGET TYPE other VERSION 1 TARGET OPTIONS (a INT, a TEXT)
+=> error: 1:59: `a` is declared twice
+
+CREATE TARGET fixer TYPE codex
+=> error: 1:15: the option `repo_path` has to be set
+
+CREATE TARGET fixer TYPE codex OPTIONS (repo_pth = '/a')
+=> error: 1:41: there's no option `repo_pth`
+hint: did you mean `repo_path`?
+
+CREATE TARGET fixer TYPE codex OPTIONS (repo_path = '/a', depth = 'deep')
+=> error: 1:115: `depth` is INT: expected INT, got a string
+
+CREATE TARGET fixer TYPE codex OPTIONS (repo_path = '/a', repo_path = '/b')
+=> error: 1:59: `repo_path` is set twice
+
+CREATE TARGET fixer TYPE codex OPTIONS (repo_path = '/a')
+=> CREATE TARGET fixer TYPE codex OPTIONS (repo_path = '/a')
+
+CREATE TARGET fixer TYPE codex OPTIONS (repo_path = '/a')
+=> error: 1:15: the target `fixer` already exists
+hint: `ALTER TARGET fixer OPTIONS (…)` changes it
+
+ALTER TARGET fixer OPTIONS (repo_path = NULL)
+=> error: 1:14: the option `repo_path` has to be set
+
+ALTER TARGET fixer OPTIONS (depth = 2)
+=> ALTER TARGET fixer OPTIONS (depth = 2)
+
+ALTER TARGET fixr OPTIONS (depth = 2)
+=> error: 1:14: there's no target `fixr`
+hint: did you mean `fixer`?
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO fixer
+=> error: 1:21: the option `prompt` has to be set
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = 'go', sandbox = 'x')
+=> error: 1:89: there's no option `sandbox`
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO fixer WITH (COALESCE AFTER 5 SECONDS)
+=> error: 1:74: `COALESCE` is a clause of its own, not an option
+hint: `WITH (…)` holds only the target type's SUBSCRIPTION OPTIONS
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued KEY BY repo DELIVER TO fixer
+=> error: 1:51: `KEY BY` isn't a clause of a subscription
+hint: the key is `PARTITION BY column, …`
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued ORDER BY number DELIVER TO fixer
+=> error: 1:51: a subscription's query has no `ORDER`
+hint: each key gets its events in `_position` order
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued PARTITION BY rpeo DELIVER TO fixer
+=> error: 1:64: there's no column `rpeo`
+hint: did you mean `repo`?
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued PARTITION BY tags DELIVER TO fixer
+=> error: 1:64: PARTITION BY can't use `tags`: it's JSONB
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued PARTITION BY repo, repo DELIVER TO fixer WITH (prompt = 'go')
+=> error: 1:70: `repo` is listed twice
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued PARTITION BY repo
+=> error: expected DELIVER TO and a target, found the end
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO CURRENT
+=> error: 1:51: `DELIVER TO CURRENT` isn't supported yet
+hint: name a target: `SHOW TARGETS` lists them
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO fixer DELIVER TO fixer
+=> error: 1:68: `DELIVER` is written twice
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued MAX ATTEMPTS 0 DELIVER TO fixer
+=> error: 1:64: `MAX ATTEMPTS` counts from 1
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued COALESCE AFTER 5 FORTNIGHTS DELIVER TO fixer
+=> error: 1:68: expected SECONDS, MINUTES, HOURS or DAYS, found `FORTNIGHTS`
+
+CREATE SUBSCRIPTION s AS SELECT * FROM system.keys DELIVER TO fixer WITH (prompt = 'go')
+=> error: a subscription reads events, and `system.keys` is a view
+
+CREATE SUBSCRIPTION s AS SELECT upper(repo) AS r FROM job.queued PARTITION BY repo DELIVER TO fixer WITH (prompt = 'go')
+=> error: 1:33: `upper()` isn't supported
+hint: the functions are: `coalesce`
+
+CREATE SUBSCRIPTION s AS SELECT repo, number + 1 AS next FROM job.queued WHERE number > 1 PARTITION BY repo, next DELIVER TO fixer WITH (prompt = 'go')
+=> CREATE SUBSCRIPTION s AS SELECT repo, number + 1 AS "next" FROM job.queued WHERE number > 1 PARTITION BY repo, "next" MAX ATTEMPTS 5 DELIVER TO fixer WITH (prompt = 'go')
+
+CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = 'go')
+=> error: 1:21: the subscription `s` already exists
+hint: `ALTER SUBSCRIPTION … AS SELECT …` changes it
+
+ALTER SUBSCRIPTION s AS SELECT repo, number AS next FROM job.queued PARTITION BY repo, next DELIVER TO fixer WITH (prompt = 'go')
+=> error: 1:20: `ALTER SUBSCRIPTION` can't change PARTITION BY: each key keeps its position
+hint: create another subscription for the new keys
+
+ALTER SUBSCRIPTION s AS SELECT *, number + 1 AS n FROM job.queued PARTITION BY repo, n DELIVER TO fixer WITH (prompt = 'go')
+=> ALTER SUBSCRIPTION s AS SELECT *, number + 1 AS n FROM job.queued PARTITION BY repo, n MAX ATTEMPTS 5 DELIVER TO fixer WITH (prompt = 'go')
+
+ALTER SUBSCRIPTION s AS SELECT * FROM job.queued PARTITION BY repo DELIVER TO fixer WITH (prompt = 'go')
+=> error: 1:20: `ALTER SUBSCRIPTION` can't change PARTITION BY: each key keeps its position
+hint: create another subscription for the new keys
+
+ALTER SUBSCRIPTION s AS SELECT repo, number + 1 AS next FROM job.queued FROM POSITION 3 PARTITION BY repo, next DELIVER TO fixer WITH (prompt = 'go')
+=> error: 1:73: `ALTER SUBSCRIPTION` can't move it: each key keeps its position
+hint: to read again from a position, create another subscription
+
+DROP EVENT job.queued
+=> error: this would break the subscription `s`: there's no event `job.queued`
+hint: alter or drop the subscription first
+
+ALTER EVENT job.queued ADD VERSION 2 (repo TEXT, count INT) UPCAST FROM 1 AS SELECT *, number AS count
+=> error: this would break the subscription `s`: there's no column `number`
+hint: alter or drop the subscription first
+
+ALTER EVENT job.queued ADD VERSION 2 (repo TEXT, number INT, tags JSONB, branch TEXT)
+=> ALTER EVENT job.queued ADD VERSION 2 (repo TEXT, number INT, tags JSONB, branch TEXT)
+
+CREATE TARGET TYPE codex VERSION 2 TARGET OPTIONS (repo_path TEXT NOT NULL, depth TEXT) SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL)
+=> error: 1:20: this would break the target `fixer`: it sets `depth`, which would change
+
+CREATE TARGET TYPE codex VERSION 2 TARGET OPTIONS (repo_path TEXT NOT NULL, depth INT) SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL, model TEXT NOT NULL)
+=> error: 1:20: this would break the subscription `s`: it doesn't set `model`, which would be NOT NULL
+
+CREATE TARGET TYPE codex VERSION 2 TARGET OPTIONS (repo_path TEXT NOT NULL, depth INT) SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL, model TEXT)
+=> CREATE TARGET TYPE codex VERSION 2 TARGET OPTIONS (repo_path TEXT NOT NULL, depth INT) SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL, model TEXT)
+
+CREATE TARGET TYPE IF NOT EXISTS codex VERSION 1
+=> CREATE TARGET TYPE IF NOT EXISTS codex VERSION 1
+
+ALTER TARGET TYPE codex VERSION 3
+=> error: 1:1: `ALTER TARGET TYPE` isn't supported
+hint: create the type again with the next VERSION
+
+SHOW TARGETS
+=> SELECT * FROM system.targets
+
+SHOW EVENTS
+=> error: 1:6: expected TARGETS, TARGET TYPES, SUBSCRIPTIONS, KEYS or MCP SERVERS, found `EVENTS`
+hint: the event types are in `system.event.created`
+
+DROP TARGET TYPE codex
+=> error: 1:18: the target `fixer` uses the target type `codex`
+
+DROP TARGET fixer
+=> error: 1:13: the subscription `s` uses the target `fixer`
+
+DROP SUBSCRIPTION s
+=> DROP SUBSCRIPTION s
+
+DROP TARGET fixer
+=> DROP TARGET fixer
+
+DROP TARGET TYPE codex
+=> DROP TARGET TYPE codex

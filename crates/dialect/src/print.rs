@@ -25,9 +25,147 @@ impl Display for Statement {
                 Ok(())
             }
             Self::DropEvent { event } => write!(f, "DROP EVENT {}", event_name(&event.value)),
+            Self::AttachMcpServer {
+                server,
+                url,
+                listen,
+            } => {
+                let server = event_name(&server.value);
+                write!(f, "ATTACH MCP SERVER {server} URL {}", string(url))?;
+                if !listen.is_empty() {
+                    write!(f, " LISTEN {}", list(listen))?;
+                }
+                Ok(())
+            }
+            Self::RefreshMcpServer { server } => {
+                write!(f, "ALTER MCP SERVER {} REFRESH", event_name(&server.value))
+            }
+            Self::DetachMcpServer { server } => {
+                write!(f, "DETACH MCP SERVER {}", event_name(&server.value))
+            }
+            Self::CreateTargetType {
+                if_not_exists,
+                target_type,
+            } => {
+                let guard = if *if_not_exists { "IF NOT EXISTS " } else { "" };
+                write!(f, "CREATE TARGET TYPE {guard}{target_type}")
+            }
+            Self::DropTargetType { target_type } => {
+                write!(f, "DROP TARGET TYPE {}", resource(target_type))
+            }
+            Self::CreateTarget {
+                target,
+                ty,
+                options,
+            } => {
+                write!(
+                    f,
+                    "CREATE TARGET {} TYPE {}",
+                    resource(target),
+                    resource(ty)
+                )?;
+                if !options.is_empty() {
+                    write!(f, " OPTIONS {}", settings(options))?;
+                }
+                Ok(())
+            }
+            Self::AlterTarget { target, options } => {
+                write!(
+                    f,
+                    "ALTER TARGET {} OPTIONS {}",
+                    resource(target),
+                    settings(options)
+                )
+            }
+            Self::DropTarget { target } => write!(f, "DROP TARGET {}", resource(target)),
+            Self::CreateSubscription(subscription) => {
+                write!(f, "CREATE SUBSCRIPTION {subscription}")
+            }
+            Self::AlterSubscription(subscription) => {
+                write!(f, "ALTER SUBSCRIPTION {subscription}")
+            }
+            Self::DropSubscription { subscription } => {
+                write!(f, "DROP SUBSCRIPTION {}", resource(subscription))
+            }
+            Self::ResumeKey { subscription, key } => {
+                write!(f, "RESUME KEY {} {}", resource(subscription), string(key))
+            }
+            Self::SkipEvent {
+                subscription,
+                key,
+                position,
+            } => {
+                let subscription = resource(subscription);
+                write!(f, "SKIP EVENT {subscription} {} AT {position}", string(key))
+            }
             Self::Insert(insert) => insert.fmt(f),
             Self::Select(select) => select.fmt(f),
         }
+    }
+}
+
+impl Display for Listen {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&event_name(&self.event.value))?;
+        if self.arguments.is_empty() {
+            return Ok(());
+        }
+        write!(f, " {}", settings(&self.arguments))
+    }
+}
+
+/// `(name = value, …)`
+fn settings(options: &[(Name, InsertValue)]) -> String {
+    let options: Vec<String> = options.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+    format!("({})", list(&options))
+}
+
+impl Display for TargetType {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{} VERSION {}", resource(&self.name), self.version)?;
+        for (of, options) in [
+            ("TARGET", &self.target_options),
+            ("SUBSCRIPTION", &self.subscription_options),
+        ] {
+            if !options.is_empty() {
+                write!(f, " {of} OPTIONS ({})", list(options))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Display for OptionDef {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.name, self.ty)?;
+        if self.not_null {
+            f.write_str(" NOT NULL")?;
+        }
+        match &self.default {
+            Some(default) => write!(f, " DEFAULT {default}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Display for Subscription {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{} AS {}", resource(&self.name), self.query)?;
+        if !self.partition_by.is_empty() {
+            write!(f, " PARTITION BY {}", list(&self.partition_by))?;
+        }
+        if let Some(seconds) = self.coalesce_after {
+            write!(f, " COALESCE AFTER {seconds} SECONDS")?;
+        }
+        write!(f, " MAX ATTEMPTS {}", self.max_attempts)?;
+        if let Some(position) = self.from_position {
+            write!(f, " FROM POSITION {position}")?;
+        }
+        write!(f, " DELIVER TO {}", resource(&self.deliver_to))?;
+        if !self.options.is_empty() {
+            write!(f, " WITH {}", settings(&self.options))?;
+        }
+        Ok(())
     }
 }
 
@@ -275,6 +413,17 @@ pub fn event_name(name: &str) -> String {
         })
         .collect();
     segments.join(".")
+}
+
+/// A subscription's or a target's name. Every keyword gets quotes, because `TYPE`, `IF` and
+/// `CURRENT` mean something where one goes.
+fn resource(name: &Name) -> String {
+    let keyword = name.value.to_ascii_uppercase();
+    if is_plain(&name.value) && ALL_KEYWORDS.binary_search(&keyword.as_str()).is_err() {
+        name.value.clone()
+    } else {
+        quoted(&name.value)
+    }
 }
 
 fn is_plain(name: &str) -> bool {

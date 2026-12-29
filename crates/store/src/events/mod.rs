@@ -131,7 +131,9 @@ impl<'a> Writer<'a> {
         })
     }
 
-    pub async fn commit(self) -> Result<()> {
-        Ok(self.tx.commit().await?)
+    /// Commits, and returns the log's last position.
+    pub async fn commit(self) -> Result<i64> {
+        self.tx.commit().await?;
+        Ok(self.head)
     }
 }

@@ -1,0 +1,97 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: output
+input_file: crates/dialect/tests/inputs/session/mcp_servers.sql
+---
+ATTACH MCP SERVER gh URL 'https://mcp.example/github'
+=> error: `pull_request.opened` needs the argument `repo`
+hint: write `LISTEN pull_request.opened (repo = …)`
+
+ATTACH MCP SERVER gh URL 'https://mcp.example/github' LISTEN pull_request.opened (repo = 'a/b'), "clock-tick" ("everyNth" = 5)
+=> ATTACH MCP SERVER gh URL 'https://mcp.example/github' LISTEN pull_request.opened (repo = 'a/b'), "clock-tick" ("everyNth" = 5);
+CREATE EVENT gh.pull_request.opened VERSION 1 (number BIGINT, title TEXT);
+CREATE EVENT gh."clock-tick" VERSION 1 (tick BIGINT)
+
+ATTACH MCP SERVER gh URL 'https://mcp.example/github' LISTEN "clock-tick"
+=> error: 1:19: `gh` is already attached
+hint: `ALTER MCP SERVER gh REFRESH` reads its event types again; to change what it listens to, detach it first
+
+SELECT number, title FROM gh.pull_request.opened
+=> SELECT number, title FROM gh.pull_request.opened
+
+SELECT * FROM gh.*
+=> SELECT * FROM gh.*
+
+SELECT * FROM system.mcp_servers WHERE server = 'gh'
+=> SELECT * FROM system.mcp_servers WHERE "server" = 'gh'
+
+SELECT status FROM system.mcp_servers, log
+=> error: `log` is already every event: read it alone
+
+CREATE EVENT gh.mine VERSION 1 (n INT)
+=> CREATE EVENT gh.mine VERSION 1 (n INT)
+
+INSERT INTO gh.pull_request.opened (number) VALUES (1)
+=> INSERT INTO gh.pull_request.opened (number) VALUES (1)
+
+ALTER EVENT gh.pull_request.opened ADD VERSION 2 (number BIGINT)
+=> error: 1:13: the MCP server `gh` defines `gh.pull_request.opened`
+hint: `ALTER MCP SERVER gh REFRESH` reads its event types again
+
+DROP EVENT gh."clock-tick"
+=> error: 1:12: the MCP server `gh` defines `gh."clock-tick"`
+hint: `ALTER MCP SERVER gh REFRESH` reads its event types again
+
+ALTER MCP SERVER gh REFRESH
+=> ALTER MCP SERVER gh REFRESH
+
+ALTER MCP SERVER hg REFRESH
+=> error: 1:18: no MCP server `hg` is attached
+hint: did you mean `gh`?
+
+ATTACH MCP SERVER two URL 'https://mcp.example/github' LISTEN "clock-tock"
+=> error: 1:63: the MCP server offers no `"clock-tock"`
+hint: did you mean `"clock-tick"`?
+
+ATTACH MCP SERVER two URL 'https://mcp.example/github' LISTEN "clock-tick" (every = 5)
+=> error: 1:77: `"clock-tick"` takes no `"every"`
+
+ATTACH MCP SERVER two URL 'https://mcp.example/github' LISTEN "clock-tick" (label = 'a', label = 'b')
+=> error: 1:90: `label` is set twice
+
+ATTACH MCP SERVER two URL 'https://mcp.example/github' LISTEN "clock-tick", "clock-tick"
+=> error: 1:77: `"clock-tick"` is listed twice
+
+ATTACH MCP SERVER two URL 'https://mcp.example/unnameable'
+=> error: the MCP server's `a..b` can't be an event name
+hint: choose the others with LISTEN
+
+ATTACH MCP SERVER system URL 'https://mcp.example/github'
+=> error: 1:19: only the layer writes `system.*`
+
+ATTACH MCP SERVER a.b URL 'https://mcp.example/github'
+=> error: 1:20: expected URL, found `.`
+
+ATTACH MCP SERVER two
+=> error: expected URL, found the end
+
+CREATE MCP SERVER two URL 'https://mcp.example/github'
+=> error: 1:1: `CREATE MCP` isn't supported
+hint: use `ATTACH MCP SERVER` and `DETACH MCP SERVER`
+
+DROP MCP SERVER gh
+=> error: 1:1: `DROP MCP` isn't supported
+hint: use `ATTACH MCP SERVER` and `DETACH MCP SERVER`
+
+DETACH MCP SERVER gh
+=> DETACH MCP SERVER gh
+
+DETACH MCP SERVER gh
+=> error: 1:19: no MCP server `gh` is attached
+
+DROP EVENT gh."clock-tick"
+=> DROP EVENT gh."clock-tick"
+
+ATTACH MCP SERVER gh URL 'https://mcp.example/github' LISTEN "clock-tick"
+=> ATTACH MCP SERVER gh URL 'https://mcp.example/github' LISTEN "clock-tick";
+CREATE EVENT gh."clock-tick" VERSION 2 (tick BIGINT)

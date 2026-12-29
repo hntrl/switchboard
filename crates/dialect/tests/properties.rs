@@ -39,7 +39,33 @@ const WORDS: &[&str] = &[
     "CREATE",
     "ALTER",
     "DROP",
+    "ATTACH",
+    "DETACH",
+    "REFRESH",
+    "MCP",
+    "SERVER",
+    "URL",
+    "LISTEN",
     "EVENT",
+    "TARGET",
+    "TYPE",
+    "OPTIONS",
+    "SUBSCRIPTION",
+    "PARTITION",
+    "COALESCE",
+    "AFTER",
+    "SECONDS",
+    "MAX",
+    "ATTEMPTS",
+    "DELIVER",
+    "CURRENT",
+    "WITH",
+    "POSITION",
+    "KEY",
+    "SKIP",
+    "RESUME",
+    "SHOW",
+    "TARGETS",
     "VERSION",
     "ADD",
     "UPCAST",
@@ -241,16 +267,20 @@ fn schema() -> impl Strategy<Value = Schema> {
         })
 }
 
+fn value() -> impl Strategy<Value = InsertValue> {
+    prop_oneof![
+        4 => literal().prop_map(InsertValue::Literal),
+        1 => vec(literal(), 0..3).prop_map(InsertValue::Array),
+    ]
+}
+
+fn listen() -> impl Strategy<Value = Listen> {
+    (event(), vec((name(), value()), 0..3))
+        .prop_map(|(event, arguments)| Listen { event, arguments })
+}
+
 fn insert() -> impl Strategy<Value = Insert> {
-    let row = move |columns| {
-        vec(
-            prop_oneof![
-                4 => literal().prop_map(InsertValue::Literal),
-                1 => vec(literal(), 0..3).prop_map(InsertValue::Array),
-            ],
-            columns,
-        )
-    };
+    let row = move |columns| vec(value(), columns);
     (1..4usize).prop_flat_map(move |columns| {
         (
             event(),
@@ -299,6 +329,103 @@ fn query() -> impl Strategy<Value = Select> {
         })
 }
 
+fn settings() -> impl Strategy<Value = Vec<(Name, InsertValue)>> {
+    vec((name(), value()), 1..3)
+}
+
+fn options() -> impl Strategy<Value = Vec<OptionDef>> {
+    let option = (name(), ty(), any::<bool>(), option::of(value()));
+    let option = option.prop_map(|(name, ty, not_null, default)| OptionDef {
+        name,
+        ty,
+        not_null,
+        default,
+    });
+    vec(option, 0..3)
+}
+
+fn target_type() -> impl Strategy<Value = TargetType> {
+    (name(), 1..9u32, options(), options()).prop_map(
+        |(name, version, target_options, subscription_options)| TargetType {
+            name,
+            version,
+            target_options,
+            subscription_options,
+        },
+    )
+}
+
+/// Without the `FROM POSITION` that only a new one can have.
+fn subscription() -> impl Strategy<Value = Subscription> {
+    let query = query().prop_map(|query| Select {
+        order_by: Vec::new(),
+        limit: None,
+        ..query
+    });
+    (
+        name(),
+        query,
+        vec(name(), 0..3),
+        option::of(0..1_000_000_000u32),
+        1..9u32,
+        name(),
+        prop_oneof![Just(Vec::new()), settings()],
+    )
+        .prop_map(
+            |(name, query, partition_by, coalesce_after, max_attempts, deliver_to, options)| {
+                Subscription {
+                    name,
+                    query,
+                    partition_by,
+                    coalesce_after,
+                    max_attempts,
+                    deliver_to,
+                    options,
+                    from_position: None,
+                }
+            },
+        )
+}
+
+fn delivery() -> impl Strategy<Value = Statement> {
+    let position = 0..i64::MAX.unsigned_abs();
+    prop_oneof![
+        (any::<bool>(), target_type()).prop_map(|(if_not_exists, target_type)| {
+            Statement::CreateTargetType {
+                if_not_exists,
+                target_type,
+            }
+        }),
+        name().prop_map(|target_type| Statement::DropTargetType { target_type }),
+        (name(), name(), prop_oneof![Just(Vec::new()), settings()]).prop_map(
+            |(target, ty, options)| Statement::CreateTarget {
+                target,
+                ty,
+                options,
+            }
+        ),
+        (name(), settings())
+            .prop_map(|(target, options)| Statement::AlterTarget { target, options }),
+        name().prop_map(|target| Statement::DropTarget { target }),
+        (subscription(), option::of(position.clone())).prop_map(|(subscription, from_position)| {
+            Statement::CreateSubscription(Subscription {
+                from_position,
+                ..subscription
+            })
+        }),
+        subscription().prop_map(Statement::AlterSubscription),
+        name().prop_map(|subscription| Statement::DropSubscription { subscription }),
+        (name(), text()).prop_map(|(subscription, key)| Statement::ResumeKey { subscription, key }),
+        (name(), text(), position).prop_map(|(subscription, key, position)| {
+            Statement::SkipEvent {
+                subscription,
+                key,
+                position,
+            }
+        }),
+    ]
+}
+
 fn statement() -> impl Strategy<Value = Statement> {
     let upcast = (1..99u32, items()).prop_map(|(from, items)| Upcast { from, items });
     prop_oneof![
@@ -311,6 +438,16 @@ fn statement() -> impl Strategy<Value = Statement> {
             }
         }),
         event().prop_map(|event| Statement::DropEvent { event }),
+        (name(), text(), vec(listen(), 0..3)).prop_map(|(server, url, listen)| {
+            Statement::AttachMcpServer {
+                server,
+                url,
+                listen,
+            }
+        }),
+        name().prop_map(|server| Statement::RefreshMcpServer { server }),
+        name().prop_map(|server| Statement::DetachMcpServer { server }),
+        delivery(),
         insert().prop_map(Statement::Insert),
         query().prop_map(Statement::Select),
     ]

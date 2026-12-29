@@ -103,8 +103,16 @@ fn difference(expected: &reference::Outcome, actual: &Outcome) -> Option<String>
             reference::Outcome::Changed { position: expected },
             Outcome::Changed {
                 position: actual, ..
+            }
+            | Outcome::Defined {
+                position: Some(actual),
+                ..
             },
         ) => position(expected) == *actual,
+        (reference::Outcome::Kept, Outcome::Defined { position: None, .. }) => true,
+        (reference::Outcome::Skipped { next: expected }, Outcome::Key { next, .. }) => {
+            expected.as_ref().map(position) == *next
+        }
         (reference::Outcome::Inserted(expected), Outcome::Inserted(actual)) => {
             let expected = expected
                 .iter()

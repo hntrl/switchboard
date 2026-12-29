@@ -1,0 +1,111 @@
+import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
+
+const LEASE_ENDED = -32001;
+
+/** The layer refused a call. */
+export class Refused extends Error {}
+
+/** The lease isn't this worker's any more, so its key may be with another one. */
+export class LeaseEnded extends Refused {}
+
+/** A statement failed. The ones before it in the same text took effect. */
+export class StatementFailed extends Error {}
+
+export type Row = Record<string, unknown>;
+
+/** A key that's this worker's until `leasedUntil`, and what to deliver for it. */
+export interface Lease {
+  id: string;
+  key: string;
+  attempt: number;
+  leasedUntil: string;
+  /** Where each event is in the log. A redelivery starts with the same ones. */
+  positions: number[];
+  events: Row[];
+}
+
+/** What a statement answers. A query has `rows`. */
+export type Result = { rows?: Row[]; truncated?: boolean } & Row;
+
+/** A connection to the layer. Times are in seconds. */
+export class Switchboard {
+  /** What `system.keys` shows for a leased key, so each process needs its own. */
+  readonly worker: string;
+  readonly #url: string;
+
+  constructor(url = "http://127.0.0.1:7922", options: { worker?: string } = {}) {
+    this.#url = url;
+    this.worker = options.worker ?? `${hostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
+  }
+
+  /** Runs statements, and returns the result of each. */
+  async runStatement(sql: string): Promise<Result[]> {
+    const answer = await this.#call<{
+      isError: boolean;
+      content: { text: string }[];
+      structuredContent: { results: Result[] };
+    }>("/mcp", "tools/call", { name: "switchboard_run_statement", arguments: { sql } });
+    if (answer.isError) throw new StatementFailed(answer.content[0]?.text);
+    return answer.structuredContent.results;
+  }
+
+  /** Runs one query, and returns its rows. */
+  async select(sql: string): Promise<Row[]> {
+    const [result] = await this.runStatement(sql);
+    return result?.rows ?? [];
+  }
+
+  /** Leases up to `limit` keys for `lease` seconds, waiting up to `wait` for one. */
+  async take(
+    subscription: string,
+    options: { lease: number; limit?: number; wait?: number },
+  ): Promise<Lease[]> {
+    const { lease, limit = 1, wait = 0 } = options;
+    const { leases } = await this.#call<{
+      leases: (Omit<Lease, "id" | "leasedUntil"> & { lease: string; leased_until: string })[];
+    }>("/worker", "subscriptions/take", { subscription, limit, lease, wait });
+    return leases.map(({ lease: id, leased_until: leasedUntil, ...rest }) => ({
+      id,
+      leasedUntil,
+      ...rest,
+    }));
+  }
+
+  /** Moves the key past the lease's events, and frees it. */
+  async ack(lease: Lease): Promise<void> {
+    await this.#call("/worker", "subscriptions/ack", { lease: lease.id });
+  }
+
+  /** Keeps the key for `duration` seconds from now. */
+  async extend(lease: Lease, duration: number): Promise<void> {
+    await this.#call("/worker", "subscriptions/extend", { lease: lease.id, duration });
+  }
+
+  /** Frees the key where it is. With an `error`, that was a failed attempt. */
+  async release(lease: Lease, error?: string): Promise<void> {
+    await this.#call("/worker", "subscriptions/release", { lease: lease.id, error });
+  }
+
+  /** Throws `Refused` for the layer's own errors, and anything else when it can't be reached. */
+  async #call<T>(path: string, method: string, params: object): Promise<T> {
+    const response = await fetch(new URL(path, this.#url), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "switchboard-caller": this.worker,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      // `take` holds the request open for up to 30 seconds.
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) throw new Error(`${path} answered ${response.status}`);
+    const answer = (await response.json()) as
+      | { result: T }
+      | { error: { code: number; message: string } };
+    if ("result" in answer) return answer.result;
+    const { code, message } = answer.error;
+    throw new (code === LEASE_ENDED ? LeaseEnded : Refused)(message);
+  }
+}

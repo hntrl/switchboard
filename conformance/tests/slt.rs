@@ -2,11 +2,10 @@
 //! Filter like any test: `cargo test -p switchboard-conformance -- subscriptions/`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use sqllogictest::Runner;
-use switchboard_conformance::{Caller, DATABASE_URL, fresh_store};
+use switchboard_conformance::{Caller, DATABASE_URL, fresh_log};
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("slt");
@@ -50,13 +49,13 @@ fn run(name: &str, path: &Path) -> Result<(), Failed> {
         .enable_all()
         .build()?
         .block_on(async {
-            let store = Arc::new(fresh_store(&url, &database).await?);
+            let log = fresh_log(&url, &database).await?;
             // A file's connections are caller-1, caller-2 and so on, in order of first use.
             let mut callers = 0;
             let mut runner = Runner::new(|| {
                 callers += 1;
                 let caller = Caller {
-                    store: store.clone(),
+                    log: log.clone(),
                     name: format!("caller-{callers}"),
                 };
                 async { Ok(caller) }

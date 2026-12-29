@@ -7,7 +7,8 @@ description: "How to write Switchboard's SQL dialect: events, inserts, selects, 
 
 One log, written with `INSERT` and read with `SELECT`. It looks like Postgres but it's a small
 language of its own: if it isn't here, it probably isn't supported, and the error says what
-to use instead. Subscriptions, targets and projections don't run yet.
+to use instead. Projections and `DELIVER TO CURRENT`
+don't run yet.
 
 ## Write this / Not
 
@@ -24,6 +25,7 @@ to use instead. Subscriptions, targets and projections don't run yet.
 
 | `'5 minutes'` compared with a column | `INTERVAL '5 minutes'` | a string takes the type of what it's compared with |
 | `FROM a.x, a.y` for both types' events | `UNION`, or expecting a join | commas are a union with the columns both share |
+| `ALTER MCP SERVER x REFRESH` | `ALTER EVENT x.…` | an attached server defines its own events |
 | `WHERE _position > 1849302` for the next page | `OFFSET` | results stop at 1000 rows and say `truncated` |
 | `x = 'a' OR x = 'b'`, `x IN ('a', 'b')` | `LIKE`, `BETWEEN`, `now()` | `coalesce` is the only function |
 | `count` the rows you get back | `count(*)`, `GROUP BY` | there are no aggregates yet |
@@ -84,6 +86,64 @@ LIMIT 20;
 
 `FROM system.event.created` lists the event types, each with the statement that made it in
 `definition`.
+
+## Attach an MCP server
+
+One statement turns the event types an MCP Events server offers into events named
+`<server>.<event>`, and appends each one as it happens, from now on:
+
+```sql
+ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
+  LISTEN incident.triggered (priority = 'P1'), incident.resolved;
+
+SELECT event, status, error FROM system.mcp_servers WHERE server = 'pagerduty';
+SELECT * FROM pagerduty.incident.triggered;
+
+ALTER MCP SERVER pagerduty REFRESH;
+DETACH MCP SERVER pagerduty;
+```
+
+- Without `LISTEN` it takes every type. The arguments are the server's own filters.
+- Quote names that aren't lower case or have a hyphen: `LISTEN "clock-tick" ("everyNth" = 5)`.
+- `REFRESH` picks up new types and columns. `DETACH` keeps the history.
+- To change what it listens to, detach it and attach it again.
+
+## Subscribe
+
+A subscription delivers matching events to a target, where a worker handles them. `PARTITION BY`
+is the key: one key's events come one at a time and in order, and keys run in parallel.
+`SHOW TARGETS` lists where you can deliver, and `SHOW TARGET TYPES` the options each kind takes.
+
+```sql
+CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 1
+  TARGET OPTIONS (deployment_url TEXT NOT NULL, assistant TEXT NOT NULL)
+  SUBSCRIPTION OPTIONS (input_map JSONB);
+CREATE TARGET triage TYPE langgraph
+  OPTIONS (deployment_url = 'https://triage.example.com', assistant = 'triage');
+```
+
+```sql
+CREATE SUBSCRIPTION long_runs AS
+  SELECT * FROM agent.example.run_finished WHERE minutes > 30
+  PARTITION BY branch
+  COALESCE AFTER 5 SECONDS
+  MAX ATTEMPTS 3
+  DELIVER TO triage;
+
+SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
+```
+
+- Only `DELIVER TO` is required. Without `PARTITION BY`, everything is one key, so serial.
+- It starts from now. `FROM POSITION 0` starts from the beginning.
+- `COALESCE AFTER` sends a burst as one delivery, once the key has been quiet that long.
+- `WITH (…)` takes the options its target's type declares. For `langgraph`, `input_map` is the
+  run's input as JSON, where `"$name"` is a column of the newest event and `"$*"` is all of
+  them: `WITH (input_map = '{"messages": [{"role": "user", "content": "$branch"}]}')`. Without
+  it the input is `{"events": [...]}`.
+- `ALTER SUBSCRIPTION x AS SELECT …` repeats every clause you want to keep. The key can't change.
+- `ALTER TARGET x OPTIONS (…)` changes only the options you name.
+- After `MAX ATTEMPTS` failures the key parks and `system.key.parked` says why. Then
+  `RESUME KEY x '<key>'` tries again, or `SKIP EVENT x '<key>' AT <_position>` moves past it.
 
 ## Example
 

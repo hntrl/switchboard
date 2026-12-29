@@ -5,8 +5,10 @@ use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Token, TokenWithSpan, Word};
 
 use crate::ast::*;
+use crate::bound::View;
 use crate::diagnostic::{Diagnostic, Location, Result};
 use crate::lower;
+use crate::types::Type;
 
 /// Parses `sql`, statements separated by `;`, or returns the first diagnostic.
 pub fn parse(sql: &str) -> Result<Vec<Statement>> {
@@ -37,11 +39,48 @@ impl Grammar<'_> {
         let at = Location::known(first.span.start);
         let word = unquoted(&first).unwrap_or_default();
         match word.as_str() {
+            "CREATE" if self.eat_word("SUBSCRIPTION") => {
+                self.subscription(true).map(Statement::CreateSubscription)
+            }
+            "CREATE" if self.at_target_type() => self.create_target_type(),
+            "CREATE" if self.eat_word("TARGET") => {
+                let target = self.event_segment()?;
+                self.expect_word("TYPE")?;
+                let ty = self.event_segment()?;
+                let options = if self.eat_word("OPTIONS") {
+                    self.options()?
+                } else {
+                    Vec::new()
+                };
+                Ok(Statement::CreateTarget {
+                    target,
+                    ty,
+                    options,
+                })
+            }
             "CREATE" => {
                 self.event_ddl(&word, at)?;
                 let event = self.event_name()?;
                 let schema = self.schema()?;
                 Ok(Statement::CreateEvent { event, schema })
+            }
+            "ALTER" if self.at_word("MCP") => {
+                let server = self.mcp_server()?;
+                self.expect_word("REFRESH")?;
+                Ok(Statement::RefreshMcpServer { server })
+            }
+            "ALTER" if self.eat_word("SUBSCRIPTION") => {
+                self.subscription(false).map(Statement::AlterSubscription)
+            }
+            "ALTER" if self.at_target_type() => {
+                Err(Diagnostic::new("`ALTER TARGET TYPE` isn't supported", at)
+                    .hint("create the type again with the next VERSION"))
+            }
+            "ALTER" if self.eat_word("TARGET") => {
+                let target = self.event_segment()?;
+                self.expect_word("OPTIONS")?;
+                let options = self.options()?;
+                Ok(Statement::AlterTarget { target, options })
             }
             "ALTER" => {
                 self.event_ddl(&word, at)?;
@@ -59,10 +98,61 @@ impl Grammar<'_> {
                     upcast,
                 })
             }
+            "DROP" if self.eat_word("SUBSCRIPTION") => {
+                let subscription = self.event_segment()?;
+                Ok(Statement::DropSubscription { subscription })
+            }
+            "DROP" if self.at_target_type() => {
+                self.target_type()?;
+                let target_type = self.event_segment()?;
+                Ok(Statement::DropTargetType { target_type })
+            }
+            "DROP" if self.eat_word("TARGET") => {
+                let target = self.event_segment()?;
+                Ok(Statement::DropTarget { target })
+            }
+            "RESUME" => {
+                self.expect_word("KEY")?;
+                let subscription = self.event_segment()?;
+                let key = self.string()?;
+                Ok(Statement::ResumeKey { subscription, key })
+            }
+            "SKIP" => {
+                self.expect_word("EVENT")?;
+                let subscription = self.event_segment()?;
+                let key = self.string()?;
+                self.expect_word("AT")?;
+                let position = self.position()?;
+                Ok(Statement::SkipEvent {
+                    subscription,
+                    key,
+                    position,
+                })
+            }
+            "SHOW" => self.show().map(Statement::Select),
             "DROP" => {
                 self.event_ddl(&word, at)?;
                 let event = self.event_name()?;
                 Ok(Statement::DropEvent { event })
+            }
+            "ATTACH" => {
+                let server = self.mcp_server()?;
+                self.expect_word("URL")?;
+                let url = self.string()?;
+                let listen = if self.eat_word("LISTEN") {
+                    self.comma_separated(Self::listen)?
+                } else {
+                    Vec::new()
+                };
+                Ok(Statement::AttachMcpServer {
+                    server,
+                    url,
+                    listen,
+                })
+            }
+            "DETACH" => {
+                let server = self.mcp_server()?;
+                Ok(Statement::DetachMcpServer { server })
             }
             "INSERT" => self.insert().map(Statement::Insert),
             "SELECT" => self.select().map(Statement::Select),
@@ -80,9 +170,11 @@ impl Grammar<'_> {
         }
         let kind = unquoted(&self.peek()).unwrap_or_default();
         Err(match kind.as_str() {
-            "SUBSCRIPTION" | "TARGET" | "PROJECTION" | "AGGREGATE" | "MCP" => {
+            "PROJECTION" | "AGGREGATE" => {
                 Diagnostic::new(format!("`{verb} {kind}` isn't supported yet"), at)
             }
+            "MCP" => Diagnostic::new(format!("`{verb} MCP` isn't supported"), at)
+                .hint("use `ATTACH MCP SERVER` and `DETACH MCP SERVER`"),
             "TABLE" | "STREAM" | "TOPIC" | "VIEW" | "MATERIALIZED" | "TYPE" => {
                 Diagnostic::new(format!("`{verb} {kind}` isn't supported"), at)
                     .hint(format!("the log holds events: use `{verb} EVENT`"))
@@ -98,13 +190,267 @@ impl Grammar<'_> {
                 at,
             )
             .hint("insert an event that records the change"),
-            "ATTACH" | "DETACH" | "SHOW" | "RESUME" | "SKIP" => {
-                Diagnostic::new(format!("`{word}` isn't supported yet"), at)
-            }
             "WITH" => Diagnostic::new("`WITH` queries aren't supported", at)
                 .hint("run the inner query first, then use its values"),
-            _ => self.unexpected("CREATE EVENT, ALTER EVENT, DROP EVENT, INSERT or SELECT"),
+            _ => self.unexpected(
+                "CREATE, ALTER, DROP, ATTACH, DETACH, RESUME KEY, SKIP EVENT, SHOW, INSERT or \
+                 SELECT",
+            ),
         }
+    }
+
+    /// `MCP SERVER name`
+    fn mcp_server(&mut self) -> Result<Name> {
+        self.expect_word("MCP")?;
+        self.expect_word("SERVER")?;
+        self.event_segment()
+    }
+
+    /// `event [(argument = value, …)]`
+    fn listen(&mut self) -> Result<Listen> {
+        let event = self.event_name()?;
+        let arguments = if self.peek().token == Token::LParen {
+            self.options()?
+        } else {
+            Vec::new()
+        };
+        Ok(Listen { event, arguments })
+    }
+
+    /// `(name = value, …)`
+    fn options(&mut self) -> Result<Vec<(Name, InsertValue)>> {
+        self.expect(&Token::LParen, "`(`")?;
+        let options = self.comma_separated(|grammar| {
+            let at = grammar.at();
+            let word = unquoted(&grammar.peek()).unwrap_or_default();
+            let name = grammar.column_name()?;
+            if matches!(word.as_str(), "COALESCE" | "MAX" | "PARTITION")
+                && grammar.peek().token != Token::Eq
+            {
+                return Err(Diagnostic::new(
+                    format!("`{word}` is a clause of its own, not an option"),
+                    at,
+                )
+                .hint("`WITH (…)` holds only the target type's SUBSCRIPTION OPTIONS"));
+            }
+            grammar.expect(&Token::Eq, "`=`")?;
+            Ok((name, grammar.insert_value()?))
+        })?;
+        self.expect(&Token::RParen, "`,` or `)`")?;
+        Ok(options)
+    }
+
+    fn at_target_type(&self) -> bool {
+        self.at_word("TARGET")
+            && unquoted(&self.parser.peek_nth_token(1)).as_deref() == Some("TYPE")
+    }
+
+    /// `TARGET TYPE`
+    fn target_type(&mut self) -> Result<()> {
+        self.expect_word("TARGET")?;
+        self.expect_word("TYPE")
+    }
+
+    /// `TARGET TYPE [IF NOT EXISTS] name VERSION n [TARGET OPTIONS (…)]
+    /// [SUBSCRIPTION OPTIONS (…)]`
+    fn create_target_type(&mut self) -> Result<Statement> {
+        self.target_type()?;
+        let if_not_exists = self.eat_word("IF");
+        if if_not_exists {
+            self.expect_word("NOT")?;
+            self.expect_word("EXISTS")?;
+        }
+        let name = self.event_segment()?;
+        self.expect_word("VERSION")?;
+        let version = self.version()?;
+        let mut declared = |of| {
+            if !self.eat_word(of) {
+                return Ok(Vec::new());
+            }
+            self.expect_word("OPTIONS")?;
+            self.option_defs()
+        };
+        let target_type = TargetType {
+            name,
+            version,
+            target_options: declared("TARGET")?,
+            subscription_options: declared("SUBSCRIPTION")?,
+        };
+        Ok(Statement::CreateTargetType {
+            if_not_exists,
+            target_type,
+        })
+    }
+
+    /// `(name type [NOT NULL] [DEFAULT value], …)`
+    fn option_defs(&mut self) -> Result<Vec<OptionDef>> {
+        self.expect(&Token::LParen, "`(`")?;
+        let options = self.comma_separated(|grammar| {
+            let name = grammar.column_name()?;
+            let ty = grammar.data_type()?;
+            let not_null = grammar.eat_word("NOT");
+            if not_null {
+                grammar.expect_word("NULL")?;
+            }
+            let default = if grammar.eat_word("DEFAULT") {
+                Some(grammar.insert_value()?)
+            } else {
+                None
+            };
+            Ok(OptionDef {
+                name,
+                ty,
+                not_null,
+                default,
+            })
+        })?;
+        self.expect(&Token::RParen, "`,` or `)`")?;
+        Ok(options)
+    }
+
+    /// `name AS SELECT …`, then its clauses in any order.
+    fn subscription(&mut self, is_new: bool) -> Result<Subscription> {
+        let name = self.event_segment()?;
+        self.expect_word("AS")?;
+        self.expect_word("SELECT")?;
+        let query = self.query()?;
+        let mut partition_by = None;
+        let mut coalesce_after = None;
+        let mut max_attempts = None;
+        let mut deliver_to = None;
+        let mut options = None;
+        let mut from_position = None;
+        loop {
+            let at = self.at();
+            let word = unquoted(&self.peek()).unwrap_or_default();
+            let repeated = match word.as_str() {
+                "PARTITION" => partition_by.is_some(),
+                "COALESCE" => coalesce_after.is_some(),
+                "MAX" => max_attempts.is_some(),
+                "DELIVER" => deliver_to.is_some(),
+                "WITH" => options.is_some(),
+                "FROM" => from_position.is_some(),
+                "KEY" | "GROUP" => {
+                    return Err(Diagnostic::new(
+                        format!("`{word} BY` isn't a clause of a subscription"),
+                        at,
+                    )
+                    .hint("the key is `PARTITION BY column, …`"));
+                }
+                "ORDER" | "LIMIT" => {
+                    return Err(Diagnostic::new(
+                        format!("a subscription's query has no `{word}`"),
+                        at,
+                    )
+                    .hint("each key gets its events in `_position` order"));
+                }
+                _ => break,
+            };
+            if repeated {
+                return Err(Diagnostic::new(format!("`{word}` is written twice"), at));
+            }
+            self.parser.next_token();
+            match word.as_str() {
+                "PARTITION" => {
+                    self.expect_word("BY")?;
+                    partition_by = Some(self.comma_separated(Self::column_name)?);
+                }
+                "COALESCE" => {
+                    self.expect_word("AFTER")?;
+                    coalesce_after = Some(self.duration()?);
+                }
+                "MAX" => {
+                    self.expect_word("ATTEMPTS")?;
+                    let at = self.at();
+                    let count = self.count()?;
+                    let count = i32::try_from(count).ok().filter(|count| *count > 0);
+                    let count =
+                        count.ok_or_else(|| Diagnostic::new("`MAX ATTEMPTS` counts from 1", at))?;
+                    max_attempts = Some(count.unsigned_abs());
+                }
+                "DELIVER" => {
+                    self.expect_word("TO")?;
+                    if self.at_word("CURRENT") {
+                        return Err(Diagnostic::new(
+                            "`DELIVER TO CURRENT` isn't supported yet",
+                            at,
+                        )
+                        .hint("name a target: `SHOW TARGETS` lists them"));
+                    }
+                    deliver_to = Some(self.event_segment()?);
+                }
+                "WITH" => {
+                    options = Some(self.options()?);
+                }
+                _ if is_new => {
+                    self.expect_word("POSITION")?;
+                    from_position = Some(self.position()?);
+                }
+                _ => {
+                    return Err(Diagnostic::new(
+                        "`ALTER SUBSCRIPTION` can't move it: each key keeps its position",
+                        at,
+                    )
+                    .hint("to read again from a position, create another subscription"));
+                }
+            }
+        }
+        let deliver_to = deliver_to.ok_or_else(|| self.unexpected("DELIVER TO and a target"))?;
+        Ok(Subscription {
+            name,
+            query,
+            partition_by: partition_by.unwrap_or_default(),
+            coalesce_after,
+            max_attempts: max_attempts.unwrap_or(MAX_ATTEMPTS),
+            deliver_to,
+            options: options.unwrap_or_default(),
+            from_position,
+        })
+    }
+
+    /// `5 SECONDS`, in seconds.
+    fn duration(&mut self) -> Result<u32> {
+        let at = self.at();
+        let count = self.count()?;
+        let unit = match unquoted(&self.peek()).unwrap_or_default().as_str() {
+            "SECOND" | "SECONDS" => 1,
+            "MINUTE" | "MINUTES" => 60,
+            "HOUR" | "HOURS" => 60 * 60,
+            "DAY" | "DAYS" => 24 * 60 * 60,
+            _ => return Err(self.unexpected("SECONDS, MINUTES, HOURS or DAYS")),
+        };
+        self.parser.next_token();
+        let seconds = count.checked_mul(unit).and_then(|n| i32::try_from(n).ok());
+        let seconds = seconds.ok_or_else(|| Diagnostic::new("that's too long to wait", at))?;
+        Ok(seconds.unsigned_abs())
+    }
+
+    /// `SHOW TARGETS` is `SELECT * FROM system.targets`.
+    fn show(&mut self) -> Result<Select> {
+        let mut words = vec![unquoted(&self.peek()).unwrap_or_default()];
+        if matches!(words[0].as_str(), "MCP" | "TARGET") {
+            words.push(unquoted(&self.parser.peek_nth_token(1)).unwrap_or_default());
+        }
+        let name = format!("system.{}", words.join("_").to_lowercase());
+        if !View::ALL.iter().any(|view| view.name() == name) {
+            return Err(self
+                .unexpected("TARGETS, TARGET TYPES, SUBSCRIPTIONS, KEYS or MCP SERVERS")
+                .hint("the event types are in `system.event.created`"));
+        }
+        for _ in words {
+            self.parser.next_token();
+        }
+        Ok(Select {
+            items: vec![SelectItem::Wildcard],
+            from: vec![Source::Event {
+                name: Name::from(name.as_str()),
+                version: None,
+            }],
+            alias: None,
+            filter: None,
+            order_by: Vec::new(),
+            limit: None,
+        })
     }
 
     /// `VERSION n (columns) [DESCRIPTION '…']`
@@ -141,11 +487,9 @@ impl Grammar<'_> {
 
     fn column_def(&mut self) -> Result<ColumnDef> {
         let name = self.column_name()?;
-        let at = self.at();
-        let parsed = self.parser.parse_data_type().map_err(from_sqlparser)?;
         let mut column = ColumnDef {
             name,
-            ty: lower::data_type_at(&parsed, at)?,
+            ty: self.data_type()?,
             not_null: false,
             check: None,
         };
@@ -172,6 +516,12 @@ impl Grammar<'_> {
                 };
             }
         }
+    }
+
+    fn data_type(&mut self) -> Result<Type> {
+        let at = self.at();
+        let parsed = self.parser.parse_data_type().map_err(from_sqlparser)?;
+        lower::data_type_at(&parsed, at)
     }
 
     /// `FROM n AS SELECT items`
@@ -283,7 +633,7 @@ impl Grammar<'_> {
         if !is_literal {
             return Err(self
                 .unexpected("a literal")
-                .hint("VALUES takes strings, numbers, TRUE, FALSE, NULL and ARRAY[…]"));
+                .hint("a value is a string, a number, TRUE, FALSE, NULL or ARRAY[…]"));
         }
         let value = self.parser.parse_value().map_err(from_sqlparser)?;
         if negative {
@@ -294,6 +644,20 @@ impl Grammar<'_> {
     }
 
     fn select(&mut self) -> Result<Select> {
+        let mut select = self.query()?;
+        if self.eat_word("ORDER") {
+            self.expect_word("BY")?;
+            select.order_by = self.comma_separated(Self::order_by)?;
+        }
+        if self.eat_word("LIMIT") {
+            select.limit = Some(self.count()?);
+        }
+        self.no_other_clause()?;
+        Ok(select)
+    }
+
+    /// A SELECT up to its WHERE.
+    fn query(&mut self) -> Result<Select> {
         if self.at_word("DISTINCT") {
             return Err(Diagnostic::new("`DISTINCT` isn't supported", self.at()));
         }
@@ -315,25 +679,13 @@ impl Grammar<'_> {
         } else {
             None
         };
-        let order_by = if self.eat_word("ORDER") {
-            self.expect_word("BY")?;
-            self.comma_separated(Self::order_by)?
-        } else {
-            Vec::new()
-        };
-        let limit = if self.eat_word("LIMIT") {
-            Some(self.parser.parse_literal_uint().map_err(from_sqlparser)?)
-        } else {
-            None
-        };
-        self.no_other_clause()?;
         Ok(Select {
             items,
             from,
             alias,
             filter,
-            order_by,
-            limit,
+            order_by: Vec::new(),
+            limit: None,
         })
     }
 
@@ -468,11 +820,24 @@ impl Grammar<'_> {
     /// A version number, from 1.
     fn version(&mut self) -> Result<u32> {
         let at = self.at();
-        let number = self.parser.parse_literal_uint().map_err(from_sqlparser)?;
+        let number = self.count()?;
         match i32::try_from(number) {
             Ok(version) if version > 0 => Ok(version.unsigned_abs()),
             _ => Err(Diagnostic::new("versions count up from 1", at)),
         }
+    }
+
+    fn count(&mut self) -> Result<u64> {
+        self.parser.parse_literal_uint().map_err(from_sqlparser)
+    }
+
+    fn position(&mut self) -> Result<u64> {
+        let at = self.at();
+        let position = self.count()?;
+        if i64::try_from(position).is_err() {
+            return Err(Diagnostic::new("a position is a BIGINT", at));
+        }
+        Ok(position)
     }
 
     fn string(&mut self) -> Result<String> {

@@ -55,13 +55,15 @@ All of these run inside `cargo xtask gate`.
 | --- | --- |
 | Events know nothing about subscriptions, leases, targets or MCP | `cargo xtask boundaries`: the store `events` module rule and the crate table |
 | The layer never calls a harness. Only MCP listeners make outbound calls | `cargo xtask boundaries` (no path deps into sdks/ or workers/) and `cargo deny check` (HTTP clients only in mcp-events) |
-| Keys and leases exist only on subscriptions | binder errors on `PARTITION BY` in projections and on key statements against projections (not built yet) |
-| `WITH (…)` on a subscription holds only target-type options | binder check against `SUBSCRIPTION OPTIONS` (not built yet) |
+| Keys and leases exist only on subscriptions | binder errors on `PARTITION BY` in projections and on key statements against projections (not built yet, as there are no projections) |
+| `WITH (…)` on a subscription holds only target-type options | the catalog checks it against `SUBSCRIPTION OPTIONS`; conformance `subscriptions/define.slt` |
 | Only the layer writes `system.*` | the binder refuses DDL and inserts on `system.*`; conformance `log/insert.slt` and `events/define.slt` |
 | Positions have no gaps and appear in order | one writer at a time, under an advisory lock held until commit (`events::Writer`) |
+| An MCP listener's cursor moves only in the transaction that appends what it read | `Store::receive` is the only code that moves it; the conformance `attach` test restarts listeners and servers |
 | The compiled SQL does what the dialect says | the differential suite: generated statements on Postgres and on the reference interpreter |
 | A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |
-| Ack writes nothing | a conformance test checks that ack inserts zero rows (not built yet) |
+| Ack writes nothing | the conformance `worker` test checks that the log doesn't grow |
+| One worker holds a key at a time, and gets its events in order | the lease fault checker (conformance `leases` test): seeded crashes, cut-off calls and expired leases |
 | One canonical thing: one parser, one catalog, one insert path | now: `cargo deny check` keeps sqlparser in the dialect, bans other parsers and keeps the Postgres driver in store and conformance. Workers using the SDK, never Postgres, is a review-bar rule: workers aren't in the Cargo workspace |
 | Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md and SKILL.md, with a ratchet for pending blocks. The conformance `docs` test then runs each one that parses |
 | Harness concepts (threads, sessions) live only in workers/ | review bar. Not tool-enforced yet |

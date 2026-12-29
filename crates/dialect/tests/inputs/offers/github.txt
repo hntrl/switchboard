@@ -1,0 +1,2 @@
+pull_request.opened | number BIGINT, title TEXT | repo!
+clock-tick | tick BIGINT | everyNth label

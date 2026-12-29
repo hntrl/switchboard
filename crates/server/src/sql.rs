@@ -4,7 +4,8 @@ use std::fmt;
 
 use serde_json::{Value, json};
 use switchboard_dialect::{Diagnostic, parse};
-use switchboard_store::{Error, Outcome, Store};
+use switchboard_mcp_events::Listeners;
+use switchboard_store::{Error, Outcome};
 
 /// Why a call stopped. The statements before `statement` took effect.
 #[derive(Debug)]
@@ -16,7 +17,7 @@ pub struct Failure {
 
 /// Runs the statements of `text` in order as `caller`, each in its own transaction, and
 /// stops at the first that fails. Nothing runs unless all of `text` parses.
-pub async fn run(store: &Store, caller: &str, text: &str) -> Result<Vec<Outcome>, Failure> {
+pub async fn run(listeners: &Listeners, caller: &str, text: &str) -> Result<Vec<Outcome>, Failure> {
     let failed = |statement, error| Failure { statement, error };
     let statements = parse(text).map_err(|error| failed(0, error.into()))?;
     if statements.is_empty() {
@@ -25,7 +26,7 @@ pub async fn run(store: &Store, caller: &str, text: &str) -> Result<Vec<Outcome>
     }
     let mut outcomes = Vec::with_capacity(statements.len());
     for (n, statement) in statements.iter().enumerate() {
-        match store.execute(caller, statement).await {
+        match listeners.execute(caller, statement).await {
             Ok(outcome) => outcomes.push(outcome),
             Err(error) => return Err(failed(n + 1, error)),
         }
@@ -57,6 +58,21 @@ pub fn to_json(outcome: &Outcome) -> Value {
             version,
             position,
         } => json!({ "event": event, "version": version, "_position": position }),
+        Outcome::McpServer {
+            server,
+            events,
+            position,
+        } => json!({ "mcp_server": server, "events": events, "_position": position }),
+        Outcome::Defined {
+            resource,
+            name,
+            position,
+        } => json!({ *resource: name, "_position": position }),
+        Outcome::Key {
+            subscription,
+            key,
+            next,
+        } => json!({ "subscription": subscription, "key": key, "next": next }),
         Outcome::Inserted(appended) => {
             let inserted: Vec<Value> = appended
                 .iter()

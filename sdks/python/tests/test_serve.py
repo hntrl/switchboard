@@ -1,0 +1,173 @@
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pytest
+
+from switchboard_sdk import Lease, LeaseEnded, StatementFailed, Subscription, Switchboard, serve
+
+SETUP = """
+CREATE EVENT job.queued VERSION 1 (k TEXT, n INT);
+CREATE TARGET TYPE shell VERSION 1
+  TARGET OPTIONS (path TEXT NOT NULL) SUBSCRIPTION OPTIONS (command TEXT);
+CREATE TARGET box TYPE shell OPTIONS (path = '/a');
+CREATE TARGET other TYPE shell OPTIONS (path = '/b');
+"""
+
+
+def subscribe(name: str, target: str = "box", clauses: str = "") -> str:
+    return (
+        f"CREATE SUBSCRIPTION {name} AS SELECT k, n FROM job.queued PARTITION BY k "
+        f"MAX ATTEMPTS 2 DELIVER TO {target} {clauses}"
+    )
+
+
+async def until(true: Callable[[], Awaitable[Any]]) -> Any:
+    async with asyncio.timeout(20):
+        while not (value := await true()):
+            await asyncio.sleep(0.05)
+        return value
+
+
+@asynccontextmanager
+async def serving(layer: Switchboard, *args: Any, **options: Any) -> AsyncIterator[None]:
+    running = asyncio.create_task(serve(layer, *args, type="shell", **options))
+    try:
+        yield
+    finally:
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+
+
+@pytest.fixture
+async def layer(url: str) -> AsyncIterator[Switchboard]:
+    async with Switchboard(url) as layer:
+        await layer.run_statement(SETUP)
+        yield layer
+
+
+async def queue(layer: Switchboard, k: str, n: int) -> None:
+    await layer.run_statement(f"INSERT INTO job.queued (k, n) VALUES ('{k}', {n})")
+
+
+async def key(layer: Switchboard, k: str = "a") -> dict[str, Any]:
+    rows = await layer.select(f"SELECT * FROM system.keys WHERE key = '{k}'")
+    return rows[0] if rows else {}
+
+
+async def test_it_follows_the_catalog(layer: Switchboard) -> None:
+    delivered: list[Any] = []
+
+    async def deliver(subscription: Subscription, lease: Lease) -> None:
+        about = (subscription.name, subscription.options["command"])
+        delivered.append((*about, subscription.target.options["path"], lease.events))
+
+    async def next_delivery() -> Any:
+        return await until(lambda: asyncio.sleep(0, delivered and delivered.pop(0)))
+
+    async with serving(layer, deliver, targets=["box"]):
+        await layer.run_statement(subscribe("s", clauses="WITH (command = 'ls')"))
+        await layer.run_statement(subscribe("elsewhere", target="other"))
+        await queue(layer, "a", 1)
+        assert await next_delivery() == ("s", "ls", "/a", [{"k": "a", "n": 1}])
+
+        await layer.run_statement("ALTER TARGET box OPTIONS (path = '/c')")
+        await asyncio.sleep(1.5)
+        await queue(layer, "a", 2)
+        assert await next_delivery() == ("s", "ls", "/c", [{"k": "a", "n": 2}])
+
+        await layer.run_statement("DROP SUBSCRIPTION s")
+        await asyncio.sleep(1.5)
+        await layer.run_statement(subscribe("again"))
+        await queue(layer, "a", 3)
+        assert await next_delivery() == ("again", None, "/c", [{"k": "a", "n": 3}])
+    assert delivered == []
+
+
+async def test_a_raise_is_a_failed_attempt_and_parks_the_key(layer: Switchboard) -> None:
+    attempts: list[int] = []
+
+    async def deliver(_: Subscription, lease: Lease) -> None:
+        if lease.key == "a":
+            attempts.append(lease.attempt)
+            raise ValueError("no such file")
+
+    await layer.run_statement(subscribe("s"))
+    async with serving(layer, deliver):
+        await queue(layer, "a", 1)
+        await queue(layer, "b", 1)
+
+        async def parked() -> bool:
+            return (await key(layer)).get("status") == "parked"
+
+        await until(parked)
+    assert attempts == [1, 2]
+    assert (await key(layer, "b"))["lag"] == 0
+    [event] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'")
+    assert "ValueError: no such file" in str(event["data"])
+
+
+async def test_a_long_delivery_keeps_its_lease(layer: Switchboard) -> None:
+    done: list[int] = []
+
+    async def deliver(_: Subscription, lease: Lease) -> None:
+        await asyncio.sleep(2.5)
+        done.append(lease.attempt)
+
+    await layer.run_statement(subscribe("s"))
+    async with serving(layer, deliver, lease=1):
+        await queue(layer, "a", 1)
+
+        async def settled() -> bool:
+            return bool(done) and (await key(layer))["lag"] == 0
+
+        await until(settled)
+    assert done == [1]
+
+
+async def test_losing_the_lease_stops_the_delivery(layer: Switchboard) -> None:
+    started: list[Lease] = []
+    stopped = asyncio.Event()
+
+    async def deliver(_: Subscription, lease: Lease) -> None:
+        started.append(lease)
+        try:
+            await asyncio.sleep(60)
+        finally:
+            stopped.set()
+
+    await layer.run_statement(subscribe("s"))
+    async with serving(layer, deliver, lease=1):
+        await queue(layer, "a", 1)
+        await until(lambda: asyncio.sleep(0, started))
+        await layer.run_statement("DROP SUBSCRIPTION s")
+        await asyncio.wait_for(stopped.wait(), 5)
+
+
+async def test_stopping_gives_the_key_back(layer: Switchboard) -> None:
+    started = asyncio.Event()
+
+    async def deliver(_: Subscription, lease: Lease) -> None:
+        started.set()
+        await asyncio.sleep(60)
+
+    await layer.run_statement(subscribe("s"))
+    async with serving(layer, deliver):
+        await queue(layer, "a", 1)
+        await asyncio.wait_for(started.wait(), 10)
+        assert (await key(layer))["leased_by"] == layer.worker
+    freed = await key(layer)
+    assert (freed["leased_by"], freed["attempts"], freed["lag"]) == (None, 0, 1)
+
+
+async def test_the_client_says_what_was_refused(layer: Switchboard) -> None:
+    with pytest.raises(StatementFailed, match="nope"):
+        await layer.run_statement("SELECT * FROM nope")
+    await layer.run_statement(subscribe("s"))
+    await queue(layer, "a", 1)
+    [lease] = await layer.take("s", lease=60)
+    await layer.ack(lease)
+    with pytest.raises(LeaseEnded):
+        await layer.extend(lease, 60)

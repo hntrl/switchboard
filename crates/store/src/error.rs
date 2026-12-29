@@ -7,6 +7,8 @@ use switchboard_dialect::Diagnostic;
 pub enum Error {
     /// The caller's statement can't run. The diagnostic says what to change.
     Rejected(Diagnostic),
+    /// The worker's lease ran out, or was acked or released.
+    LeaseEnded,
     /// Postgres failed, or couldn't be reached.
     Database(tokio_postgres::Error),
     Pool(PoolError),
@@ -50,6 +52,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rejected(diagnostic) => diagnostic.fmt(f),
+            Self::LeaseEnded => f.write_str("this lease has ended"),
             Self::Database(error) => match error.as_db_error() {
                 Some(db) => write!(f, "Postgres: {}", db.message()),
                 None => write!(f, "Postgres: {error}"),

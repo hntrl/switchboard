@@ -10,3 +10,60 @@ CREATE EVENT system.event.altered VERSION 1 (
 CREATE EVENT system.event.dropped VERSION 1 (
   name TEXT NOT NULL
 ) DESCRIPTION 'An event type was dropped. Its events stay in the log.';
+
+CREATE EVENT system.mcp_server.attached VERSION 1 (
+  name TEXT NOT NULL, url TEXT NOT NULL, definition TEXT NOT NULL, events TEXT[] NOT NULL
+) DESCRIPTION 'An MCP server was attached. `definition` is its ATTACH statement, and `events` are the event types it listens to, by the server''s names for them.';
+
+CREATE EVENT system.mcp_server.altered VERSION 1 (
+  name TEXT NOT NULL, url TEXT NOT NULL, definition TEXT NOT NULL, events TEXT[] NOT NULL
+) DESCRIPTION 'An MCP server''s event types were read again. The columns are those of system.mcp_server.attached.';
+
+CREATE EVENT system.mcp_server.detached VERSION 1 (
+  name TEXT NOT NULL
+) DESCRIPTION 'An MCP server was detached. Its events stay in the log.';
+
+CREATE EVENT system.target_type.created VERSION 1 (
+  name TEXT NOT NULL, version INT NOT NULL, definition TEXT NOT NULL
+) DESCRIPTION 'A target type was created. `definition` is its CREATE TARGET TYPE statement.';
+
+CREATE EVENT system.target_type.altered VERSION 1 (
+  name TEXT NOT NULL, version INT NOT NULL, definition TEXT NOT NULL
+) DESCRIPTION 'A target type got a new version. The columns are those of system.target_type.created.';
+
+CREATE EVENT system.target_type.dropped VERSION 1 (
+  name TEXT NOT NULL
+) DESCRIPTION 'A target type was dropped.';
+
+CREATE EVENT system.target.created VERSION 1 (
+  name TEXT NOT NULL, type TEXT NOT NULL, options JSONB NOT NULL
+) DESCRIPTION 'A target was created. `options` leaves out the ones at their defaults.';
+
+CREATE EVENT system.target.altered VERSION 1 (
+  name TEXT NOT NULL, type TEXT NOT NULL, options JSONB NOT NULL
+) DESCRIPTION 'A target''s options changed. `options` has every one that is set.';
+
+CREATE EVENT system.target.dropped VERSION 1 (
+  name TEXT NOT NULL
+) DESCRIPTION 'A target was dropped.';
+
+CREATE EVENT system.subscription.created VERSION 1 (
+  name TEXT NOT NULL, query TEXT NOT NULL, partition_by TEXT[],
+  deliver_to TEXT NOT NULL, options JSONB,
+  coalesce_after INTERVAL, max_attempts INT NOT NULL, from_position BIGINT
+) DESCRIPTION 'A subscription was created.';
+
+CREATE EVENT system.subscription.altered VERSION 1 (
+  name TEXT NOT NULL, query TEXT NOT NULL, partition_by TEXT[],
+  deliver_to TEXT NOT NULL, options JSONB,
+  coalesce_after INTERVAL, max_attempts INT NOT NULL, from_position BIGINT
+) DESCRIPTION 'A subscription was altered. The columns hold its whole new definition.';
+
+CREATE EVENT system.subscription.dropped VERSION 1 (
+  name TEXT NOT NULL
+) DESCRIPTION 'A subscription was dropped, with the positions of its keys.';
+
+CREATE EVENT system.key.parked VERSION 1 (
+  subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL,
+  error TEXT, attempts INT
+) DESCRIPTION 'A subscription''s key used up its attempts. `positions` are the events it stopped at.';

@@ -51,8 +51,96 @@ pub enum Statement {
     DropEvent {
         event: Name,
     },
+    AttachMcpServer {
+        server: Name,
+        url: String,
+        /// Empty for every event type the server offers.
+        listen: Vec<Listen>,
+    },
+    /// `ALTER MCP SERVER … REFRESH`.
+    RefreshMcpServer {
+        server: Name,
+    },
+    DetachMcpServer {
+        server: Name,
+    },
+    CreateTargetType {
+        if_not_exists: bool,
+        target_type: TargetType,
+    },
+    DropTargetType {
+        target_type: Name,
+    },
+    CreateTarget {
+        target: Name,
+        ty: Name,
+        options: Vec<(Name, InsertValue)>,
+    },
+    AlterTarget {
+        target: Name,
+        options: Vec<(Name, InsertValue)>,
+    },
+    DropTarget {
+        target: Name,
+    },
+    CreateSubscription(Subscription),
+    /// The whole definition again, without `FROM POSITION`.
+    AlterSubscription(Subscription),
+    DropSubscription {
+        subscription: Name,
+    },
+    ResumeKey {
+        subscription: Name,
+        key: String,
+    },
+    SkipEvent {
+        subscription: Name,
+        key: String,
+        position: u64,
+    },
     Insert(Insert),
     Select(Select),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subscription {
+    pub name: Name,
+    /// Without an `ORDER BY` or a `LIMIT`.
+    pub query: Select,
+    pub partition_by: Vec<Name>,
+    /// In seconds.
+    pub coalesce_after: Option<u32>,
+    pub max_attempts: u32,
+    pub deliver_to: Name,
+    pub options: Vec<(Name, InsertValue)>,
+    pub from_position: Option<u64>,
+}
+
+/// How many times a key is delivered before it parks, unless `MAX ATTEMPTS` says.
+pub const MAX_ATTEMPTS: u32 = 5;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetType {
+    pub name: Name,
+    pub version: u32,
+    pub target_options: Vec<OptionDef>,
+    pub subscription_options: Vec<OptionDef>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionDef {
+    pub name: Name,
+    pub ty: Type,
+    pub not_null: bool,
+    pub default: Option<InsertValue>,
+}
+
+/// `incident.triggered (priority = 'P1')`: an MCP server's event type, by the server's own
+/// name for it, and the arguments to subscribe with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listen {
+    pub event: Name,
+    pub arguments: Vec<(Name, InsertValue)>,
 }
 
 /// One version of an event type, as written.
@@ -87,7 +175,7 @@ pub struct Insert {
     pub rows: Vec<Vec<InsertValue>>,
 }
 
-/// `VALUES` holds literals, never expressions.
+/// `VALUES`, options and `LISTEN` arguments hold literals, never expressions.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InsertValue {
     Literal(Literal),

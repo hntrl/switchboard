@@ -1,0 +1,23 @@
+# switchboard-langgraph
+
+Runs LangGraph assistants on Switchboard events. Each key of a subscription is a thread, and each delivery is a run.
+
+```sh
+pip install -e sdks/python -e workers/langgraph    # neither is on PyPI
+switchboard-langgraph --url http://127.0.0.1:7922
+```
+
+Then, in the dialect:
+
+```sql
+CREATE TARGET triage TYPE langgraph
+  OPTIONS (deployment_url = 'http://127.0.0.1:2024', assistant = 'triage');
+
+CREATE SUBSCRIPTION triage_prs AS
+  SELECT * FROM github.pull_request.opened
+  PARTITION BY repo, number
+  DELIVER TO triage
+  WITH (input_map = '{"messages": [{"role": "user", "content": "$title"}]}');
+```
+
+`--api-keys` takes a JSON file of keys by deployment URL. AGENTS.md says how runs, failures and redeliveries behave.

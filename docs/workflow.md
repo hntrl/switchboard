@@ -26,13 +26,23 @@ Dialect snapshots map crates/dialect/tests/inputs/*.sql to crates/dialect/tests/
 
 ## Conformance
 
-Scenarios are sqllogictest files at conformance/slt/<area>/<name>.slt. Each file runs on its own freshly created database on `SWITCHBOARD_DATABASE_URL`, so files never share state.
+Scenarios are sqllogictest files at conformance/slt/<area>/<name>.slt. Each file runs on its own freshly created database on `SWITCHBOARD_DATABASE_URL`, so files never share state. The databases have fixed names, so run one conformance command at a time.
 
 ```sh
 cargo xtask conformance subscriptions/        # files matching the filter; no filter runs all
 ```
 
 Statements go through the `switchboard_run_statement` tool's own path. Each named `connection` in a file is another caller: `caller-1`, `caller-2` and so on, in order of first use. `statement count` counts the events an insert added, so not duplicates.
+
+**MCP Events.** The gate attaches one Switchboard to another. After changing crates/mcp-events, also run the parts that need Node and the network: attach the reference server (`npx @modelcontextprotocol/server-everything streamableHttp`), and run the MCP conformance suite's `events-*` scenarios against `/mcp`. The suite fails rows it can't provoke, and says "Not testable".
+
+## SDKs and workers
+
+```sh
+cargo xtask sdks               # every suite; `ts`, `python` or `langgraph` runs one
+```
+
+Each test gets a server on its own fresh log. The Python packages share the environment in target/python. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
 
 ## Drift ratchet
 
@@ -44,7 +54,7 @@ The drift test parses every `sql` code block in docs/spec.md and skills/switchbo
 cargo xtask gate
 ```
 
-In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, then `cargo test --workspace` with `INSTA_UPDATE=no`. Snapshots, drift and conformance all run inside the tests, so it needs `SWITCHBOARD_DATABASE_URL`. Run it once at the end. CI runs the same command against a Postgres 17 service.
+In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks`. Snapshots, drift and conformance all run inside the tests, so it needs `SWITCHBOARD_DATABASE_URL`, and the SDKs need Node 20 and Python 3.11 or newer. Run it once at the end. CI runs the same command against a Postgres 17 service.
 
 ## Randomized suites
 
@@ -52,6 +62,12 @@ In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo 
 
 ```sh
 SWITCHBOARD_CASES=500 cargo test -p switchboard-conformance --test differential -- --nocapture
+```
+
+**Lease faults.** Workers that die, stall, and ack late consume a subscription while the server crashes and leases run out. The checker then reads the log and what was delivered: each key in order, one holder at a time, nothing lost. It takes the same variables, and `cargo xtask repro` replays it. Run more cases after changing leases or the worker protocol:
+
+```sh
+SWITCHBOARD_CASES=30 cargo test -p switchboard-conformance --test leases -- --nocapture
 ```
 
 **Properties.** crates/dialect/tests/properties.rs checks that printed statements parse back and that no text panics. proptest shrinks a failure and saves it beside the test; commit that file.
@@ -77,3 +93,5 @@ cargo run -p switchboard-server            # http://127.0.0.1:7922/mcp
 ```
 
 It needs `SWITCHBOARD_DATABASE_URL` and creates its tables. Point an MCP client at the URL, with a `Switchboard-Caller` header to name the caller.
+
+For attached MCP servers, `--mcp-tokens` names a JSON file of bearer tokens by server URL, and `--public-url` is where servers that deliver by webhook can reach `/webhooks/mcp`.

@@ -1,0 +1,330 @@
+//! Subscriptions: a queue of matching events per key, and the statements that change it.
+//!
+//! Each subscription reads the log once, in order, and queues the events that match under
+//! their key. Whoever does so holds its `subscriptions` row. To avoid deadlocks, a
+//! transaction takes the writer's lock first, then that row, then rows of keys.
+
+use deadpool_postgres::{ClientWrapper, Transaction};
+use switchboard_compiler as compiler;
+use switchboard_dialect::ast::{self, Source, Statement};
+use switchboard_dialect::bound::View;
+use switchboard_dialect::catalog::{Change, Subscription};
+use switchboard_dialect::{Diagnostic, event_name};
+
+use crate::Store;
+use crate::catalog::{self, Cache};
+use crate::error::{Error, Result};
+use crate::events::{NewEvent, Writer};
+use crate::statements::Outcome;
+
+/// `subscriptions.position` is the last event that was read. A key's `next` is the first of
+/// its `subscription_events`, and its `position` is the last event it got past.
+const TABLES: &str = "
+CREATE TABLE IF NOT EXISTS subscriptions (
+  name text PRIMARY KEY,
+  position bigint NOT NULL,
+  error text
+);
+CREATE TABLE IF NOT EXISTS subscription_keys (
+  subscription text NOT NULL,
+  key text NOT NULL,
+  position bigint NOT NULL DEFAULT 0,
+  next bigint,
+  last_event timestamptz NOT NULL,
+  attempts int NOT NULL DEFAULT 0,
+  parked boolean NOT NULL DEFAULT FALSE,
+  error text,
+  lease text UNIQUE,
+  leased_by text,
+  leased_until timestamptz,
+  leased_through bigint,
+  PRIMARY KEY (subscription, key)
+);
+CREATE INDEX IF NOT EXISTS subscription_keys_waiting
+  ON subscription_keys (subscription, next) WHERE next IS NOT NULL;
+CREATE TABLE IF NOT EXISTS subscription_events (
+  subscription text NOT NULL,
+  key text NOT NULL,
+  position bigint NOT NULL,
+  PRIMARY KEY (subscription, key, position)
+);
+CREATE TABLE IF NOT EXISTS workers (
+  target text NOT NULL,
+  worker text NOT NULL,
+  seen_at timestamptz NOT NULL,
+  PRIMARY KEY (target, worker)
+);
+";
+
+pub(crate) async fn create_tables(client: &mut ClientWrapper) -> Result<()> {
+    Ok(client.batch_execute(TABLES).await?)
+}
+
+impl Store {
+    /// Runs a statement about a target type, a target or a subscription.
+    pub(crate) async fn define(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
+        let mut client = self.connection().await?;
+        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
+        let folded = self.catalog.current(&writer.tx).await?;
+        let change = folded.catalog.change(statement)?;
+        let (resource, name) = match &change {
+            Change::TargetType(ty) | Change::Kept(ty) | Change::DroppedTargetType(ty) => {
+                ("target_type", ty.name.value.clone())
+            }
+            Change::Target(target) | Change::DroppedTarget(target) => {
+                ("target", target.name.clone())
+            }
+            Change::Subscribed(subscription) | Change::Unsubscribed(subscription) => {
+                ("subscription", subscription.name.clone())
+            }
+            _ => unreachable!("Store::execute sends only these"),
+        };
+        let current = folded.catalog.subscription(&name.as_str().into());
+        let altered = match (&change, current) {
+            (Change::Subscribed(new), Ok(old)) if new.query != old.query => {
+                // Events up to here are the old query's to match.
+                self.route(&writer.tx, &old.name).await?;
+                Some(new)
+            }
+            _ => None,
+        };
+        let Some((event, data)) = catalog::delivery_event(&folded.catalog, &change)? else {
+            return Ok(Outcome::Defined {
+                resource,
+                name,
+                position: None,
+            });
+        };
+        let recorded = writer
+            .append(NewEvent {
+                event,
+                version: 1,
+                id: None,
+                data,
+                occurred_at: None,
+                in_response_to: &[],
+            })
+            .await?;
+        match (&change, altered) {
+            (Change::Subscribed(new), Some(_)) => {
+                requeue(
+                    &writer.tx,
+                    &compiler::reroute(&new.bind(&folded.catalog)?),
+                    &name,
+                )
+                .await?;
+            }
+            (Change::Subscribed(new), None) => {
+                let from = new.from_position.map(|n| n.saturating_sub(1).cast_signed());
+                // An ALTER keeps the row it finds.
+                let sql = "INSERT INTO subscriptions (name, position) VALUES ($1, $2) \
+                           ON CONFLICT (name) DO NOTHING";
+                let from = from.unwrap_or(recorded.position);
+                writer.tx.execute(sql, &[&name, &from]).await?;
+            }
+            (Change::Unsubscribed(_), _) => {
+                for sql in [
+                    "DELETE FROM subscriptions WHERE name = $1",
+                    "DELETE FROM subscription_keys WHERE subscription = $1",
+                    "DELETE FROM subscription_events WHERE subscription = $1",
+                ] {
+                    writer.tx.execute(sql, &[&name]).await?;
+                }
+            }
+            _ => {}
+        }
+        self.commit(writer).await?;
+        Ok(Outcome::Defined {
+            resource,
+            name,
+            position: Some(recorded.position),
+        })
+    }
+
+    /// Runs a RESUME KEY or a SKIP EVENT.
+    pub(crate) async fn recover(&self, statement: &Statement) -> Result<Outcome> {
+        let (subscription, key, skipped) = match statement {
+            Statement::ResumeKey { subscription, key } => (subscription, key, None),
+            Statement::SkipEvent {
+                subscription,
+                key,
+                position,
+            } => (subscription, key, Some(position.cast_signed())),
+            _ => unreachable!("Store::execute sends only these"),
+        };
+        let mut client = self.connection().await?;
+        let tx = client.transaction().await?;
+        let name = &subscription.value;
+        let printed = event_name(name);
+        let folded = self.catalog.current(&tx).await?;
+        folded.catalog.subscription(subscription)?;
+        let problem = self.route(&tx, name).await?;
+        let refused = |message: String| Error::Rejected(Diagnostic::new(message, None));
+        let row = tx
+            .query_opt(
+                "SELECT parked, lease IS NOT NULL FROM subscription_keys \
+                 WHERE subscription = $1 AND key = $2 FOR UPDATE",
+                &[name, key],
+            )
+            .await?;
+        let Some(row) = row else {
+            return Err(problem.map_or_else(
+                || {
+                    Error::Rejected(
+                        Diagnostic::new(format!("`{printed}` has no key '{key}'"), None).hint(
+                            format!("SELECT key FROM system.keys WHERE subscription = '{name}'"),
+                        ),
+                    )
+                },
+                Error::rejected,
+            ));
+        };
+        let (parked, leased): (bool, bool) = (row.get(0), row.get(1));
+        if let Some(position) = skipped {
+            if leased {
+                return Err(refused(format!(
+                    "the key '{key}' is leased, so it can't skip an event until that ends"
+                )));
+            }
+            let sql = "DELETE FROM subscription_events \
+                       WHERE subscription = $1 AND key = $2 AND position = $3";
+            if tx.execute(sql, &[name, key, &position]).await? == 0 {
+                return Err(refused(format!(
+                    "the event at {position} isn't waiting for the key '{key}' of `{printed}`"
+                )));
+            }
+        } else if !parked {
+            return Err(refused(format!(
+                "the key '{key}' of `{printed}` isn't parked"
+            )));
+        }
+        let next = tx
+            .query_one(
+                "UPDATE subscription_keys SET parked = FALSE, attempts = 0, error = NULL, \
+                 position = CASE WHEN next = $3 THEN next ELSE position END, \
+                 next = (SELECT min(position) FROM subscription_events \
+                 WHERE subscription = $1 AND key = $2) \
+                 WHERE subscription = $1 AND key = $2 RETURNING next",
+                &[name, key, &skipped],
+            )
+            .await?
+            .get(0);
+        tx.commit().await?;
+        // A parked key that's free again is work for whoever is waiting.
+        self.wake();
+        Ok(Outcome::Key {
+            subscription: name.clone(),
+            key: key.clone(),
+            next,
+        })
+    }
+
+    /// Queues what every subscription hasn't read yet, if `select` reads a view that counts it.
+    pub(crate) async fn route_for(&self, select: &ast::Select) -> Result<()> {
+        let counts = [View::Keys, View::Targets, View::Subscriptions];
+        let reads = |source: &Source| {
+            matches!(source, Source::Event { name, .. }
+                if counts.iter().any(|view| view.name() == name.value))
+        };
+        if !select.from.iter().any(reads) {
+            return Ok(());
+        }
+        let catalog = self.catalog().await?;
+        let mut client = self.connection().await?;
+        for subscription in catalog.subscriptions() {
+            let tx = client.transaction().await?;
+            self.route(&tx, &subscription.name).await?;
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
+    /// Queues the events that the subscription `name` hasn't read yet, and holds its row until
+    /// `tx` ends. An event its query fails on stops it there; the reason comes back, and it's
+    /// kept for `system.subscriptions`.
+    pub(crate) async fn route(&self, tx: &Transaction<'_>, name: &str) -> Result<Option<String>> {
+        let sql = "SELECT position FROM subscriptions WHERE name = $1 FOR UPDATE";
+        let Some(row) = tx.query_opt(sql, &[&name]).await? else {
+            // Dropped just now.
+            return Ok(None);
+        };
+        let read: i64 = row.get(0);
+        let sql = "SELECT coalesce(max(position), 0) FROM events";
+        let head: i64 = tx.query_one(sql, &[]).await?.get(0);
+        if head <= read {
+            return Ok(None);
+        }
+        let subscription = subscription(&self.catalog, tx, name).await?;
+        let folded = self.catalog.current(tx).await?;
+        let sql = compiler::route(&subscription.bind(&folded.catalog)?);
+        let problem = attempt(tx, &sql, &[&name, &read, &head]).await?;
+        match &problem {
+            None => {
+                let sql = "UPDATE subscriptions SET position = $2, error = NULL WHERE name = $1";
+                tx.execute(sql, &[&name, &head]).await?;
+            }
+            Some(_) => {
+                let sql = "UPDATE subscriptions SET error = $2 WHERE name = $1";
+                tx.execute(sql, &[&name, &problem]).await?;
+            }
+        }
+        Ok(problem)
+    }
+}
+
+pub(crate) async fn subscription(
+    cache: &Cache,
+    tx: &Transaction<'_>,
+    name: &str,
+) -> Result<std::sync::Arc<Subscription>> {
+    let folded = cache.current(tx).await?;
+    Ok(folded.catalog.subscription(&name.into())?.clone())
+}
+
+/// Runs `sql` in a savepoint, and returns why if it fails on an event.
+async fn attempt(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<Option<String>> {
+    tx.batch_execute("SAVEPOINT attempt").await?;
+    match tx.execute(sql, params).await.map_err(Error::from) {
+        Ok(_) => Ok(None),
+        Err(Error::Rejected(problem)) => {
+            tx.batch_execute("ROLLBACK TO SAVEPOINT attempt").await?;
+            Ok(Some(problem.message))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Matches again, by a new query, the events that keys haven't got past.
+async fn requeue(tx: &Transaction<'_>, reroute: &str, name: &str) -> Result<()> {
+    let sql = "SELECT next FROM subscription_keys WHERE subscription = $1 FOR UPDATE";
+    let keys = tx.query(sql, &[&name]).await?;
+    let first = keys
+        .iter()
+        .filter_map(|row| row.get::<_, Option<i64>>(0))
+        .min();
+    let Some(first) = first else {
+        return Ok(());
+    };
+    let sql = "DELETE FROM subscription_events WHERE subscription = $1";
+    tx.execute(sql, &[&name]).await?;
+    let sql = "SELECT position FROM subscriptions WHERE name = $1";
+    let read: i64 = tx.query_one(sql, &[&name]).await?.get(0);
+    tx.execute(reroute, &[&name, &(first - 1), &read]).await?;
+    // A key that no longer stops at the same event starts over.
+    tx.execute(
+        "UPDATE subscription_keys AS held \
+         SET next = first.position, attempts = 0, parked = FALSE, error = NULL \
+         FROM (SELECT key, (SELECT min(position) FROM subscription_events AS waiting \
+         WHERE waiting.subscription = $1 AND waiting.key = keys.key) AS position \
+         FROM subscription_keys AS keys WHERE subscription = $1) AS first \
+         WHERE held.subscription = $1 AND held.key = first.key \
+         AND held.next IS DISTINCT FROM first.position",
+        &[&name],
+    )
+    .await?;
+    Ok(())
+}

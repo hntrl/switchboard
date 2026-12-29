@@ -55,6 +55,15 @@ fn compile(catalog: &mut Catalog, statement: &Statement) -> Vec<String> {
                     .collect(),
                 Change::Altered(event) => vec![compiler::verify_upcast(&event)],
                 Change::Dropped(_) => vec![compiler::drop_index("unique_1_1")],
+                Change::Subscribed(subscription) => {
+                    let bound = subscription.bind(catalog).expect("binds");
+                    vec![
+                        compiler::route(&bound),
+                        compiler::reroute(&bound),
+                        compiler::deliver(&bound.query),
+                    ]
+                }
+                _ => Vec::new(),
             }
         }
     }

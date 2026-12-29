@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::{Map, Value as Json};
+
 use crate::ast::{self, BinaryOp, Function, InsertValue, Literal, SelectItem, Source};
 use crate::bound::{
     Expr, ExprKind, Insert, OrderBy, Output, PAYLOAD, Read, Relation, Row, SYSTEM_COLUMNS, Select,
+    Subscription, View,
 };
 use crate::catalog::{Catalog, Column, Version, writable};
 use crate::diagnostic::{Diagnostic, Location, Result};
@@ -262,6 +265,44 @@ impl Scope {
 }
 
 pub fn select(catalog: &Catalog, select: &ast::Select) -> Result<Select> {
+    scoped(catalog, select).map(|(select, _)| select)
+}
+
+/// Binds a subscription's query, with the columns of its key. As in ORDER BY, a name is an
+/// output first, then a column.
+pub fn subscription(
+    catalog: &Catalog,
+    query: &ast::Select,
+    partition_by: &[ast::Name],
+) -> Result<Subscription> {
+    let (query, scope) = scoped(catalog, query)?;
+    if let Relation::View { view, .. } = query.relation {
+        return Err(Diagnostic::new(
+            format!(
+                "a subscription reads events, and `{}` is a view",
+                view.name()
+            ),
+            None,
+        ));
+    }
+    let key = partition_by.iter().map(|name| {
+        let expr = match query.outputs.iter().find(|o| o.name == name.value) {
+            Some(output) => output.expr.clone(),
+            None => scope.column(None, name)?,
+        };
+        if !expr.ty.is_ordered() {
+            return Err(Diagnostic::new(
+                format!("PARTITION BY can't use `{name}`: it's {}", expr.ty),
+                name.at,
+            ));
+        }
+        Ok(expr)
+    });
+    let key = key.collect::<Result<_>>()?;
+    Ok(Subscription { query, key })
+}
+
+fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
     let (relation, mut scope) = from(catalog, &select.from)?;
     if let Some(alias) = &select.alias {
         scope.alias = Some(alias.value.clone());
@@ -290,18 +331,23 @@ pub fn select(catalog: &Catalog, select: &ast::Select) -> Result<Select> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    order_by.push(OrderBy {
-        expr: Expr::column("_position", Type::BigInt),
+    let key: &[(&str, Type)] = match relation {
+        Relation::View { view, .. } => view.key(),
+        Relation::Log | Relation::Events { .. } => &SYSTEM_COLUMNS[..1],
+    };
+    order_by.extend(key.iter().map(|(name, ty)| OrderBy {
+        expr: Expr::column(*name, *ty),
         descending: false,
         nulls_first: false,
-    });
-    Ok(Select {
+    }));
+    let select = Select {
         relation,
         outputs,
         filter,
         order_by,
         limit: select.limit,
-    })
+    };
+    Ok((select, scope))
 }
 
 /// As in Postgres, a bare name in ORDER BY is an output first, then a column.
@@ -390,6 +436,26 @@ fn from(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Scope)> {
             columns: system.chain([payload]).collect(),
         };
         return Ok((Relation::Log, scope));
+    }
+    if let [
+        Source::Event {
+            name,
+            version: None,
+        },
+    ] = sources
+        && let Some(view) = View::ALL.into_iter().find(|v| v.name() == name.value)
+    {
+        let columns = view.columns().iter().map(|(name, ty)| ScopeColumn {
+            name: (*name).to_owned(),
+            key: (*name).to_owned(),
+            ty: *ty,
+        });
+        let scope = Scope {
+            alias: None,
+            columns: columns.collect(),
+        };
+        let rows = catalog.rows(view);
+        return Ok((Relation::View { view, rows }, scope));
     }
     let mut reads: BTreeMap<String, Read> = BTreeMap::new();
     for source in sources {
@@ -636,12 +702,35 @@ pub fn insert(catalog: &Catalog, insert: &ast::Insert) -> Result<Insert> {
     })
 }
 
+/// The payload of an event that arrived as JSON, to store under `version`. Each declared
+/// column takes its type's spelling. A field with no column stays as it came, so reading the
+/// payload from `log` shows everything that arrived.
+pub fn payload(version: &Version, mut data: Map<String, Json>) -> Result<Map<String, Json>> {
+    let mut row = Map::new();
+    for column in &version.columns {
+        let Some(value) = data.remove(&column.name) else {
+            continue;
+        };
+        let value = Const::from_json(value, column.ty).map_err(|problem| {
+            Diagnostic::new(
+                format!("`{}` is {}: {problem}", ident(&column.name), column.ty),
+                None,
+            )
+        })?;
+        if let Some(value) = value.to_json() {
+            row.insert(column.name.clone(), value);
+        }
+    }
+    row.extend(data);
+    Ok(row)
+}
+
 fn missing(column: &str, at: Option<Location>) -> Diagnostic {
     Diagnostic::new(format!("`{}` is NOT NULL", ident(column)), at)
 }
 
 /// A `VALUES` literal as a `ty`.
-fn constant(value: &InsertValue, ty: Type) -> std::result::Result<Const, String> {
+pub(crate) fn constant(value: &InsertValue, ty: Type) -> std::result::Result<Const, String> {
     let literal = match (value, ty) {
         (InsertValue::Array(items), Type::Array(item)) => {
             let items = items

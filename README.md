@@ -7,4 +7,11 @@ cargo xtask db                       # local Postgres; export the URL it prints
 cargo run -p switchboard-server      # the `switchboard_run_statement` tool, at http://127.0.0.1:7922/mcp
 ```
 
-Pre-alpha, under construction. The event log works; subscriptions, targets and projections don't exist yet. Start with `docs/spec.md` (normative) and `docs/architecture.md`.
+A worker connects the same way. To run LangGraph assistants on events:
+
+```sh
+pip install -e sdks/python -e workers/langgraph
+switchboard-langgraph                # serves every target of type `langgraph`
+```
+
+Pre-alpha, under construction. The event log, attached MCP servers, subscriptions and targets work, and `workers/langgraph` runs LangGraph assistants. Projections don't exist yet. Start with `docs/spec.md` (normative) and `docs/architecture.md`.

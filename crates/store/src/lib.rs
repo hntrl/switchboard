@@ -7,13 +7,22 @@
 mod catalog;
 mod error;
 pub mod events;
+mod leases;
+mod listeners;
 mod statements;
+mod subscriptions;
+
+use std::sync::Arc;
 
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod};
+use switchboard_dialect::catalog::Catalog;
+use tokio::sync::watch;
 use tokio_postgres::{Config, NoTls};
 
 pub use error::{Error, Result};
 pub use events::Appended;
+pub use leases::Lease;
+pub use listeners::{Arrival, Batch, Listener, Status};
 pub use statements::{MAX_ROWS, Outcome};
 
 /// What the compiled SQL expects: UTC, and quotes as the only special character in a string.
@@ -22,6 +31,10 @@ const SESSION: &str = "-c TimeZone=UTC -c standard_conforming_strings=on";
 pub struct Store {
     pool: Pool,
     catalog: catalog::Cache,
+    /// The last position this process appended.
+    appended: watch::Sender<i64>,
+    /// Changes when a key may have become free.
+    freed: watch::Sender<()>,
 }
 
 impl Store {
@@ -42,9 +55,44 @@ impl Store {
         let store = Self {
             pool,
             catalog: catalog::Cache::default(),
+            appended: watch::Sender::new(0),
+            freed: watch::Sender::new(()),
         };
-        events::create_table(&mut *store.connection().await?).await?;
+        let mut client = store.connection().await?;
+        events::create_table(&mut client).await?;
+        listeners::create_table(&mut client).await?;
+        subscriptions::create_tables(&mut client).await?;
         Ok(store)
+    }
+
+    pub async fn catalog(&self) -> Result<Arc<Catalog>> {
+        let mut client = self.connection().await?;
+        let folded = self.catalog.current(&client.transaction().await?).await?;
+        Ok(folded.catalog.clone())
+    }
+
+    /// Wakes when this process appends to the log.
+    pub fn appended(&self) -> watch::Receiver<i64> {
+        self.appended.subscribe()
+    }
+
+    /// Wakes when this process frees a key.
+    pub fn freed(&self) -> watch::Receiver<()> {
+        self.freed.subscribe()
+    }
+
+    fn wake(&self) {
+        self.freed.send_replace(());
+    }
+
+    async fn commit(&self, writer: events::Writer<'_>) -> Result<()> {
+        let head = writer.commit().await?;
+        self.appended.send_if_modified(|last| {
+            let moved = head > *last;
+            *last = head.max(*last);
+            moved
+        });
+        Ok(())
     }
 
     async fn connection(&self) -> Result<Object> {

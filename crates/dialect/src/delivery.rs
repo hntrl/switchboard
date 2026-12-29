@@ -1,0 +1,472 @@
+//! Target types, targets and subscriptions in the catalog.
+
+use std::sync::Arc;
+
+use serde_json::{Map, Value as Json, json};
+
+use crate::ast::{self, InsertValue, Name, OptionDef, Statement};
+use crate::bind::{self, constant};
+use crate::bound::{self, View};
+use crate::catalog::{Catalog, Change};
+use crate::diagnostic::{Diagnostic, Location, Result};
+use crate::print::{event_name, ident};
+use crate::types::Const;
+
+/// Options as they were given, without the defaults.
+pub type Options = Map<String, Json>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub name: String,
+    /// The target type's name.
+    pub ty: String,
+    pub options: Options,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subscription {
+    pub name: String,
+    pub query: ast::Select,
+    pub partition_by: Vec<String>,
+    /// In seconds.
+    pub coalesce_after: Option<u32>,
+    pub max_attempts: u32,
+    pub deliver_to: String,
+    pub options: Options,
+    pub from_position: Option<u64>,
+}
+
+impl Subscription {
+    /// Its query and key, against `catalog` as it is now.
+    pub fn bind(&self, catalog: &Catalog) -> Result<bound::Subscription> {
+        let key: Vec<Name> = self
+            .partition_by
+            .iter()
+            .map(|n| n.as_str().into())
+            .collect();
+        bind::subscription(catalog, &self.query, &key)
+    }
+
+    /// The payload of the catalog event that records it.
+    pub fn to_json(&self) -> Json {
+        let interval = |seconds: u32| Const::Interval(seconds.into()).to_json();
+        json!({
+            "name": self.name,
+            "query": self.query.to_string(),
+            "partition_by": self.partition_by,
+            "deliver_to": self.deliver_to,
+            "options": self.options,
+            "coalesce_after": self.coalesce_after.map(interval),
+            "max_attempts": self.max_attempts,
+            "from_position": self.from_position,
+        })
+    }
+
+    /// The inverse of [`Self::to_json`].
+    pub fn from_json(data: &Json) -> Option<Self> {
+        let text = |key: &str| data[key].as_str().map(str::to_owned);
+        let Statement::Select(query) = crate::parse(&text("query")?).ok()?.pop()? else {
+            return None;
+        };
+        let partition_by = data["partition_by"].as_array().into_iter().flatten();
+        let coalesce_after = text("coalesce_after");
+        let coalesce_after = coalesce_after.map(|text| {
+            let seconds = text.strip_prefix("PT")?.strip_suffix('S')?;
+            seconds.parse().ok()
+        });
+        Some(Self {
+            name: text("name")?,
+            query,
+            partition_by: partition_by
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect::<Option<_>>()?,
+            coalesce_after: match coalesce_after {
+                Some(seconds) => Some(seconds?),
+                None => None,
+            },
+            max_attempts: data["max_attempts"].as_u64()?.try_into().ok()?,
+            deliver_to: text("deliver_to")?,
+            options: data["options"].as_object()?.clone(),
+            from_position: data["from_position"].as_u64(),
+        })
+    }
+}
+
+impl Catalog {
+    pub fn target_type(&self, name: &Name) -> Result<&Arc<ast::TargetType>> {
+        self.target_types
+            .get(&name.value)
+            .ok_or_else(|| unknown("target type", name, self.target_types.keys()))
+    }
+
+    pub fn target(&self, name: &Name) -> Result<&Arc<Target>> {
+        let known = self.targets.keys();
+        self.targets
+            .get(&name.value)
+            .ok_or_else(|| unknown("target", name, known))
+    }
+
+    pub fn subscription(&self, name: &Name) -> Result<&Arc<Subscription>> {
+        let known = self.subscriptions.keys();
+        self.subscriptions
+            .get(&name.value)
+            .ok_or_else(|| unknown("subscription", name, known))
+    }
+
+    pub fn subscriptions(&self) -> impl Iterator<Item = &Arc<Subscription>> {
+        self.subscriptions.values()
+    }
+
+    /// Checks a statement about a target type, a target or a subscription.
+    pub(crate) fn delivery(&self, statement: &Statement) -> Result<Change> {
+        match statement {
+            Statement::CreateTargetType {
+                if_not_exists,
+                target_type,
+            } => self.create_target_type(*if_not_exists, target_type),
+            Statement::DropTargetType { target_type: name } => {
+                let target_type = self.target_type(name)?;
+                if let Some(target) = self.targets.values().find(|t| t.ty == name.value) {
+                    return Err(in_use("target type", name, "the target", &target.name));
+                }
+                Ok(Change::DroppedTargetType(target_type.clone()))
+            }
+            Statement::CreateTarget {
+                target: name,
+                ty,
+                options,
+            } => {
+                if self.targets.contains_key(&name.value) {
+                    return Err(exists("target", name)
+                        .hint(format!("`ALTER TARGET {name} OPTIONS (…)` changes it")));
+                }
+                let defs = &self.target_type(ty)?.target_options;
+                Ok(Change::Target(Arc::new(Target {
+                    name: name.value.clone(),
+                    ty: ty.value.clone(),
+                    options: self::options(defs, Options::new(), options, name.at)?,
+                })))
+            }
+            Statement::AlterTarget {
+                target: name,
+                options,
+            } => {
+                let target = self.target(name)?;
+                let defs = &self.target_types[&target.ty].target_options;
+                let mut target = Target::clone(target);
+                target.options = self::options(defs, target.options, options, name.at)?;
+                Ok(Change::Target(Arc::new(target)))
+            }
+            Statement::DropTarget { target: name } => {
+                let target = self.target(name)?;
+                let mut subscriptions = self.subscriptions.values();
+                if let Some(user) = subscriptions.find(|s| s.deliver_to == name.value) {
+                    return Err(in_use("target", name, "the subscription", &user.name));
+                }
+                Ok(Change::DroppedTarget(target.clone()))
+            }
+            Statement::CreateSubscription(new) => {
+                if self.subscriptions.contains_key(&new.name.value) {
+                    return Err(exists("subscription", &new.name)
+                        .hint("`ALTER SUBSCRIPTION … AS SELECT …` changes it"));
+                }
+                self.subscribed(new)
+            }
+            Statement::AlterSubscription(new) => {
+                let current = self.subscription(&new.name)?;
+                let after = bind::subscription(self, &new.query, &new.partition_by)?;
+                if after.key != current.bind(self)?.key {
+                    return Err(Diagnostic::new(
+                        "`ALTER SUBSCRIPTION` can't change PARTITION BY: each key keeps its \
+                         position",
+                        new.name.at,
+                    )
+                    .hint("create another subscription for the new keys"));
+                }
+                self.subscribed(new)
+            }
+            Statement::DropSubscription { subscription } => {
+                let subscription = self.subscription(subscription)?;
+                Ok(Change::Unsubscribed(subscription.clone()))
+            }
+            _ => unreachable!("Catalog::check sends only these"),
+        }
+    }
+
+    fn create_target_type(&self, if_not_exists: bool, new: &ast::TargetType) -> Result<Change> {
+        for defs in [&new.target_options, &new.subscription_options] {
+            check_defs(defs)?;
+        }
+        let new = Arc::new(new.clone());
+        let name = &new.name;
+        let Some(current) = self.target_types.get(&name.value) else {
+            return Ok(Change::TargetType(new));
+        };
+        if new.version == current.version && new != *current {
+            return Err(Diagnostic::new(
+                format!(
+                    "version {} of the target type `{name}` has other options",
+                    current.version
+                ),
+                name.at,
+            )
+            .hint(format!("to change it, use VERSION {}", current.version + 1)));
+        }
+        if new.version <= current.version {
+            // A worker that isn't upgraded yet declares an older version.
+            return if if_not_exists {
+                Ok(Change::Kept(current.clone()))
+            } else {
+                Err(exists("target type", name)
+                    .hint(format!("to change it, use VERSION {}", current.version + 1)))
+            };
+        }
+        for target in self.targets.values().filter(|t| t.ty == name.value) {
+            still_fits(
+                &current.target_options,
+                &new.target_options,
+                &target.options,
+            )
+            .map_err(|problem| breaks("target", &target.name, &problem, name.at))?;
+            let users = self.subscriptions.values();
+            for user in users.filter(|s| s.deliver_to == target.name) {
+                let (old, new) = (&current.subscription_options, &new.subscription_options);
+                still_fits(old, new, &user.options)
+                    .map_err(|problem| breaks("subscription", &user.name, &problem, name.at))?;
+            }
+        }
+        Ok(Change::TargetType(new))
+    }
+
+    fn subscribed(&self, new: &ast::Subscription) -> Result<Change> {
+        bind::subscription(self, &new.query, &new.partition_by)?;
+        for (n, name) in new.partition_by.iter().enumerate() {
+            if new.partition_by[..n].contains(name) {
+                return Err(Diagnostic::new(
+                    format!("`{name}` is listed twice"),
+                    name.at,
+                ));
+            }
+        }
+        let target = self.target(&new.deliver_to)?;
+        let defs = &self.target_types[&target.ty].subscription_options;
+        Ok(Change::Subscribed(Arc::new(Subscription {
+            name: new.name.value.clone(),
+            query: new.query.clone(),
+            partition_by: new.partition_by.iter().map(|n| n.value.clone()).collect(),
+            coalesce_after: new.coalesce_after,
+            max_attempts: new.max_attempts,
+            deliver_to: target.name.clone(),
+            options: options(defs, Options::new(), &new.options, new.name.at)?,
+            from_position: new.from_position,
+        })))
+    }
+
+    /// Fails if a subscription's query wouldn't bind after `changes` to event types.
+    pub fn keeps_subscriptions<'a>(
+        &self,
+        changes: impl IntoIterator<Item = &'a Change>,
+    ) -> Result<()> {
+        if self.subscriptions.is_empty() {
+            return Ok(());
+        }
+        let mut after = self.clone();
+        for change in changes {
+            after.apply(change.clone());
+        }
+        for subscription in self.subscriptions.values() {
+            subscription.bind(&after).map_err(|problem| {
+                breaks("subscription", &subscription.name, &problem.message, None)
+                    .hint("alter or drop the subscription first")
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The part of `view` that the catalog holds.
+    pub(crate) fn rows(&self, view: View) -> Vec<Vec<Const>> {
+        let text = |text: &str| Const::Text(text.to_owned());
+        let texts = |texts: &mut dyn Iterator<Item = &String>| {
+            Const::Array(texts.map(|item| text(item)).collect())
+        };
+        match view {
+            View::McpServers | View::Keys => Vec::new(),
+            View::TargetTypes => {
+                let row = |target_type: &Arc<ast::TargetType>| {
+                    let definition = Statement::CreateTargetType {
+                        if_not_exists: false,
+                        target_type: ast::TargetType::clone(target_type),
+                    };
+                    vec![
+                        text(&target_type.name.value),
+                        Const::Int(target_type.version.into()),
+                        Const::Text(definition.to_string()),
+                    ]
+                };
+                self.target_types.values().map(row).collect()
+            }
+            View::Targets => {
+                let row = |target: &Arc<Target>| {
+                    let defs = &self.target_types[&target.ty].target_options;
+                    let users = self.subscriptions.values();
+                    let users = users.filter(|s| s.deliver_to == target.name);
+                    vec![
+                        text(&target.name),
+                        text(&target.ty),
+                        Const::Json(filled(defs, &target.options)),
+                        texts(&mut users.map(|user| &user.name)),
+                    ]
+                };
+                self.targets.values().map(row).collect()
+            }
+            View::Subscriptions => {
+                let row = |subscription: &Arc<Subscription>| {
+                    let target = &self.targets[&subscription.deliver_to];
+                    let defs = &self.target_types[&target.ty].subscription_options;
+                    let quiet = subscription.coalesce_after;
+                    vec![
+                        text(&subscription.name),
+                        Const::Text(subscription.query.to_string()),
+                        texts(&mut subscription.partition_by.iter()),
+                        quiet.map_or(Const::Null, |seconds| Const::Interval(seconds.into())),
+                        Const::Int(subscription.max_attempts.into()),
+                        text(&subscription.deliver_to),
+                        Const::Json(filled(defs, &subscription.options)),
+                    ]
+                };
+                self.subscriptions.values().map(row).collect()
+            }
+        }
+    }
+}
+
+/// `given` on top of `options`, checked against `defs`. NULL takes an option away.
+fn options(
+    defs: &[OptionDef],
+    mut options: Options,
+    given: &[(Name, InsertValue)],
+    at: Option<Location>,
+) -> Result<Options> {
+    for (n, (name, value)) in given.iter().enumerate() {
+        if given[..n].iter().any(|(other, _)| other == name) {
+            return Err(Diagnostic::new(format!("`{name}` is set twice"), name.at));
+        }
+        let Some(def) = defs.iter().find(|def| def.name == *name) else {
+            let known = defs.iter().map(|def| def.name.value.as_str());
+            return Err(
+                Diagnostic::new(format!("there's no option `{name}`"), name.at).did_you_mean(
+                    &name.value,
+                    known,
+                    ident,
+                ),
+            );
+        };
+        match typed(def, value)? {
+            Some(value) => drop(options.insert(name.value.clone(), value)),
+            None => drop(options.shift_remove(&name.value)),
+        }
+    }
+    match unset(defs, &options) {
+        Some(name) => Err(Diagnostic::new(
+            format!("the option `{name}` has to be set"),
+            at,
+        )),
+        None => Ok(options),
+    }
+}
+
+/// `value` as `def`'s type. `None` if it's NULL.
+fn typed(def: &OptionDef, value: &InsertValue) -> Result<Option<Json>> {
+    let (name, ty) = (&def.name, def.ty);
+    let value = constant(value, ty)
+        .map_err(|problem| Diagnostic::new(format!("`{name}` is {ty}: {problem}"), name.at))?;
+    Ok(value.to_json())
+}
+
+/// A required option that `options` leaves out.
+fn unset<'a>(defs: &'a [OptionDef], options: &Options) -> Option<&'a Name> {
+    let mut required = defs
+        .iter()
+        .filter(|def| def.not_null && def.default.is_none());
+    let missing = required.find(|def| !options.contains_key(&def.name.value));
+    missing.map(|def| &def.name)
+}
+
+/// Every option of `defs`, with its default where `options` leaves it out.
+fn filled(defs: &[OptionDef], options: &Options) -> Json {
+    let value = |def: &OptionDef| {
+        let given = options.get(&def.name.value).cloned();
+        let default = || typed(def, def.default.as_ref()?).expect("check_defs");
+        (
+            def.name.value.clone(),
+            given.or_else(default).unwrap_or_default(),
+        )
+    };
+    Json::Object(defs.iter().map(value).collect())
+}
+
+fn check_defs(defs: &[OptionDef]) -> Result<()> {
+    for (n, def) in defs.iter().enumerate() {
+        let name = &def.name;
+        if defs[..n].iter().any(|other| other.name == *name) {
+            return Err(Diagnostic::new(
+                format!("`{name}` is declared twice"),
+                name.at,
+            ));
+        }
+        if let Some(default) = &def.default
+            && typed(def, default)?.is_none()
+            && def.not_null
+        {
+            return Err(Diagnostic::new(
+                format!("`{name}` is NOT NULL, so its DEFAULT can't be NULL"),
+                name.at,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Fails unless `options`, set under `old`, mean the same under `new`.
+fn still_fits(old: &[OptionDef], new: &[OptionDef], options: &Options) -> Result<(), String> {
+    let ty = |defs: &[OptionDef], name: &str| {
+        defs.iter()
+            .find(|def| def.name.value == name)
+            .map(|def| def.ty)
+    };
+    let changed = options.keys().find(|name| ty(old, name) != ty(new, name));
+    if let Some(name) = changed {
+        return Err(format!("it sets `{}`, which would change", ident(name)));
+    }
+    match unset(new, options) {
+        Some(name) => Err(format!("it doesn't set `{name}`, which would be NOT NULL")),
+        None => Ok(()),
+    }
+}
+
+fn unknown<'a>(kind: &str, name: &Name, known: impl IntoIterator<Item = &'a String>) -> Diagnostic {
+    let printed = event_name(&name.value);
+    Diagnostic::new(format!("there's no {kind} `{printed}`"), name.at).did_you_mean(
+        &name.value,
+        known.into_iter().map(String::as_str),
+        event_name,
+    )
+}
+
+fn exists(kind: &str, name: &Name) -> Diagnostic {
+    let printed = event_name(&name.value);
+    Diagnostic::new(format!("the {kind} `{printed}` already exists"), name.at)
+}
+
+fn in_use(kind: &str, name: &Name, by: &str, user: &str) -> Diagnostic {
+    let (name_, user) = (event_name(&name.value), event_name(user));
+    Diagnostic::new(format!("{by} `{user}` uses the {kind} `{name_}`"), name.at)
+}
+
+fn breaks(kind: &str, name: &str, problem: &str, at: Option<Location>) -> Diagnostic {
+    let name = event_name(name);
+    Diagnostic::new(
+        format!("this would break the {kind} `{name}`: {problem}"),
+        at,
+    )
+}
