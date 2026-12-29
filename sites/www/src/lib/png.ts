@@ -1,21 +1,20 @@
 import { Buffer } from "node:buffer";
 import { crc32, deflateSync } from "node:zlib";
 
-/** A PNG of `pixels`, each an index into `palette`. The first color is transparent. */
-export function encodePng(width: number, pixels: Uint8Array, palette: string[]): Buffer {
-  const height = pixels.length / width;
+/** A PNG of `pixels`, which are red, green, blue and alpha. */
+export function encodePng(width: number, pixels: Uint8ClampedArray): Buffer {
+  const stride = width * 4;
+  const height = pixels.length / stride;
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
-  header.set([8, 3], 8); // 8 bits for each pixel, which is an index.
-  const rows = Buffer.alloc((width + 1) * height); // Each row starts with its filter, 0 for none.
+  header.set([8, 6], 8); // 8 bits for each color, with alpha.
+  const rows = Buffer.alloc((stride + 1) * height); // Each row starts with its filter, 0 for none.
   for (let row = 0; row < height; row += 1)
-    rows.set(pixels.subarray(row * width, (row + 1) * width), row * (width + 1) + 1);
+    rows.set(pixels.subarray(row * stride, (row + 1) * stride), row * (stride + 1) + 1);
   return Buffer.concat([
     Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
     chunk("IHDR", header),
-    chunk("PLTE", Buffer.from(palette.join("").replaceAll("#", ""), "hex")),
-    chunk("tRNS", Buffer.from([0])),
     chunk("IDAT", deflateSync(rows, { level: 9 })),
     chunk("IEND", Buffer.alloc(0)),
   ]);

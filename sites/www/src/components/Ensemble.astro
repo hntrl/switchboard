@@ -3,25 +3,8 @@
  * The art in the hero. Switchboard starts an agent with a line, and the agent is orange while it works.
  * Then it may reach another one. It's a still image without JavaScript, or with reduced motion.
  */
-import {
-  CELL,
-  connect,
-  getEnsemble,
-  getOpening,
-  layouts,
-  outline,
-  type Size,
-} from "../lib/ensemble.ts";
+import { connect, getEnsemble, getOpening, layouts, seeded, type Size } from "../lib/ensemble.ts";
 import { siteUrl } from "../lib/links.ts";
-
-/** A small seeded generator, so that every build has the same still image. */
-function seeded(seed: number) {
-  let state = seed;
-  return () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 2 ** 32;
-  };
-}
 
 const shown: Record<Size, string> = {
   small: "min-[60rem]:hidden",
@@ -37,49 +20,62 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
     size,
     ...ensemble,
     paths: lines.map(([from, to]) => connect(from, to, ensemble, random)),
-    working: lines.map(([, to]) => outline(to)),
+    working: lines.map(([, to]) => to),
   };
 });
 ---
 
-{drawings.map(({ size, width, height, paths, working }) => (
-  <svg
+{drawings.map(({ size, width, height, switchboard, paths, working }) => (
+  <div
     aria-hidden="true"
     class:list={["ensemble", shown[size]]}
     data-ensemble={size}
-    width={width * CELL}
-    height={height * CELL}
-    viewBox={`0 0 ${width} ${height}`}
+    style={`width: ${width}px; height: ${height}px`}
   >
-    <g data-lines>
+    <svg data-lines>
       {paths.map((d) => (
         <path {d} />
       ))}
-    </g>
-    <image href={siteUrl(`/art/${size}.png`)} {width} {height} />
-    <g data-working>
-      {working.map((d) => (
-        <path {d} />
-      ))}
-    </g>
-  </svg>
+    </svg>
+    <canvas />
+    <noscript>
+      <img src={siteUrl(`/art/${size}.png`)} alt="" {width} {height} />
+    </noscript>
+    <svg>
+      <circle cx={switchboard.x} cy={switchboard.y} r={switchboard.radius} />
+      <g data-working>
+        {working.map(({ x, y, radius }) => (
+          <circle cx={x} cy={y} r={radius + 0.5} />
+        ))}
+      </g>
+    </svg>
+  </div>
 ))}
 
 <style is:global>
   .ensemble {
-    overflow: visible;
+    position: relative;
 
-    image {
+    :is(svg, canvas, img) {
+      position: absolute;
+      inset: 0;
+    }
+    svg {
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      fill: #1257ff;
+    }
+    canvas {
       image-rendering: pixelated;
     }
     [data-lines] {
       fill: none;
       stroke: #75829b;
-      stroke-width: 0.6;
+      stroke-width: 1.2;
     }
     [data-working] {
       fill: var(--color-orange);
-      shape-rendering: crispEdges;
     }
   }
 </style>
@@ -88,17 +84,17 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
   import {
     connect,
     type Dot,
+    drawAgents,
     getEnsemble,
     getOpening,
-    outline,
     pick,
     pickAgent,
     type Size,
   } from "../lib/ensemble.ts";
 
   /** How long a line takes to fade, and an agent to change color, in milliseconds. */
-  const FADE = 500;
-  const TURN = 200;
+  const FADE = 800;
+  const TURN = 300;
 
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   const { random } = Math;
@@ -117,40 +113,60 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
 
   interface Work {
     agent: Dot;
-    path: SVGPathElement;
+    circle: SVGCircleElement;
     start: number;
     end: number;
   }
 
-  function animate(svg: SVGSVGElement) {
-    const ensemble = getEnsemble(svg.dataset["ensemble"] as Size);
+  function animate(element: HTMLElement) {
+    const ensemble = getEnsemble(element.dataset["ensemble"] as Size);
     const { switchboard } = ensemble;
-    const [drawn, colored] = [...svg.querySelectorAll("g")] as [SVGGElement, SVGGElement];
+    const canvas = element.querySelector("canvas")!;
+    const drawn = element.querySelector("[data-lines]")!;
+    const colored = element.querySelector("[data-working]")!;
     /** The most lines there are at once. A small ensemble has fewer. */
     const most = Math.min(6, ensemble.agents.length / 12);
     let lines: Line[] = [];
     let work: Work[] = [];
     /** Milliseconds it has run for. It doesn't count the time it's out of view. */
     let now = 0;
-    let next = within(100, 400);
+    let next = within(200, 700);
 
-    function add(parent: SVGGElement, d: string): SVGPathElement {
-      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      path.setAttribute("d", d);
-      parent.append(path);
-      return path;
+    /** Draws the agents with the screen's own pixels, so that the browser never has to scale them. */
+    function shade() {
+      const density = devicePixelRatio;
+      const width = Math.ceil(ensemble.width * density);
+      if (!element.offsetWidth || canvas.width === width) return;
+      const image = drawAgents(ensemble, density, random);
+      [canvas.width, canvas.height] = [width, image.height];
+      canvas.style.width = `${width / density}px`;
+      canvas.style.height = `${image.height / density}px`;
+      canvas.getContext("2d")!.putImageData(new ImageData(image.pixels, width), 0, 0);
+    }
+
+    function add<Name extends "path" | "circle">(
+      parent: Element,
+      name: Name,
+      attributes: Record<string, string | number>,
+    ): SVGElementTagNameMap[Name] {
+      const child = document.createElementNS("http://www.w3.org/2000/svg", name);
+      for (const [key, value] of Object.entries(attributes)) child.setAttribute(key, `${value}`);
+      parent.append(child);
+      return child;
     }
 
     function draw(from: Dot, to: Dot, start: number) {
-      const path = add(drawn, connect(from, to, ensemble, random));
-      path.setAttribute("pathLength", "1");
+      const path = add(drawn, "path", {
+        d: connect(from, to, ensemble, random),
+        pathLength: 1,
+      });
       path.style.strokeDasharray = "1 1";
-      const arrive = start + within(400, 800);
-      const end = arrive + within(800, 2000) + FADE;
+      const arrive = start + within(800, 1300);
+      const end = arrive + within(1500, 3500) + FADE;
       lines.push({ from, path, start, arrive, end });
       for (const each of work) if (each.agent === from) each.end = Math.max(each.end, end);
-      const agent = { agent: to, path: add(colored, outline(to)), start: arrive };
-      work.push({ ...agent, end: end + within(0, 1000) });
+      const circle = add(colored, "circle", { cx: to.x, cy: to.y, r: to.radius + 0.5 });
+      work.push({ agent: to, circle, start: arrive, end: end + within(0, 1500) });
     }
 
     /** Someone at work reaches another agent, or Switchboard starts someone. */
@@ -164,15 +180,16 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
     }
 
     function show() {
-      for (const { path, end } of [...lines, ...work]) if (end <= now) path.remove();
+      for (const { path, end } of lines) if (end <= now) path.remove();
+      for (const { circle, end } of work) if (end <= now) circle.remove();
       lines = lines.filter(({ end }) => end > now);
       work = work.filter(({ end }) => end > now);
       for (const { path, start, arrive, end } of lines) {
         path.style.strokeDashoffset = `${1 - ease(part((now - start) / (arrive - start)))}`;
         path.style.opacity = `${ease(part((end - now) / FADE))}`;
       }
-      for (const { path, start, end } of work)
-        path.style.opacity = `${ease(part(Math.min(now - start, end - now) / TURN))}`;
+      for (const { circle, start, end } of work)
+        circle.style.opacity = `${ease(part(Math.min(now - start, end - now) / TURN))}`;
     }
 
     let opened = false;
@@ -182,7 +199,7 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
       opened = true;
       drawn.replaceChildren();
       colored.replaceChildren();
-      for (const [from, to] of getOpening(ensemble, random)) draw(from, to, -within(500, 1000));
+      for (const [from, to] of getOpening(ensemble, random)) draw(from, to, -within(1000, 2000));
       show();
     }
 
@@ -195,7 +212,7 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
       before = time;
       if (now > next) {
         if (lines.length < most) advance();
-        next = now + within(200, 700);
+        next = now + within(400, 1200);
       }
       show();
       frame = requestAnimationFrame(step);
@@ -210,13 +227,16 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
       frame = requestAnimationFrame(step);
     }
 
-    if (!still.matches) open(); // Now, before the first paint.
+    // Now, before the first paint.
+    shade();
+    if (!still.matches) open();
+    addEventListener("resize", shade); // Another size may show, and zooming changes the density.
     still.addEventListener("change", update);
     new IntersectionObserver(([entry]) => {
       visible = entry!.isIntersecting;
       update();
-    }).observe(svg);
+    }).observe(element);
   }
 
-  for (const svg of document.querySelectorAll<SVGSVGElement>("[data-ensemble]")) animate(svg);
+  for (const each of document.querySelectorAll<HTMLElement>("[data-ensemble]")) animate(each);
 </script>
