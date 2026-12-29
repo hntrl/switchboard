@@ -1,0 +1,60 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "no-restricted-globals": [
+      "error",
+      {
+        "name": "process",
+        "message": "Import what you need from `node:process`."
+      },
+      {
+        "name": "Buffer",
+        "message": "Use `Uint8Array`, or import it from `node:buffer`."
+      },
+      {
+        "name": "global",
+        "message": "Use `globalThis`."
+      },
+      {
+        "name": "setImmediate",
+        "message": "Use `setTimeout`, or import it from `node:timers`."
+      },
+      {
+        "name": "clearImmediate",
+        "message": "Use `clearTimeout`, or import it from `node:timers`."
+      },
+      {
+        "name": "require",
+        "message": "Use `import`."
+      },
+      {
+        "name": "module",
+        "message": "Use `export`."
+      },
+      {
+        "name": "exports",
+        "message": "Use `export`."
+      },
+      {
+        "name": "__dirname",
+        "message": "Use `import.meta.url`."
+      },
+      {
+        "name": "__filename",
+        "message": "Use `import.meta.url`."
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["sdks/ts/src/**"],
+      "rules": {
+        "import/no-nodejs-modules": "error"
+      }
+    }
+  ]
+}

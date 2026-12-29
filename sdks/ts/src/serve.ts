@@ -1,6 +1,6 @@
-import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
 
-import { type Lease, LeaseEnded, Refused, type Row, type Switchboard } from "./client.js";
+import { type Lease, LeaseEnded, Refused, Row, type Switchboard } from "./client.js";
 
 /** Seconds between looks at the catalog, and before a failed call is tried again. */
 const RECHECK = 1;
@@ -11,11 +11,8 @@ const RECHECK = 1;
  */
 const WAIT = 5;
 
-export interface Target {
-  name: string;
-  type: string;
-  options: Row;
-}
+const Target = z.object({ name: z.string(), type: z.string(), options: Row });
+export type Target = z.infer<typeof Target>;
 
 export interface Subscription {
   name: string;
@@ -27,6 +24,16 @@ export interface Subscription {
   options: Row;
   target: Target;
 }
+
+/** A row of `system.subscriptions`. */
+const Listed = z.object({
+  name: z.string(),
+  options: Row,
+  deliver_to: z.string(),
+  origin: z.string().nullable(),
+});
+
+const Change = z.object({ _position: z.number() });
 
 /** Has to stop once `signal` aborts, since another worker may have the key by then. */
 export type Deliver = (
@@ -90,7 +97,7 @@ export async function serve(
     } catch (error) {
       console.warn("couldn't read the catalog:", error);
     }
-    await sleep(RECHECK * 1000, undefined, { signal }).catch(() => {});
+    await sleep(RECHECK, signal);
   }
   await Promise.all(running);
 }
@@ -100,7 +107,7 @@ async function lastChange(layer: Switchboard, since: number): Promise<number | u
     `SELECT _position FROM system.subscription.*, system.target.*
      WHERE _position > ${since} ORDER BY _position DESC LIMIT 1`,
   );
-  return last?._position as number | undefined;
+  return last && Change.parse(last)._position;
 }
 
 async function subscriptions(
@@ -109,30 +116,31 @@ async function subscriptions(
 ): Promise<Map<string, Subscription>> {
   // Before the targets, so none is paired with options its target had before it was made.
   const query = "SELECT name, options, deliver_to, origin FROM system.subscriptions";
-  const rows = await all(layer, query);
-  const served = new Map<unknown, Target>();
-  for (const row of await all(layer, "SELECT name, type, options FROM system.targets")) {
-    const target = row as unknown as Target;
+  const listed = await all(layer, query, Listed);
+  const served = new Map<string, Target>();
+  for (const target of await all(layer, "SELECT name, type, options FROM system.targets", Target)) {
     if (target.type === type && (targets?.includes(target.name) ?? true)) {
       served.set(target.name, target);
     }
   }
   const found = new Map<string, Subscription>();
-  for (const row of rows) {
-    const target = served.get(row.deliver_to);
-    const name = row.name as string;
-    const origin = (row.origin as string | null) ?? name;
-    if (target) found.set(name, { name, origin, options: row.options as Row, target });
+  for (const { name, options, deliver_to, origin } of listed) {
+    const target = served.get(deliver_to);
+    if (target) found.set(name, { name, origin: origin ?? name, options, target });
   }
   return found;
 }
 
 /** Every row of a view that has a `name`, a page at a time. */
-async function all(layer: Switchboard, query: string): Promise<Row[]> {
-  const rows: Row[] = [];
-  for (let after = ""; ; after = rows.at(-1)?.name as string) {
+async function all<T extends { name: string }>(
+  layer: Switchboard,
+  query: string,
+  row: z.ZodType<T>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let after = ""; ; after = rows.at(-1)?.name ?? "") {
     const [page] = await layer.runStatement(`${query} WHERE name > '${after}' ORDER BY name`);
-    rows.push(...(page?.rows ?? []));
+    rows.push(...z.array(row).parse(page?.rows ?? []));
     if (!page?.truncated) return rows;
   }
 }
@@ -168,7 +176,7 @@ class Tunnel {
         });
       } catch (error) {
         console.warn(`couldn't take from ${name}:`, error);
-        await sleep(RECHECK * 1000, undefined, { signal }).catch(() => {});
+        await sleep(RECHECK, signal);
         continue;
       }
       for (const lease of leases) {
@@ -218,7 +226,7 @@ class Tunnel {
   /** Keeps the lease while its delivery runs. */
   async #extend(lease: Lease, held: Held, seconds: number, ended: AbortSignal): Promise<void> {
     while (!ended.aborted && !held.lost.aborted) {
-      await sleep((seconds * 1000) / 3, undefined, { signal: ended }).catch(() => {});
+      await sleep(seconds / 3, ended);
       if (ended.aborted) return;
       const asked = performance.now();
       try {
@@ -239,7 +247,7 @@ class Tunnel {
       } catch (error) {
         // Such as when an earlier try got through, but its answer didn't.
         if (error instanceof Refused) return;
-        await sleep(RECHECK * 1000, undefined, { signal: lost }).catch(() => {});
+        await sleep(RECHECK, lost);
       }
     }
   }
@@ -253,7 +261,7 @@ class Tunnel {
 class Held {
   readonly #lost = new AbortController();
   readonly lost = this.#lost.signal;
-  #timer: NodeJS.Timeout | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(deadline: number) {
     this.until(deadline);
@@ -267,6 +275,20 @@ class Held {
   done(): void {
     clearTimeout(this.#timer);
   }
+}
+
+/** Resolves after `seconds`, or as soon as `signal` aborts. */
+function sleep(seconds: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, seconds * 1000);
+    signal.addEventListener("abort", done);
+  });
 }
 
 function orAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {

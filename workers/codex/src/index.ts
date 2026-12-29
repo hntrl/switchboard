@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import process from "node:process";
 
 import { Codex, type CodexOptions, type ThreadOptions } from "@openai/codex-sdk";
 import type { Deliver, Lease, Subscription, Switchboard } from "@switchboard/sdk";
@@ -120,7 +121,9 @@ class Threads {
   }
 
   #file(origin: string, key: string): string {
-    const name = createHash("sha256").update(JSON.stringify([origin, key])).digest("hex");
+    const name = createHash("sha256")
+      .update(JSON.stringify([origin, key]))
+      .digest("hex");
     return join(this.#directory, `${name}.json`);
   }
 }

@@ -6,6 +6,8 @@ import type { TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { z } from "zod";
+
 import { Switchboard } from "../src/index.js";
 
 const SERVER = fileURLToPath(new URL("../../../../target/debug/serve", import.meta.url));
@@ -28,11 +30,16 @@ export async function until<T>(check: () => T | Promise<T>): Promise<Truthy<T>> 
   throw new Error("timed out");
 }
 
+const ToolAnswer = z.object({
+  isError: z.boolean(),
+  content: z.array(z.object({ type: z.literal("text"), text: z.string() })),
+});
+
 /** Calls `switchboard_run_statement` as a harness does. */
 export async function callTool(
   server: { url: string; headers: Record<string, string> },
   sql: string,
-): Promise<{ isError: boolean; content: { type: "text"; text: string }[] }> {
+): Promise<z.infer<typeof ToolAnswer>> {
   const response = await fetch(server.url, {
     method: "POST",
     headers: {
@@ -47,7 +54,7 @@ export async function callTool(
       params: { name: "switchboard_run_statement", arguments: { sql } },
     }),
   });
-  return ((await response.json()) as { result: Awaited<ReturnType<typeof callTool>> }).result;
+  return z.object({ result: ToolAnswer }).parse(await response.json()).result;
 }
 
 /** What a scripted agent does in a turn: runs a statement, fails, never answers, or just ends. */

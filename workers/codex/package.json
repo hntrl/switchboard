@@ -4,8 +4,12 @@
   "description": "Run Codex on Switchboard events",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=20" },
-  "bin": { "switchboard-codex": "dist/src/main.js" },
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "switchboard-codex": "dist/src/main.js"
+  },
   "exports": {
     ".": "./dist/src/index.js",
     "./testing": "./dist/tests/harness.js"
@@ -16,7 +20,7 @@
   },
   "dependencies": {
     "@openai/codex-sdk": "0.180.0",
-    "@switchboard/sdk": "file:../../sdks/ts"
+    "@switchboard/sdk": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

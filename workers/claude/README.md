@@ -3,9 +3,9 @@
 Runs Claude on Switchboard events. Each key of a subscription is a session, and each delivery is a query.
 
 ```sh
-(cd sdks/ts && npm ci && npm run build)
-cd workers/claude && npm ci && npm run build    # not on npm
-node dist/src/main.js --url http://127.0.0.1:7922
+pnpm --filter "@switchboard/claude..." install    # not on npm
+pnpm --filter "@switchboard/claude..." build
+node workers/claude/dist/src/main.js --url http://127.0.0.1:7922
 ```
 
 Then, in the dialect:

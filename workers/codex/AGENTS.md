@@ -39,6 +39,7 @@ which reads its script from the prompt. After changing the worker or the SDK's v
 same suite on the real binary. It still uses the scripted model, so it needs no API key:
 
 ```sh
-cd workers/codex && npm ci && npx tsc
-SWITCHBOARD_LIVE=1 node --test dist/tests/contract.test.js
+pnpm --filter "@switchboard/codex..." install
+pnpm --filter "@switchboard/codex..." build
+SWITCHBOARD_LIVE=1 pnpm --filter @switchboard/codex test
 ```

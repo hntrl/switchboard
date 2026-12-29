@@ -46,6 +46,7 @@ Dependencies point inward: edge, then service, then core.
 | HTTP clients (reqwest, ureq, isahc, surf, attohttpc, curl, awc) are direct dependencies only of switchboard-mcp-events | `cargo deny check` |
 | `tokio-postgres` is a direct dependency only of switchboard-store and switchboard-conformance. sqlx, diesel, sea-orm and postgres are banned | `cargo deny check` |
 | Licenses, advisories and sources | `cargo deny check` |
+| TypeScript uses no Node globals: what needs Node imports it from `node:`. sdks/ts/src imports nothing from Node, only web-standard APIs | oxlint (.oxlintrc.json), in `cargo xtask sdks` |
 
 All of these run inside `cargo xtask gate`.
 

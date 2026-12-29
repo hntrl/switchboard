@@ -5,6 +5,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import process from "node:process";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 
@@ -29,9 +30,7 @@ const resumed = values.resume as string | undefined;
 const id = resumed ?? (values["session-id"] as string);
 const transcript = join(project, `${id}.jsonl`);
 const print = (message: object) =>
-  process.stdout.write(
-    `${JSON.stringify({ ...message, session_id: id, uuid: randomUUID() })}\n`,
-  );
+  process.stdout.write(`${JSON.stringify({ ...message, session_id: id, uuid: randomUUID() })}\n`);
 const result = (more: object) =>
   print({ type: "result", duration_ms: 1, num_turns: 1, total_cost_usd: 0, ...more });
 

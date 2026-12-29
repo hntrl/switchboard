@@ -43,7 +43,7 @@ Statements go through the `switchboard_run_statement` tool's own path. Each name
 cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex` or `claude` runs one
 ```
 
-Each test gets a server on its own fresh log. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are built in the order they depend on each other, and installed without their harnesses' binaries. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
+Each test gets a server on its own fresh log. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each TypeScript package is checked with oxfmt and oxlint: `pnpm exec oxfmt sdks workers` formats them all. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
 
 ## Drift ratchet
 
@@ -55,7 +55,7 @@ The drift test parses every `sql` code block in docs/spec.md and skills/switchbo
 cargo xtask gate
 ```
 
-In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks`. Snapshots, drift and conformance all run inside the tests, so it needs `SWITCHBOARD_DATABASE_URL`, and the SDKs need Node 20 or newer and uv. Run it once at the end. CI runs the same command against a Postgres 17 service.
+In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks`. Snapshots, drift and conformance all run inside the tests, so it needs `SWITCHBOARD_DATABASE_URL`, and the SDKs need Node 20.19 or newer, pnpm and uv. Run it once at the end. CI runs the same command against a Postgres 17 service.
 
 ## Randomized suites
 

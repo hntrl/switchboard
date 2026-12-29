@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { hostname } from "node:os";
+import process from "node:process";
 import { parseArgs } from "node:util";
 
 import { Switchboard, serve } from "@switchboard/sdk";
@@ -28,7 +30,9 @@ if (values.help || !Number.isInteger(concurrency) || concurrency < 1) {
   process.exit(values.help ? 0 : 2);
 }
 
-const layer = new Switchboard(values.url);
+const layer = new Switchboard(values.url, {
+  worker: `${hostname()}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`,
+});
 await layer.runStatement(TARGET_TYPE);
 const stop = new AbortController();
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => stop.abort());
