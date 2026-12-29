@@ -14,10 +14,21 @@ const SERVER = fileURLToPath(new URL("../../../../target/debug/serve", import.me
 
 /** A connection to a server on a fresh log. `cargo xtask sdks` builds it. */
 export async function connect(t: TestContext, database: string): Promise<Switchboard> {
-  const server = spawn(SERVER, [`swb_ts_${database}`], { stdio: ["pipe", "pipe", "inherit"] });
+  return new Switchboard(await start(t, database));
+}
+
+/** Starts a server on a fresh log, for web pages from `origins` too, and returns its URL. */
+export async function start(
+  t: TestContext,
+  database: string,
+  origins: string[] = [],
+): Promise<string> {
+  const server = spawn(SERVER, [`swb_ts_${database}`, ...origins], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
   t.after(() => server.stdin.end());
   const [url] = (await once(createInterface(server.stdout), "line")) as [string];
-  return new Switchboard(url);
+  return url;
 }
 
 type Truthy<T> = Exclude<T, false | null | undefined>;

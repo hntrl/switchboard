@@ -91,7 +91,7 @@ impl Store {
         }
     }
 
-    async fn select(&self, select: &ast::Select) -> Result<Outcome> {
+    pub(crate) async fn select(&self, select: &ast::Select) -> Result<Outcome> {
         self.route_for(select).await?;
         if let Some(position) = select.min_position {
             self.wait_for(select, position.cast_signed()).await?;

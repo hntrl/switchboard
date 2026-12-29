@@ -50,7 +50,7 @@ async fn a_restart_loses_and_repeats_nothing() {
          INSERT INTO pr.opened (n, repo) VALUES (0, 'a');",
     )
     .await;
-    let (url, server) = serve(upstream.clone(), 0).await;
+    let (url, server) = serve(upstream.clone(), 0, Vec::new()).await;
     let log = log("swb_attach_log").await;
     run(
         &log,
@@ -91,7 +91,7 @@ async fn a_restart_loses_and_repeats_nothing() {
         .split([':', '/'])
         .nth(4)
         .and_then(|port| port.parse().ok());
-    let _server = serve(upstream.clone(), port.expect("a port")).await;
+    let _server = serve(upstream.clone(), port.expect("a port"), Vec::new()).await;
     let all: Vec<Value> = [1, 3, 4, 5, 6].map(Value::from).into();
     eventually(&log, numbers, &all).await;
 }
@@ -100,7 +100,7 @@ async fn a_restart_loses_and_repeats_nothing() {
 async fn a_refresh_adds_versions_and_keeps_its_place() {
     let upstream = log("swb_refresh_upstream").await;
     run(&upstream, "CREATE EVENT a.b VERSION 1 (n INT)").await;
-    let (url, _server) = serve(upstream.clone(), 0).await;
+    let (url, _server) = serve(upstream.clone(), 0, Vec::new()).await;
     let log = log("swb_refresh_log").await;
     run(
         &log,

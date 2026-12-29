@@ -28,7 +28,8 @@ impl Client {
         let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
         let log = fresh_log(&url, database).await.expect("a fresh log");
         let stopping = CancellationToken::new();
-        let server = switchboard_server::router(log.clone(), Vec::new(), stopping.clone());
+        let server =
+            switchboard_server::router(log.clone(), Vec::new(), Vec::new(), stopping.clone());
         let client = Self {
             log,
             server,

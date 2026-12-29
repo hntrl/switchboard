@@ -59,7 +59,7 @@ async fn documented_statements_run() {
     sql::run(&upstream, "docs", None, OFFERED)
         .await
         .expect("defined");
-    let (upstream, _stop) = serve(upstream, 0).await;
+    let (upstream, _stop) = serve(upstream, 0, Vec::new()).await;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let pages = docs::pages(&root);
     let documents = ["docs/spec.md", "skills/switchboard/SKILL.md"].map(str::to_owned);

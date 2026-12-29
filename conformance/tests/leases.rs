@@ -176,7 +176,12 @@ async fn case(url: &str, seed: u64) -> Result<(), String> {
 }
 
 fn serve(log: Arc<Listeners>) -> (Arc<Listeners>, Router) {
-    let router = switchboard_server::router(log.clone(), Vec::new(), CancellationToken::new());
+    let router = switchboard_server::router(
+        log.clone(),
+        Vec::new(),
+        Vec::new(),
+        CancellationToken::new(),
+    );
     (log, router)
 }
 

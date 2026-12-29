@@ -1,4 +1,7 @@
-/** Consume Switchboard subscriptions: a client for the worker protocol, and a loop on top. */
+/**
+ * Consume Switchboard subscriptions: a client for the worker protocol, and a loop on top. The
+ * client also runs statements, and follows a query's rows.
+ */
 export {
   type Lease,
   LeaseEnded,

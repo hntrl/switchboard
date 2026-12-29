@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { type Lease, LeaseEnded, Refused, Row, type Switchboard } from "./client.js";
+import { sleep } from "./sleep.js";
 
 /** Seconds between looks at the catalog, and before a failed call is tried again. */
 const RECHECK = 1;
@@ -275,20 +276,6 @@ class Held {
   done(): void {
     clearTimeout(this.#timer);
   }
-}
-
-/** Resolves after `seconds`, or as soon as `signal` aborts. */
-function sleep(seconds: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, seconds * 1000);
-    signal.addEventListener("abort", done);
-  });
 }
 
 function orAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {

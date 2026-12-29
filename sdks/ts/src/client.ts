@@ -1,6 +1,14 @@
 import { z } from "zod";
 
+import { sleep } from "./sleep.js";
+
 const LEASE_ENDED = -32001;
+
+/** Seconds before a live read that dropped is tried again. */
+const RETRY = 1;
+
+/** Seconds a live read can hear nothing. The layer says something every 15. */
+const SILENCE = 45;
 
 /** The layer refused a call. */
 export class Refused extends Error {}
@@ -54,6 +62,8 @@ const Answer = z.union([
   z.object({ result: z.unknown() }),
 ]);
 
+const Live = z.object({ rows: z.array(Row) });
+
 /** An MCP server, as harnesses take it. */
 export interface McpServer {
   type: "http";
@@ -69,7 +79,7 @@ export class Switchboard {
 
   constructor(url = "http://127.0.0.1:7922", options: { worker?: string } = {}) {
     this.#url = url;
-    this.worker = options.worker ?? crypto.randomUUID();
+    this.worker = options.worker ?? randomName();
   }
 
   /**
@@ -94,6 +104,25 @@ export class Switchboard {
   async select(sql: string): Promise<Row[]> {
     const [result] = await this.runStatement(sql);
     return result?.rows ?? [];
+  }
+
+  /**
+   * Runs one query, and yields its rows: now, and again each time they change. It works in a web
+   * page too, if the layer allows the page's origin. When the connection drops, it connects again
+   * and yields the rows as they are then. It ends when `signal` aborts, and throws if the layer
+   * refuses the query.
+   */
+  async *live(sql: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<Row[], void> {
+    const { signal = new AbortController().signal } = options;
+    const url = new URL("/live", this.#url);
+    url.searchParams.set("sql", sql);
+    while (!signal.aborted) {
+      for await (const message of messages(url, signal)) {
+        yield Live.parse(JSON.parse(message)).rows;
+        if (signal.aborted) return;
+      }
+      await sleep(RETRY, signal);
+    }
   }
 
   /** Leases up to `limit` keys for `lease` seconds, waiting up to `wait` for one. */
@@ -140,4 +169,52 @@ export class Switchboard {
     const { code, message } = answer.error;
     throw new (code === LEASE_ENDED ? LeaseEnded : Refused)(message);
   }
+}
+
+/** What a live read's connection brings, until it drops. Throws only if the layer refuses it. */
+async function* messages(url: URL, stopped: AbortSignal): AsyncGenerator<string, void> {
+  const closed = new AbortController();
+  const signal = AbortSignal.any([stopped, closed.signal]);
+  /** `undefined` if the connection dropped, or was silent for so long that it must have. */
+  const alive = async <T>(next: Promise<T>): Promise<T | undefined> => {
+    const timer = setTimeout(() => closed.abort(new Error("it went silent")), SILENCE * 1000);
+    try {
+      return await next;
+    } catch (error) {
+      if (!stopped.aborted) console.warn("a live read dropped, and is tried again:", error);
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    const response = await alive(fetch(url, { signal }));
+    if (!response) return;
+    if (response.status >= 400 && response.status < 500) {
+      const why = await alive(response.text());
+      if (why === undefined) return;
+      throw new (response.status === 400 ? StatementFailed : Refused)(why);
+    }
+    if (!response.ok || !response.body) {
+      console.warn(`a live read is tried again: ${url.pathname} answered ${response.status}`);
+      return;
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let text = "";
+    for (;;) {
+      const chunk = await alive(reader.read());
+      if (!chunk || chunk.done) return;
+      const lines = (text + chunk.value).split("\n");
+      text = lines.pop() ?? "";
+      for (const line of lines) if (line.startsWith("data: ")) yield line.slice(6);
+    }
+  } finally {
+    closed.abort();
+  }
+}
+
+/** `crypto.randomUUID` isn't there for a page served over `http`. */
+function randomName(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }

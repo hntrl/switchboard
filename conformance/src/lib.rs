@@ -44,15 +44,15 @@ pub async fn fresh_log(url: &str, database: &str) -> anyhow::Result<Arc<Listener
     Ok(Arc::new(Listeners::new(Arc::new(store), Mcp::default())))
 }
 
-/// Serves `log` on `port`, or any if it's 0, until the guard is dropped. Returns the URL to
-/// attach it by.
-pub async fn serve(log: Arc<Listeners>, port: u16) -> (String, DropGuard) {
+/// Serves `log` on `port`, or any if it's 0, until the guard is dropped, to web pages from
+/// `origins` too. Returns the URL to attach it by.
+pub async fn serve(log: Arc<Listeners>, port: u16, origins: Vec<String>) -> (String, DropGuard) {
     let socket = TcpListener::bind(("127.0.0.1", port))
         .await
         .expect("a port");
     let address = socket.local_addr().expect("an address");
     let stopping = CancellationToken::new();
-    let router = switchboard_server::router(log, Vec::new(), stopping.clone());
+    let router = switchboard_server::router(log, Vec::new(), origins, stopping.clone());
     let stopped = stopping.clone().cancelled_owned();
     tokio::spawn(
         axum::serve(socket, router)

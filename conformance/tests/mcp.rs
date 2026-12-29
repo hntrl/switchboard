@@ -12,7 +12,7 @@ async fn server(database: &str) -> Router {
     let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
     let log = fresh_log(&url, database).await.expect("a fresh log");
     let hosts = vec!["switchboard.internal".to_owned()];
-    switchboard_server::router(log, hosts, CancellationToken::new())
+    switchboard_server::router(log, hosts, Vec::new(), CancellationToken::new())
 }
 
 fn request(host: &str, caller: Option<&str>, method: &str, params: Value) -> Request<Body> {

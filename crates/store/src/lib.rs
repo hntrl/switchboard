@@ -9,10 +9,12 @@ mod error;
 pub mod events;
 mod leases;
 mod listeners;
+mod live;
 mod projections;
 mod statements;
 mod subscriptions;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod};
@@ -24,6 +26,7 @@ pub use error::{Error, Result};
 pub use events::Appended;
 pub use leases::{Lease, Running};
 pub use listeners::{Arrival, Batch, Listener, Status};
+pub use live::Live;
 pub use statements::{MAX_ROWS, Outcome};
 
 /// What the compiled SQL expects: UTC, and quotes as the only special character in a string.
@@ -32,8 +35,10 @@ const SESSION: &str = "-c TimeZone=UTC -c standard_conforming_strings=on";
 pub struct Store {
     pool: Pool,
     catalog: catalog::Cache,
-    /// The last position this process appended.
+    /// The last position this process knows of.
     appended: watch::Sender<i64>,
+    /// Each projection's live build and its position, as this process last saw them.
+    projected: watch::Sender<BTreeMap<String, (i64, i64)>>,
     /// Changes when a key may have become free.
     freed: watch::Sender<()>,
 }
@@ -57,6 +62,7 @@ impl Store {
             pool,
             catalog: catalog::Cache::default(),
             appended: watch::Sender::new(0),
+            projected: watch::Sender::default(),
             freed: watch::Sender::new(()),
         };
         let mut client = store.connection().await?;
@@ -73,7 +79,7 @@ impl Store {
         Ok(folded.catalog.clone())
     }
 
-    /// Wakes when this process appends to the log.
+    /// Wakes when this process appends to the log, or its projector finds that another did.
     pub fn appended(&self) -> watch::Receiver<i64> {
         self.appended.subscribe()
     }
@@ -88,13 +94,17 @@ impl Store {
     }
 
     async fn commit(&self, writer: events::Writer<'_>) -> Result<()> {
-        let head = writer.commit().await?;
+        self.is_at(writer.commit().await?);
+        Ok(())
+    }
+
+    /// Notes that the log has got to `head`.
+    fn is_at(&self, head: i64) {
         self.appended.send_if_modified(|last| {
             let moved = head > *last;
             *last = head.max(*last);
             moved
         });
-        Ok(())
     }
 
     async fn connection(&self) -> Result<Object> {

@@ -15,13 +15,14 @@ Switchboard (the event layer) is a durable, append-only log of everything that h
 
 ## Interfaces
 
-There are three, and each has one job.
+There are four, and each has one job.
 
 | interface | who uses it | what it does |
 | --- | --- | --- |
 | **`run_statement` tool** (MCP) | agents, people, workers' control loops | every statement below |
 | **Worker protocol** | worker processes, through the worker SDK | consume subscriptions by lease: take, ack, extend, release |
 | **MCP Events surface** | any MCP client | read-only: `events/list`, `events/poll`, `events/stream` over the log |
+| **Live reads** | web pages and other UIs | read-only: one `SELECT`, answered again each time its rows change |
 
 | statement | does |
 | --- | --- |
@@ -476,6 +477,20 @@ These work in any `SELECT`, over events or projections. A projection adds a few 
 - **An aggregate's `STEP`** is an expression in a string. It reads `state` and the event's columns, and has to have the state's type. `jsonb_set(json, '{path}', value)` and `to_jsonb(value)` are as in Postgres. An aggregate can't be altered or dropped, so a changed one gets a new name.
 - **What's in use stays.** A statement that would break a projection or an aggregate is refused.
 - **Rows come in the order of their first event,** unless `ORDER BY` says otherwise.
+
+## Live reads
+
+`GET /live?sql=<SELECT>` answers with the query's rows, and keeps answering as they change. A UI can show a projection with it, and needs no backend of its own.
+
+- **One `SELECT`, nothing else.** Any other statement is refused, and so is a second one. It can read events, `log` and projections, with everything a `SELECT` can do. It can't read a `system.*` view, because leases and workers change those without an event.
+- **The answer is a stream of server-sent events.** Each one's data is a whole result, `{"rows": […], "truncated": false}`, with the same limit of 1000 rows. The first comes at once.
+- **It sends a result only when it differs from the last one.** The query runs again when the log moves, or, if it reads projections, once they have. Several changes in a row can come as one result.
+- **It reads what any `SELECT` reads.** While a projection is rebuilding, that's the old rows, and then the new ones once they've swapped in.
+- **There's no cursor.** A client that connects again gets the rows as they are then. The stream ends when the service stops, or when the query can't be run any more, such as after `DROP PROJECTION`.
+- **A query that can't run is status 400, with the reason as text.** Status 503 means the layer couldn't read its database, so try again.
+- **A web page needs an allowed origin.** The service's configuration lists them, and the list is empty by default. A request whose `Origin` isn't on it is refused with status 403. A request without an `Origin` is answered: it isn't from a page, or it's one whose answer the browser keeps from the page.
+
+An allowed origin gets live reads only, never `run_statement` or the worker protocol. There's no login: any page on that origin can read everything in the log.
 
 ## System objects
 

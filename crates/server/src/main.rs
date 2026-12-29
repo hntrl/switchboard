@@ -27,6 +27,16 @@ struct Args {
     #[arg(long = "allow-host")]
     allowed_hosts: Vec<String>,
 
+    /// A web page's origin, such as `http://localhost:5173`. Its pages can read everything in
+    /// the log, and nothing else. Repeatable, or separated by commas.
+    #[arg(
+        long = "allow-origin",
+        env = "SWITCHBOARD_ALLOW_ORIGIN",
+        value_delimiter = ',',
+        value_parser = switchboard_server::origin
+    )]
+    allowed_origins: Vec<String>,
+
     /// A JSON file of bearer tokens for attached MCP servers, by URL.
     #[arg(long, env = "SWITCHBOARD_MCP_TOKENS")]
     mcp_tokens: Option<PathBuf>,
@@ -61,7 +71,12 @@ async fn main() -> Result<()> {
     let listeners = Arc::new(Listeners::new(store, config));
     tokio::spawn(listeners.clone().run());
     let stopping = CancellationToken::new();
-    let router = switchboard_server::router(listeners, args.allowed_hosts, stopping.clone());
+    let router = switchboard_server::router(
+        listeners,
+        args.allowed_hosts,
+        args.allowed_origins,
+        stopping.clone(),
+    );
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             // Without a signal handler the default still stops the process.
