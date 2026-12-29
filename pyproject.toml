@@ -1,0 +1,22 @@
+# The Python workspace: sdks/python and workers/langgraph share uv.lock, .venv and the tools below.
+
+[tool.uv.workspace]
+members = ["sdks/python", "workers/langgraph"]
+
+[dependency-groups]
+dev = ["mypy", "pytest>=9", "pytest-asyncio>=1", "ruff"]
+# What the langgraph worker's suite needs to run against `langgraph dev`.
+live = ["langgraph-cli[inmem]"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+strict = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

@@ -10,8 +10,7 @@ cargo run -p switchboard-server      # the `switchboard_run_statement` tool, at 
 A worker connects the same way. To run LangGraph assistants on events:
 
 ```sh
-pip install -e sdks/python -e workers/langgraph
-switchboard-langgraph                # serves every target of type `langgraph`
+uv run --package switchboard-langgraph switchboard-langgraph    # serves every target of type `langgraph`
 ```
 
 `workers/codex` and `workers/claude` do the same for Codex and Claude, with a session per key in a checkout of yours.

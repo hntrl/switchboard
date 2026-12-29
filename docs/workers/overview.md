@@ -29,11 +29,10 @@ pnpm --filter "@switchboard/claude..." build
 node workers/claude/dist/src/main.js --url http://127.0.0.1:7922
 ```
 
-LangGraph needs Python 3.11 or newer:
+LangGraph needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer:
 
 ```sh title="LangGraph"
-pip install -e sdks/python -e workers/langgraph
-switchboard-langgraph --url http://127.0.0.1:7922
+uv run --package switchboard-langgraph switchboard-langgraph --url http://127.0.0.1:7922
 ```
 
 A worker creates its target type when it connects, and serves every target of that type. `--target` limits it to the ones you name.
