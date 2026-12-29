@@ -4,6 +4,7 @@ description = "Compiles the dialect's AST to Postgres SQL."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
