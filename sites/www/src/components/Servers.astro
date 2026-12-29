@@ -1,76 +1,17 @@
 ---
-/** The two servers of the ARR example, to attach one by one or with the card's button. */
+/** The two servers of the ARR example. */
 import { getSnippet } from "../lib/docs.ts";
 import Snippet from "./Snippet.astro";
 
 const page = "guide/shared-definitions";
-const servers = await Promise.all(
-  ["Stripe", "Salesforce"].map(async (name) => ({
-    name,
-    code: await getSnippet(page, `Attach ${name}`),
-  })),
-);
 ---
 
-<div class="grid gap-5" data-servers>
-  {servers.map(({ name, code }) => (
-    <div>
-      <p class="mb-2 flex h-9 items-center justify-between">
-        <span class="text-lg font-semibold">{name}</span>
-        <button type="button" class="act" data-attach={name} hidden>
-          Attach
-        </button>
-      </p>
-      <Snippet {code} />
-    </div>
-  ))}
-</div>
-
-<script>
-  for (const servers of document.querySelectorAll("[data-servers]")) {
-    const step = servers.closest<HTMLElement>("[data-step]")!;
-    const { text, next } = step.dataset;
-    const buttons = [...servers.querySelectorAll<HTMLButtonElement>("[data-attach]")];
-    const isAttached = (button: HTMLButtonElement) => button.hasAttribute("aria-disabled");
-
-    function show() {
-      const attached = buttons.filter(isAttached);
-      const all = attached.length === buttons.length;
-      step.dataset["text"] = all
-        ? "What changes there is now recorded here."
-        : attached.length > 0
-          ? `Listening to ${attached[0]!.dataset["attach"]}.`
-          : text;
-      step.dataset["next"] = all ? next : attached.length > 0 ? "Attach the other" : "Attach both";
-      step.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-
-    function attach(button: HTMLButtonElement) {
-      button.setAttribute("aria-disabled", "true");
-      button.textContent = "Attached";
-    }
-
-    for (const button of buttons) {
-      button.hidden = false;
-      button.setAttribute("aria-label", `Attach ${button.dataset["attach"]}`);
-      button.addEventListener("click", () => {
-        attach(button);
-        show();
-      });
-    }
-    step.addEventListener("next", (event) => {
-      if (buttons.every(isAttached)) return;
-      event.preventDefault();
-      buttons.forEach(attach);
-      show();
-    });
-    step.addEventListener("reset", () => {
-      for (const button of buttons) {
-        button.removeAttribute("aria-disabled");
-        button.textContent = "Attach";
-      }
-      show();
-    });
-    show();
-  }
-</script>
+{["Stripe", "Salesforce"].map(async (name) => (
+  <div>
+    <p class="mb-2 flex items-baseline justify-between">
+      <span class="text-lg font-semibold">{name}</span>
+      <span class="enter text-[0.9375rem] font-medium text-[#1a7040]">Attached</span>
+    </p>
+    <Snippet code={await getSnippet(page, `Attach ${name}`)} />
+  </div>
+))}

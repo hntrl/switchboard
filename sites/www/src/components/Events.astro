@@ -1,184 +1,70 @@
 ---
-/**
- * What happens on GitHub, and which of it goes to Claude. It's acted out in the browser, by the rule of the
- * subscription on the docs page. Without JavaScript, it shows the events of that page.
- */
-import { describe, forClaude } from "../lib/github.ts";
+/** The first `count` GitHub events of the docs page, which of them go to Claude, and what it's doing. */
 import { getSnippet } from "../lib/docs.ts";
 import { parseInserts } from "../lib/rows.ts";
 
+interface Props {
+  count: number;
+}
+
+const names: Record<string, string> = {
+  ada: "Ada",
+  "acme-codex": "Codex",
+  "acme-claude": "Claude",
+};
+
 const page = "guide/review-pull-requests";
-const events = parseInserts(await getSnippet(page, "Things happen on GitHub")).map(
-  ({ event, values: [, number, sender] }) => ({ event, number: number!, sender: sender! }),
-);
+const events = parseInserts(await getSnippet(page, "Things happen on GitHub"))
+  .slice(0, Astro.props.count)
+  .map(({ event, values: [, number, sender] }) => ({
+    what: `${names[sender!]} ${event.endsWith(".opened") ? "opened" : "reviewed"} #${number}`,
+    number,
+    // What the subscription on that page selects.
+    goes: sender === "acme-codex",
+  }));
+
+const review = events.findLast(({ goes }) => goes);
+const working = review !== undefined && review === events.at(-1);
+const status = !review
+  ? "Waiting for Codex"
+  : `${working ? "Reviewing" : "Reviewed"} #${review.number}`;
 ---
 
-<div class="grid gap-3.5" data-events={JSON.stringify(events)}>
-  <div class="flex flex-wrap gap-2" data-make hidden>
-    <button type="button" class="act" data-sender="acme-codex">
-      Codex pushes
-    </button>
-    <button type="button" class="act" data-sender="ada">
-      Ada pushes
-    </button>
-  </div>
-  <div>
-    <p class="by">On GitHub</p>
-    <ul class="rows feed">
-      {events.map((event) => (
-        <li class:list={{ passed: !forClaude(event) }}>
-          <span>{describe(event)}</span>
-          <span class="ml-auto">{forClaude(event) ? "To Claude" : "Not for Claude"}</span>
-        </li>
-      ))}
-    </ul>
-  </div>
-  <div class="claude">
-    <p class="font-semibold">Claude</p>
-    <p data-claude>Reviews #102</p>
-  </div>
+<div class="events">
+  <p class="by">On GitHub</p>
+  <ul class="rows">
+    {events.map(({ what, goes }, at) => (
+      <li class:list={[goes ? "font-medium" : "text-soft", { enter: at === events.length - 1 }]}>
+        {what}
+        <span class="ml-auto">{goes ? "To Claude" : "Not for Claude"}</span>
+      </li>
+    ))}
+  </ul>
 </div>
+<p class:list={["claude", { working }]}>
+  <span class="font-semibold">Claude</span>
+  <span class:list={["status", { enter: review }]}>{status}</span>
+</p>
 
 <style>
-  .feed {
-    /* Five rows, whether or not they're all there. */
-    height: calc(5 * 2.375rem);
-    overflow: hidden;
-  }
-  .feed :global(li span:last-child) {
-    font-weight: 600;
-  }
-  .feed :global(.passed),
-  .feed :global(.passed span:last-child) {
-    color: var(--color-soft);
-    font-weight: 400;
-  }
-  .feed :global(.new) {
-    animation: arrive 0.35s ease-out;
+  /* Room for three rows, so that Claude stays where it is. */
+  ul {
+    min-height: calc(3 * 2.75rem);
   }
   .claude {
     display: flex;
     justify-content: space-between;
     border: 1px solid var(--color-line);
     border-radius: 0.25rem;
-    padding: 0.625rem 0.75rem;
+    padding: 0.875rem 1rem;
     background: white;
   }
-  .claude[data-working] {
+  .working {
     border-color: var(--color-orange);
 
-    p:last-child {
+    .status {
       color: #b84200;
       font-weight: 600;
     }
   }
-  @keyframes arrive {
-    from {
-      opacity: 0;
-      translate: 0 -0.5rem;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .feed :global(.new) {
-      animation: none;
-    }
-  }
 </style>
-
-<script>
-  import { describe, forClaude, type GitHubEvent } from "../lib/github.ts";
-
-  /** How long it takes until the next event, and for a review, in milliseconds. */
-  const PACE = 1400;
-  const REVIEW = 2400;
-  /** How many rows there's room for. */
-  const ROWS = 5;
-
-  for (const element of document.querySelectorAll<HTMLElement>("[data-events]")) {
-    const start = (JSON.parse(element.dataset["events"]!) as GitHubEvent[]).slice(0, 2);
-    const step = element.closest<HTMLElement>("[data-step]")!;
-    const { text } = step.dataset;
-    const feed = element.querySelector(".feed")!;
-    const claude = element.querySelector<HTMLElement>(".claude")!;
-    const status = element.querySelector("[data-claude]")!;
-    let timers: number[] = [];
-    let working = false;
-    let waiting: string[] = [];
-
-    const later = (run: () => void, delay: number) => {
-      timers.push(window.setTimeout(run, delay));
-    };
-    const say = (line: string) => {
-      step.dataset["text"] = line;
-      step.dispatchEvent(new Event("change", { bubbles: true }));
-    };
-
-    function showClaude(line: string) {
-      claude.toggleAttribute("data-working", working);
-      status.textContent = waiting.length > 0 ? `${line}, ${waiting.length} waiting` : line;
-    }
-
-    /** Claude takes one event of a pull request at a time. */
-    function review(number: string) {
-      working = true;
-      showClaude(`Reviewing #${number}`);
-      later(() => {
-        working = false;
-        showClaude(`Reviewed #${number}`);
-        add({ event: "github.pull_request_review.submitted", number, sender: "acme-claude" });
-        const next = waiting.shift();
-        if (next) later(() => review(next), PACE / 2);
-      }, REVIEW);
-    }
-
-    function add(event: GitHubEvent) {
-      const row = document.createElement("li");
-      const goes = forClaude(event);
-      row.className = goes ? "new" : "new passed";
-      const [what, where] = [document.createElement("span"), document.createElement("span")];
-      what.textContent = describe(event);
-      where.textContent = goes ? "To Claude" : "Not for Claude";
-      where.className = "ml-auto";
-      row.append(what, where);
-      feed.prepend(row);
-      while (feed.children.length > ROWS) feed.lastElementChild!.remove();
-      if (event.sender === "acme-claude") say("Claude's own review doesn't start another one.");
-      else if (!goes) say("That wasn't Codex, so nothing starts.");
-      else {
-        say(
-          working
-            ? "Claude gets it when it's done with the last one."
-            : "That was Codex, so Claude starts.",
-        );
-        if (working) waiting.push(event.number);
-        else review(event.number);
-      }
-      if (working && waiting.length > 0) showClaude(`Reviewing #${event.number}`);
-    }
-
-    function reset() {
-      timers.forEach(clearTimeout);
-      timers = [];
-      waiting = [];
-      working = false;
-      feed.replaceChildren();
-      showClaude("Waiting for Codex");
-      say(text!);
-    }
-
-    for (const button of element.querySelectorAll<HTMLElement>("[data-sender]")) {
-      const sender = button.dataset["sender"]!;
-      const { number } = start.find((event) => event.sender === sender)!;
-      button.addEventListener("click", () =>
-        add({ event: "github.pull_request.synchronize", number, sender }),
-      );
-    }
-    element.querySelector<HTMLElement>("[data-make]")!.hidden = false;
-    step.addEventListener("arrive", () => {
-      if (feed.children.length > 0 || timers.length > 0) return;
-      start.forEach((event, at) => later(() => add(event), 500 + at * PACE));
-    });
-    step.addEventListener("reset", reset);
-    reset();
-  }
-</script>

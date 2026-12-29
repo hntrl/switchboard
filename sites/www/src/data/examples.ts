@@ -1,5 +1,5 @@
 /**
- * The homepage's examples, in order: a card for each, which the reader clicks through. To add one, write
+ * The homepage's examples, in order: a card for each, which the reader steps through. To add one, write
  * it up in docs/ and list it here. Code and results are the blocks with those titles on the page, so the
  * docs' tests cover them.
  */
@@ -11,26 +11,31 @@ export interface Example {
 }
 
 export interface Step {
-  label: string;
   /** One short line about it. */
   text: string;
-  /** What the button that leads on from it says. */
-  next: string;
   show: Part[];
 }
 
-/** What someone says, a block of the page that the agent writes, or a component of its own. */
+/**
+ * What someone says, code that `by` runs, a result, or something of its own: the servers and customers of
+ * the ARR example, or the first few GitHub events of the other one.
+ */
 export type Part =
-  | { says: string }
-  | { writes: string }
+  | { by: string; says: string }
+  | { by: string; code: string }
+  | { result: string }
+  | { events: number }
   | "servers"
-  | "sent"
-  | "answers"
-  | "events";
+  | "customers";
 
-const arr =
-  "ARR is Stripe subscriptions times twelve, plus Salesforce contracts. Once a customer signs a contract, only count that.";
-const review = "When Codex opens a pull request or pushes to one, have Claude review it.";
+const arr = {
+  by: "You",
+  says: "ARR is Stripe subscriptions times twelve, plus Salesforce contracts. Once a customer signs a contract, only count that.",
+};
+const review = {
+  by: "You",
+  says: "When Codex opens a pull request or pushes to one, have Claude review it.",
+};
 
 export const examples: Example[] = [
   {
@@ -38,28 +43,29 @@ export const examples: Example[] = [
     page: "guide/shared-definitions",
     steps: [
       {
-        label: "Attach",
-        text: "Your customers are in two systems.",
-        next: "Explain ARR",
+        text: "Your customers are in two systems, so attach both.",
         show: ["servers"],
       },
+      { text: "Tell your agent how to count them.", show: [arr, "customers"] },
       {
-        label: "Explain",
-        text: "Tell your agent how to count them.",
-        next: "Send",
-        show: [{ says: arr }, "sent"],
-      },
-      {
-        label: "Save",
         text: "Your agent saves the rule as a projection.",
-        next: "Ask for it later",
-        show: [{ says: arr }, { writes: "How ARR is calculated" }],
+        show: [arr, { by: "Your agent writes", code: "How ARR is calculated" }],
       },
       {
-        label: "Ask",
-        text: "Dune has signed a contract since. Any agent gets the same answers.",
-        next: "Start again",
-        show: ["answers"],
+        text: "Weeks later, any agent can look it up. Dune has signed a contract since.",
+        show: [
+          { by: "You", says: "What's our ARR?" },
+          { by: "Any agent runs", code: "What's our ARR?" },
+          { result: "ARR" },
+        ],
+      },
+      {
+        text: "Every question gets the same rule. Dune counts once, for its contract.",
+        show: [
+          { by: "Your co-worker", says: "Who is it from?" },
+          { by: "Their agent runs", code: "Who is it from?" },
+          { result: "ARR by customer" },
+        ],
       },
     ],
   },
@@ -67,23 +73,19 @@ export const examples: Example[] = [
     title: "Claude reviews Codex",
     page: "guide/review-pull-requests",
     steps: [
+      { text: "You only ask once.", show: [review] },
       {
-        label: "Ask",
-        text: "You only ask once.",
-        next: "Send",
-        show: [{ says: review }],
+        text: "Your agent sends what Codex does on GitHub to Claude.",
+        show: [review, { by: "Your agent writes", code: "Claude reviews Codex" }],
       },
       {
-        label: "Subscribe",
-        text: "Your agent picks out what Codex does on GitHub.",
-        next: "See what happens",
-        show: [{ says: review }, { writes: "Claude reviews Codex" }],
+        text: "Ada opens a pull request. She isn't Codex, so nothing starts.",
+        show: [{ events: 1 }],
       },
+      { text: "Codex opens one too. That goes to Claude, which starts.", show: [{ events: 2 }] },
       {
-        label: "Watch",
-        text: "Something happens on GitHub.",
-        next: "Start again",
-        show: ["events"],
+        text: "Claude's own review isn't from Codex, so it doesn't start another.",
+        show: [{ events: 3 }],
       },
     ],
   },
