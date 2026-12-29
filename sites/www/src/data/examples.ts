@@ -18,15 +18,17 @@ export interface Step {
 
 /**
  * What someone says, code that `by` runs, a result, or something of its own: the servers and customers of
- * the ARR example, or the first few GitHub events of the other one.
+ * the ARR example, the first few GitHub events of the review, or the merges and the report of the last one.
  */
 export type Part =
   | { by: string; says: string }
   | { by: string; code: string }
   | { result: string }
   | { events: number }
+  | { delivered: boolean }
   | "servers"
-  | "customers";
+  | "customers"
+  | "report";
 
 const arr = {
   by: "You",
@@ -36,6 +38,7 @@ const review = {
   by: "You",
   says: "When Codex opens a pull request or pushes to one, have Claude review it.",
 };
+const report = { by: "You", says: "Write me a report each day of what merged." };
 
 export const examples: Example[] = [
   {
@@ -87,6 +90,23 @@ export const examples: Example[] = [
         text: "Claude's own review isn't from Codex, so it doesn't start another.",
         show: [{ events: 3 }],
       },
+    ],
+  },
+  {
+    title: "Get a daily report",
+    page: "guide/daily-report",
+    steps: [
+      { text: "You only ask once.", show: [report] },
+      {
+        text: "Your agent collects what merges, with a batch for each day.",
+        show: [report, { by: "Your agent writes", code: "A report for each day" }],
+      },
+      { text: "Monday's merges come in, and wait.", show: [{ delivered: false }] },
+      {
+        text: "A day after the last one, Monday's are delivered together.",
+        show: [{ delivered: true }],
+      },
+      { text: "You get Monday's report.", show: ["report"] },
     ],
   },
 ];

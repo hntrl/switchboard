@@ -2,6 +2,7 @@
 /** The first `count` GitHub events of the docs page, which of them go to Claude, and what it's doing. */
 import { getSnippet } from "../lib/docs.ts";
 import { parseInserts } from "../lib/rows.ts";
+import Agent from "./Agent.astro";
 
 interface Props {
   count: number;
@@ -41,30 +42,11 @@ const status = !review
     ))}
   </ul>
 </div>
-<p class:list={["claude", { working }]}>
-  <span class="font-semibold">Claude</span>
-  <span class:list={["status", { enter: review }]}>{status}</span>
-</p>
+<Agent name="Claude" {status} {working} enter={review !== undefined} />
 
 <style>
   /* Room for three rows, so that Claude stays where it is. */
   ul {
     min-height: calc(3 * 2.75rem);
-  }
-  .claude {
-    display: flex;
-    justify-content: space-between;
-    border: 1px solid var(--color-line);
-    border-radius: 0.25rem;
-    padding: 0.875rem 1rem;
-    background: white;
-  }
-  .working {
-    border-color: var(--color-orange);
-
-    .status {
-      color: #b84200;
-      font-weight: 600;
-    }
   }
 </style>

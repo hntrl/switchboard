@@ -220,7 +220,7 @@ If you have the `swb` command, `swb docs read guide/events` prints a page, and
 `swb docs search <words>` finds a section. `reference/spec` is the whole language. In a checkout of
 Switchboard, the pages are in docs/.
 
-- `guide/`: getting-started, why-switchboard, events, mcp-servers, subscriptions, agent-runs, projections, shared-definitions, review-pull-requests, running-the-server
+- `guide/`: getting-started, why-switchboard, events, mcp-servers, subscriptions, agent-runs, projections, shared-definitions, review-pull-requests, daily-report, running-the-server
 - `workers/`: overview, codex, claude, pi, langgraph, custom, typescript-sdk, python-sdk
 - `reference/`: run-statement, sql/overview, sql/events, sql/insert, sql/select, sql/mcp-servers, sql/subscriptions, sql/targets, sql/projections, system-objects, worker-protocol, mcp-events, spec
 - `cli/`: overview, docs

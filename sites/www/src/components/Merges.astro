@@ -1,0 +1,52 @@
+---
+/** The merges of the daily report's page. Once the first day is `delivered`, the next one has begun. */
+import { getSnippet } from "../lib/docs.ts";
+import { parseInserts } from "../lib/rows.ts";
+import Agent from "./Agent.astro";
+
+interface Props {
+  delivered: boolean;
+}
+
+const { delivered } = Astro.props;
+const merges = parseInserts(await getSnippet("guide/daily-report", "Things merge")).map(
+  ({ values: [day, number, title] }) => ({ day: day!, number, title }),
+);
+const first = merges[0]!.day;
+const shown = merges.filter(({ day }) => delivered || day === first);
+const weekday = (day: string) =>
+  new Date(day).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
+---
+
+<div class="events">
+  <p class="by">Merged</p>
+  <ul class="rows">
+    {shown.map(({ day, number, title }) => {
+      const goes = delivered && day === first;
+      return (
+        <li class:list={[goes ? "font-medium" : "text-soft", { enter: day !== first }]}>
+          <span class="w-8">{weekday(day)}</span>
+          {`#${number} ${title}`}
+          <span class="ml-auto">{goes ? "Delivered" : "Waiting"}</span>
+        </li>
+      );
+    })}
+  </ul>
+</div>
+<Agent
+  name="Report agent"
+  status={
+    delivered
+      ? `Writing up ${shown.filter(({ day }) => day === first).length} merges`
+      : "Not started"
+  }
+  working={delivered}
+  enter={delivered}
+/>
+
+<style>
+  /* Room for all four rows, so that the agent stays where it is. */
+  ul {
+    min-height: calc(4 * 2.75rem);
+  }
+</style>

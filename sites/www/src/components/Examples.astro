@@ -5,6 +5,8 @@ import { getSnippet } from "../lib/docs.ts";
 import { pageUrl } from "../lib/links.ts";
 import Customers from "./Customers.astro";
 import Events from "./Events.astro";
+import Merges from "./Merges.astro";
+import Report from "./Report.astro";
 import Result from "./Result.astro";
 import Said from "./Said.astro";
 import Servers from "./Servers.astro";
@@ -27,7 +29,9 @@ import Snippet from "./Snippet.astro";
             {show.map(async (part) => {
               if (part === "servers") return <Servers />;
               if (part === "customers") return <Customers />;
+              if (part === "report") return <Report />;
               if ("events" in part) return <Events count={part.events} />;
+              if ("delivered" in part) return <Merges delivered={part.delivered} />;
               if ("result" in part) return <Result json={await getSnippet(page, part.result)} />;
               if ("says" in part)
                 return (

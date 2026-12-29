@@ -1,0 +1,22 @@
+---
+/** What the report agent wrote about the first day. */
+import { getSnippet } from "../lib/docs.ts";
+import { parseInserts } from "../lib/rows.ts";
+
+const [report] = parseInserts(await getSnippet("guide/daily-report", "The report agent writes it"));
+const [day, body] = report!.values;
+const date = new Date(day!).toLocaleDateString("en-US", {
+  weekday: "long",
+  month: "long",
+  day: "numeric",
+  timeZone: "UTC",
+});
+---
+
+<div>
+  <p class="by">Report agent</p>
+  <div class="rounded border border-line bg-white px-4 py-4 sm:px-5 sm:py-5">
+    <p class="text-lg font-semibold">{date}</p>
+    <p class="mt-2 leading-6.5">{body}</p>
+  </div>
+</div>
