@@ -4,6 +4,7 @@ description = "The Postgres log: the single writer and insert path, the catalog,
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

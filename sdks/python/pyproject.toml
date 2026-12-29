@@ -2,6 +2,7 @@
 name = "switchboard-sdk"
 description = "Consume Switchboard subscriptions from Python"
 version = "0.1.0"
+license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.27"]
 
