@@ -22,7 +22,7 @@ const pages = await getPages();
             .filter((page) => page.section === title)
             .map((page) => (
               <a href={pageUrl(page.id)} class="group block border-b border-line py-4">
-                <span class="font-medium wrap-break-word group-hover:text-red">{page.label}</span>
+                <span class="font-medium wrap-break-word group-hover:text-blue">{page.label}</span>
                 <span class="mt-1 block text-soft">
                   {page.description ?? "The whole language, and what each part of it means."}
                 </span>

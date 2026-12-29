@@ -1,6 +1,6 @@
 ---
 /**
- * The art in the hero. Switchboard starts an agent with a line, and the agent is red while it works.
+ * The art in the hero. Switchboard starts an agent with a line, and the agent is orange while it works.
  * Then it may reach another one, or report back. It's a still image without JavaScript, or with reduced
  * motion.
  */
@@ -75,11 +75,11 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
     }
     [data-lines] {
       fill: none;
-      stroke: #a3978a;
+      stroke: #75829b;
       stroke-width: 0.6;
     }
     [data-working] {
-      fill: #d62c1c;
+      fill: var(--color-orange);
       shape-rendering: crispEdges;
     }
   }

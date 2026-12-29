@@ -5,6 +5,7 @@ import { defineConfig, fontProviders } from "astro/config";
 import { dialect } from "./src/lib/dialect.ts";
 import { BASE, SITE } from "./src/lib/links.ts";
 import { codeTitle, docsPage } from "./src/lib/markdown.ts";
+import { theme } from "./src/lib/theme.ts";
 
 /** A variable font from its Fontsource package. Astro sizes the fallback to match, so text doesn't move. */
 function font(name: string, cssVariable: `--${string}`, fallback: string) {
@@ -32,7 +33,7 @@ export default defineConfig({
     // Text and quotes come out as they were written.
     processor: satteri({ hastPlugins: [docsPage], features: { smartPunctuation: false } }),
     shikiConfig: {
-      theme: "github-light-high-contrast",
+      theme,
       langs: [dialect],
       langAlias: { ebnf: "text" },
       transformers: [codeTitle],

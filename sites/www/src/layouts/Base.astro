@@ -11,7 +11,7 @@ interface Props {
   description?: string | undefined;
   /** This page as Markdown. */
   markdown?: string;
-  /** The homepage's colors. */
+  /** The homepage's header is narrower, with no line under it. */
   home?: boolean;
 }
 
@@ -37,7 +37,7 @@ const { title, description, markdown, home = false } = Astro.props;
     <link rel="icon" type="image/svg+xml" href={siteUrl("/favicon.svg")} />
     {markdown && <link rel="alternate" type="text/markdown" href={markdown} />}
   </head>
-  <body class:list={[home && "bg-paper"]}>
+  <body>
     <a
       href="#main"
       class="absolute -top-20 left-4 z-30 rounded-xs bg-ink px-4 py-2 text-white focus:top-2"

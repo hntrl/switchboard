@@ -6,6 +6,7 @@ import { examples } from "../data/examples.ts";
 import { dialect } from "../lib/dialect.ts";
 import { getSnippet } from "../lib/docs.ts";
 import { pageUrl } from "../lib/links.ts";
+import { theme } from "../lib/theme.ts";
 import Text from "./Text.astro";
 
 const items = await Promise.all(
@@ -32,7 +33,7 @@ const items = await Promise.all(
               <Text {text} />
             </p>
             <div class="code mt-3">
-              <Code {code} lang={dialect} theme="github-light-high-contrast" />
+              <Code {code} lang={dialect} {theme} />
             </div>
           </li>
         ))}

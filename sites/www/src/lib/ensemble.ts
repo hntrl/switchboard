@@ -4,8 +4,8 @@
 export const CELL = 2;
 
 /** Indexes into the palette. What isn't drawn on is clear, and paper hides the lines behind a dot. */
-export const PALETTE = ["#000000", "#fff3e2", "#ff9a26", "#1c45e6"];
-const [PAPER, ORANGE, BLUE] = [1, 2, 3];
+export const PALETTE = ["#000000", "#e8edf4", "#1c2f66", "#1257ff"];
+const [PAPER, NAVY, BLUE] = [1, 2, 3];
 
 interface Layout {
   /** Where the rows are, seen from Switchboard: 0 is to its right, and a quarter turn is below it. */
@@ -118,7 +118,7 @@ export function drawDots({ width, height, switchboard, agents }: Ensemble): Uint
     reaches(dot.radius).forEach((reach, row) => {
       const y = dot.y - dot.radius + row;
       for (let x = dot.x - reach; x < dot.x + reach; x += 1) {
-        const color = dot.shade > threshold(x, y) ? ORANGE : PAPER;
+        const color = dot.shade > threshold(x, y) ? NAVY : PAPER;
         pixels[y * width + x] = dot === switchboard ? BLUE : color;
       }
     });
