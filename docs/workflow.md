@@ -39,10 +39,10 @@ Statements go through the `switchboard_run_statement` tool's own path. Each name
 ## SDKs and workers
 
 ```sh
-cargo xtask sdks               # every suite; `ts`, `python` or `langgraph` runs one
+cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex` or `claude` runs one
 ```
 
-Each test gets a server on its own fresh log. The Python packages share the environment in target/python. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
+Each test gets a server on its own fresh log. The Python packages share the environment in target/python. The TypeScript ones are built in the order they depend on each other, and installed without their harnesses' binaries. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
 
 ## Drift ratchet
 

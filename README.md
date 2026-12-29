@@ -14,4 +14,6 @@ pip install -e sdks/python -e workers/langgraph
 switchboard-langgraph                # serves every target of type `langgraph`
 ```
 
-Pre-alpha, under construction. The event log, attached MCP servers, subscriptions and targets work, and `workers/langgraph` runs LangGraph assistants. Projections don't exist yet. Start with `docs/spec.md` (normative) and `docs/architecture.md`.
+`workers/codex` and `workers/claude` do the same for Codex and Claude, with a session per key in a checkout of yours.
+
+Pre-alpha, under construction. The event log, attached MCP servers, subscriptions, targets and all three workers work. Projections don't exist yet. Start with `docs/spec.md` (normative) and `docs/architecture.md`.

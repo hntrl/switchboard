@@ -12,11 +12,14 @@ const USAGE: &str = "usage: cargo xtask <command>
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files on SWITCHBOARD_DATABASE_URL
   db                    start a local Postgres in Docker
-  sdks [name]           run the suites of sdks/ and workers/: ts, python, langgraph
+  sdks [name]           run the suites of sdks/ and workers/: ts, python, langgraph, codex, claude
   repro <seed>          replay a failure of the differential suite or the lease checker";
 
 const DATABASE_URL: &str = "SWITCHBOARD_DATABASE_URL";
 const LOCAL_DATABASE_URL: &str = "postgres://postgres:switchboard@localhost:5432/postgres";
+
+/// The suites that aren't Rust. `codex` builds on `ts`, and `claude` on both.
+const SDKS: &[&str] = &["ts", "python", "langgraph", "codex", "claude"];
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,7 +38,7 @@ fn main() -> Result<()> {
             filter,
         ),
         ["db"] => db(),
-        ["sdks"] => sdks(&["ts", "python", "langgraph"]),
+        ["sdks"] => sdks(SDKS),
         ["sdks", name] => sdks(&[name]),
         ["repro", seed] => run(Command::new(cargo_bin())
             .args([
@@ -77,7 +80,7 @@ fn gate() -> Result<()> {
     run(Command::new(cargo_bin())
         .args(["test", "--workspace", "--locked"])
         .env("INSTA_UPDATE", "no"))?;
-    sdks(&["ts", "python", "langgraph"])?;
+    sdks(SDKS)?;
     println!("gate: green");
     Ok(())
 }
@@ -98,13 +101,15 @@ fn sdks(names: &[&str]) -> Result<()> {
     )?;
     for name in names {
         match *name {
-            "ts" => {
-                let npm = |args: &[&str]| {
-                    let dir = root.join("sdks/ts");
-                    run(Command::new("npm").args(args).current_dir(dir))
-                };
-                npm(&["ci", "--no-audit", "--no-fund"])?;
-                npm(&["test"])?;
+            "ts" => npm(&root.join("sdks/ts"), "test")?,
+            "codex" => {
+                npm(&root.join("sdks/ts"), "build")?;
+                npm(&root.join("workers/codex"), "test")?;
+            }
+            "claude" => {
+                npm(&root.join("sdks/ts"), "build")?;
+                npm(&root.join("workers/codex"), "build")?;
+                npm(&root.join("workers/claude"), "test")?;
             }
             "python" => python(&root, "sdks/python")?,
             "langgraph" => python(&root, "workers/langgraph")?,
@@ -112,6 +117,14 @@ fn sdks(names: &[&str]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Installs a TypeScript package and runs one of its scripts. Leaves out the optional
+/// dependencies, which are the harnesses' binaries: the suites run on stand-ins.
+fn npm(package: &Path, script: &str) -> Result<()> {
+    let npm = |args: &[&str]| run(Command::new("npm").args(args).current_dir(package));
+    npm(&["ci", "--omit=optional", "--no-audit", "--no-fund"])?;
+    npm(&["run", script])
 }
 
 /// Checks and tests a Python package, in an environment they all share.
