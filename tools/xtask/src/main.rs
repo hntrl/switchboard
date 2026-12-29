@@ -127,27 +127,18 @@ fn npm(package: &Path, script: &str) -> Result<()> {
     npm(&["run", script])
 }
 
-/// Checks and tests a Python package, in an environment they all share.
+/// Checks and tests a Python package, in the environment uv.lock describes.
 fn python(root: &Path, package: &str) -> Result<()> {
-    let bin = root.join("target/python/bin");
-    if !bin.exists() {
-        run(Command::new("python3")
-            .args(["-m", "venv", "target/python"])
-            .current_dir(root))?;
-    }
-    run(Command::new(bin.join("pip"))
-        .args(["install", "--quiet", "--disable-pip-version-check"])
-        .args(["-r", "tools/python-requirements.txt"])
-        .args(["-e", "sdks/python", "-e", "workers/langgraph"])
-        .current_dir(root))?;
-    let tool = |name: &str, args: &[&str]| {
-        let dir = root.join(package);
-        run(Command::new(bin.join(name)).args(args).current_dir(dir))
+    let uv = |args: &[&str]| {
+        run(Command::new("uv")
+            .args(["run", "--locked", "--all-packages"])
+            .args(args)
+            .current_dir(root))
     };
-    tool("ruff", &["format", "--check", "."])?;
-    tool("ruff", &["check", "."])?;
-    tool("mypy", &["src"])?;
-    tool("pytest", &["-q"])
+    uv(&["ruff", "format", "--check", package])?;
+    uv(&["ruff", "check", package])?;
+    uv(&["mypy", &format!("{package}/src")])?;
+    uv(&["pytest", "-q", package])
 }
 
 /// Which workspace crates each crate may depend on. Dependencies only point inward.

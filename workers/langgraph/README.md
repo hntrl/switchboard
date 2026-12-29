@@ -3,8 +3,8 @@
 Runs LangGraph assistants on Switchboard events. Each key of a subscription is a thread, and each delivery is a run.
 
 ```sh
-pip install -e sdks/python -e workers/langgraph    # neither is on PyPI
-switchboard-langgraph --url http://127.0.0.1:7922
+# from a checkout: it isn't on PyPI
+uv run --package switchboard-langgraph switchboard-langgraph --url http://127.0.0.1:7922
 ```
 
 Then, in the dialect:

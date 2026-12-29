@@ -39,6 +39,5 @@ tests/deployment.py stands in for a deployment, answering as a recorded one does
 against the real thing, run the same suite on `langgraph dev`, which it starts for itself:
 
 ```sh
-target/python/bin/pip install 'langgraph-cli[inmem]'
-SWITCHBOARD_LIVE=1 target/python/bin/pytest workers/langgraph
+SWITCHBOARD_LIVE=1 uv run --all-packages --group live pytest workers/langgraph
 ```
