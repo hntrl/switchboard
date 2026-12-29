@@ -1,16 +1,17 @@
-//! Event types and the rules for changing them. This is the pure part of the catalog: the
-//! store owns the instance and folds it from `system.event.*`.
+//! Every named resource, and the rules for changing event types. This is the pure part of the
+//! catalog: the store owns the instance and folds it from `system.*` events.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::ast::{Name, Schema, Statement, Upcast};
+use crate::ast::{Name, Schema, Statement, TargetType, Upcast};
 use crate::bind::{self, Scope};
 use crate::bound::Expr;
 use crate::diagnostic::{Diagnostic, Result};
 use crate::print::event_name;
 use crate::types::Type;
 
+pub use crate::delivery::{Options, Subscription, Target};
 pub use crate::mcp::{Attachment, McpServer, Offer};
 
 const SYSTEM_EVENTS: &str = include_str!("system.sql");
@@ -25,6 +26,9 @@ pub struct Catalog {
     /// under that name has to start after it.
     pub(crate) dropped: BTreeMap<String, u32>,
     pub(crate) servers: BTreeMap<String, Arc<McpServer>>,
+    pub(crate) target_types: BTreeMap<String, Arc<TargetType>>,
+    pub(crate) targets: BTreeMap<String, Arc<Target>>,
+    pub(crate) subscriptions: BTreeMap<String, Arc<Subscription>>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +93,17 @@ pub enum Change {
     /// The server as it now stands, whether it's new or was refreshed.
     Attached(Arc<McpServer>),
     Detached(Arc<McpServer>),
+    /// The type at its new version, whether or not there was one before.
+    TargetType(Arc<TargetType>),
+    /// `IF NOT EXISTS`, and it does.
+    Kept(Arc<TargetType>),
+    DroppedTargetType(Arc<TargetType>),
+    /// The target as it now stands, whether it's new or was altered.
+    Target(Arc<Target>),
+    DroppedTarget(Arc<Target>),
+    /// The subscription as it now stands, whether it's new or was altered.
+    Subscribed(Arc<Subscription>),
+    Unsubscribed(Arc<Subscription>),
 }
 
 impl Default for Catalog {
@@ -97,6 +112,9 @@ impl Default for Catalog {
             events: BTreeMap::new(),
             dropped: BTreeMap::new(),
             servers: BTreeMap::new(),
+            target_types: BTreeMap::new(),
+            targets: BTreeMap::new(),
+            subscriptions: BTreeMap::new(),
         };
         for statement in crate::parse(SYSTEM_EVENTS).expect("system.sql parses") {
             let change = catalog.check(&statement).expect("system.sql is valid");
@@ -117,6 +135,9 @@ impl Catalog {
             if !matches!(statement, Statement::CreateEvent { .. }) {
                 self.not_attached(event)?;
             }
+            let change = self.check(statement)?;
+            self.keeps_subscriptions([&change])?;
+            return Ok(change);
         }
         self.check(statement)
     }
@@ -144,7 +165,18 @@ impl Catalog {
                     server.at,
                 ))
             }
-            Statement::Insert(_) | Statement::Select(_) => Err(Diagnostic::new(
+            Statement::CreateTargetType { .. }
+            | Statement::DropTargetType { .. }
+            | Statement::CreateTarget { .. }
+            | Statement::AlterTarget { .. }
+            | Statement::DropTarget { .. }
+            | Statement::CreateSubscription(_)
+            | Statement::AlterSubscription(_)
+            | Statement::DropSubscription { .. } => self.delivery(statement),
+            Statement::ResumeKey { .. }
+            | Statement::SkipEvent { .. }
+            | Statement::Insert(_)
+            | Statement::Select(_) => Err(Diagnostic::new(
                 "this statement doesn't change the catalog",
                 None,
             )),
@@ -167,6 +199,27 @@ impl Catalog {
             }
             Change::Detached(server) => {
                 self.servers.remove(&server.name);
+            }
+            Change::TargetType(target_type) => {
+                self.target_types
+                    .insert(target_type.name.value.clone(), target_type);
+            }
+            Change::Kept(_) => {}
+            Change::DroppedTargetType(target_type) => {
+                self.target_types.remove(&target_type.name.value);
+            }
+            Change::Target(target) => {
+                self.targets.insert(target.name.clone(), target);
+            }
+            Change::DroppedTarget(target) => {
+                self.targets.remove(&target.name);
+            }
+            Change::Subscribed(subscription) => {
+                self.subscriptions
+                    .insert(subscription.name.clone(), subscription);
+            }
+            Change::Unsubscribed(subscription) => {
+                self.subscriptions.remove(&subscription.name);
             }
         }
     }

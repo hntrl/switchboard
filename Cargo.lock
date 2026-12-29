@@ -2180,6 +2180,7 @@ dependencies = [
  "base64",
  "fastrand",
  "futures-util",
+ "jiff",
  "libtest-mimic",
  "ring",
  "serde_json",

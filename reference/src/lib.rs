@@ -5,6 +5,7 @@
 //! parse or bind.
 
 mod eval;
+mod queue;
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -19,6 +20,7 @@ use switchboard_dialect::{Diagnostic, bind};
 
 pub use eval::json_equal;
 use eval::{eval, holds};
+use queue::Queue;
 
 /// What a caller can't predict: the ids the layer generates start with this.
 pub const GENERATED: &str = "generated-";
@@ -30,6 +32,8 @@ type Row = BTreeMap<String, Const>;
 pub struct Log {
     catalog: Catalog,
     events: Vec<Event>,
+    /// By subscription.
+    queues: BTreeMap<String, Queue>,
 }
 
 #[derive(Clone, Default)]
@@ -47,6 +51,12 @@ struct Event {
 pub enum Outcome {
     Changed {
         position: usize,
+    },
+    /// `IF NOT EXISTS` left it alone.
+    Kept,
+    /// A key skipped an event, and `next` is the first one still waiting.
+    Skipped {
+        next: Option<usize>,
     },
     /// Each row's position, and whether it was there already.
     Inserted(Vec<(usize, bool)>),
@@ -74,7 +84,11 @@ impl From<Diagnostic> for Error {
 impl Log {
     pub fn execute(&mut self, caller: &str, statement: &Statement) -> Result<Outcome> {
         match statement {
-            Statement::Select(select) => self.select(select).map(Outcome::Rows),
+            Statement::Select(select) => {
+                self.route_for(select)?;
+                self.select(select).map(Outcome::Rows)
+            }
+            Statement::ResumeKey { .. } | Statement::SkipEvent { .. } => self.skip(statement),
             Statement::Insert(insert) => self.insert(caller, insert),
             Statement::AttachMcpServer { .. } | Statement::RefreshMcpServer { .. } => {
                 Err(Error::Rejected("there are no MCP servers here".to_owned()))
@@ -139,6 +153,9 @@ impl Log {
 
     /// The rows of a FROM.
     fn relation(&self, relation: &Relation) -> Result<Vec<Row>> {
+        if let Relation::View { view, rows } = relation {
+            return Ok(self.view(*view, rows));
+        }
         let events = self.events.iter().enumerate();
         let rows = events.filter_map(|(n, event)| {
             let declared = match relation {
@@ -146,8 +163,7 @@ impl Log {
                 Relation::Events { reads, .. } => {
                     declared(event, reads.iter().find(|read| reads_event(read, event))?)
                 }
-                // Nothing here is ever attached.
-                Relation::McpServers => return None,
+                Relation::View { .. } => unreachable!("handled above"),
             };
             Some(declared.map(|mut row| {
                 row.extend(system(n + 1, event));
@@ -198,7 +214,14 @@ impl Log {
 
     fn change(&mut self, caller: &str, statement: &Statement) -> Result<Outcome> {
         let change = self.catalog.change(statement)?;
+        if let Change::Subscribed(new) = &change
+            && let Ok(old) = self.catalog.subscription(&new.name.as_str().into())
+            && old.query != new.query
+        {
+            self.route(&new.name)?;
+        }
         let (name, data) = match &change {
+            Change::Kept(_) => return Ok(Outcome::Kept),
             Change::Dropped(event) => ("system.event.dropped", json!({ "name": event.name })),
             Change::Created(event) | Change::Altered(event) => {
                 let latest = event.latest();
@@ -225,7 +248,7 @@ impl Log {
                 });
                 (name, data)
             }
-            Change::Attached(_) | Change::Detached(_) => unreachable!("nothing is attached"),
+            change => self.delivery(change),
         };
         let Value::Object(data) = data else {
             unreachable!("built as an object above");
@@ -240,7 +263,12 @@ impl Log {
             appended_by: caller.to_owned(),
             in_response_to: Vec::new(),
         });
-        self.catalog.apply(change);
+        self.catalog.apply(change.clone());
+        match change {
+            Change::Subscribed(new) => self.subscribed(&new.name, position)?,
+            Change::Unsubscribed(old) => drop(self.queues.remove(&old.name)),
+            _ => {}
+        }
         Ok(Outcome::Changed { position })
     }
 }
@@ -255,8 +283,14 @@ fn blanks(relation: &Relation) -> Result<Vec<Row>> {
             .map(|key| (key, Const::Null))
             .collect::<Row>()
     };
-    let Relation::Events { reads, .. } = relation else {
-        return Ok(vec![system()]);
+    let reads = match relation {
+        Relation::Events { reads, .. } => reads,
+        Relation::Log => return Ok(vec![system()]),
+        Relation::View { view, .. } => {
+            let columns = view.columns().iter();
+            let blank = columns.map(|(name, _)| ((*name).to_owned(), Const::Null));
+            return Ok(vec![blank.collect()]);
+        }
     };
     let versions = reads.iter().flat_map(|read| {
         let versions = read.event.versions.iter().map(|version| version.number);

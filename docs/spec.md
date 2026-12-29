@@ -104,7 +104,9 @@ Keywords are case-insensitive. `expr` is as in Postgres, limited to what's liste
 
 ```ebnf
 statement    = create_event | alter_event | drop_event | insert | select
-             | attach | refresh | detach ;
+             | attach | refresh | detach
+             | create_type | drop_type | create_target | alter_target | drop_target
+             | create_sub | alter_sub | drop_sub | resume | skip | show ;
 create_event = "CREATE" "EVENT" event schema ;
 alter_event  = "ALTER" "EVENT" event "ADD" schema
                [ "UPCAST" "FROM" version "AS" "SELECT" items ] ;
@@ -118,16 +120,38 @@ listen       = event [ "(" name "=" value { "," name "=" value } ")" ] ;
 refresh      = "ALTER" "MCP" "SERVER" name "REFRESH" ;
 detach       = "DETACH" "MCP" "SERVER" name ;
 
+create_type  = "CREATE" "TARGET" "TYPE" [ "IF" "NOT" "EXISTS" ] name "VERSION" version
+               [ "TARGET" "OPTIONS" options ] [ "SUBSCRIPTION" "OPTIONS" options ] ;
+options      = "(" option { "," option } ")" ;
+option       = name type [ "NOT" "NULL" ] [ "DEFAULT" value ] ;
+drop_type    = "DROP" "TARGET" "TYPE" name ;
+create_target = "CREATE" "TARGET" name "TYPE" name [ "OPTIONS" settings ] ;
+alter_target = "ALTER" "TARGET" name "OPTIONS" settings ;
+drop_target  = "DROP" "TARGET" name ;
+settings     = "(" name "=" value { "," name "=" value } ")" ;
+
+create_sub   = "CREATE" "SUBSCRIPTION" name "AS" query { clause | "FROM" "POSITION" integer } ;
+alter_sub    = "ALTER" "SUBSCRIPTION" name "AS" query { clause } ;
+drop_sub     = "DROP" "SUBSCRIPTION" name ;
+clause       = "PARTITION" "BY" column { "," column }
+             | "COALESCE" "AFTER" integer ( "SECONDS" | "MINUTES" | "HOURS" | "DAYS" )
+             | "MAX" "ATTEMPTS" integer | "DELIVER" "TO" name | "WITH" settings ;
+resume       = "RESUME" "KEY" name string ;
+skip         = "SKIP" "EVENT" name string "AT" integer ;
+show         = "SHOW" ( "TARGETS" | "TARGET" "TYPES" | "SUBSCRIPTIONS" | "KEYS"
+                      | "MCP" "SERVERS" ) ;
+
 insert       = "INSERT" "INTO" event [ "IN" "RESPONSE" "TO" "(" string { "," string } ")" ]
                "(" column { "," column } ")" "VALUES" row { "," row } ;
 row          = "(" value { "," value } ")" ;
 value        = literal | "ARRAY" "[" [ literal { "," literal } ] "]" ;
 
-select       = "SELECT" items "FROM" source { "," source } [ "AS" alias ]
-               [ "WHERE" expr ] [ "ORDER" "BY" order { "," order } ] [ "LIMIT" integer ] ;
+select       = query [ "ORDER" "BY" order { "," order } ] [ "LIMIT" integer ] ;
+query        = "SELECT" items "FROM" source { "," source } [ "AS" alias ] [ "WHERE" expr ] ;
 items        = item { "," item } ;
 item         = "*" | expr [ "AS" name ] ;
-source       = "log" | event [ "@" version ] | event "." "*" | "system" "." "mcp_servers" ;
+source       = "log" | event [ "@" version ] | event "." "*" | "system" "." view ;
+view         = "mcp_servers" | "target_types" | "targets" | "subscriptions" | "keys" ;
 order        = expr [ "ASC" | "DESC" ] [ "NULLS" ( "FIRST" | "LAST" ) ] ;
 
 expr         = literal | [ alias "." ] column | "(" expr ")" | "-" expr | "NOT" expr
@@ -143,7 +167,7 @@ expr         = literal | [ alias "." ] column | "(" expr ")" | "-" expr | "NOT" 
              | "coalesce" "(" expr { "," expr } ")" ;
 ```
 
-`GROUP BY`, joins, `AS OF POSITION` and `WITH (MIN_POSITION)` aren't in the grammar yet, and neither are the statements from [Subscriptions](#subscriptions) on.
+`GROUP BY`, joins, `AS OF POSITION` and `WITH (MIN_POSITION)` aren't in the grammar yet, and neither are `DELIVER TO CURRENT`, `system.events` and the statements from [Projections](#projections) on.
 
 ## Attaching MCP Events servers
 
@@ -201,11 +225,13 @@ CREATE SUBSCRIPTION support_threads AS
 | clause | meaning |
 | --- | --- |
 | `PARTITION BY` | the key. Each key is its own lane: events in `_position` order, one delivery at a time, lanes running in parallel. Leaving it out means a single key, so fully serial delivery |
-| `COALESCE AFTER d` | deliver everything pending for a key as one batch, once the key has been quiet for `d` |
-| `MAX ATTEMPTS n` | redeliveries before the key parks (default 5) |
+| `COALESCE AFTER d` | deliver everything pending for a key as one batch, once the key has been quiet for `d`. A batch holds at most 1000 events, and the rest are the next one |
+| `MAX ATTEMPTS n` | failed deliveries before the key parks (default 5) |
 | `DELIVER TO t` / `DELIVER TO CURRENT` | a target, or the target and key of the run issuing the statement (see Lease tokens) |
 | `WITH (…)` | only the options the target type declares as `SUBSCRIPTION OPTIONS`, checked on create |
-| `FROM POSITION n` | where a new subscription starts, which defaults to now. `ALTER SUBSCRIPTION` keeps each key's position, and a changed `WHERE` applies from there on |
+| `FROM POSITION n` | the first position a new subscription reads. It defaults to now, and `0` is the whole log. `ALTER SUBSCRIPTION` keeps each key's position, and a changed `WHERE` applies from there on |
+
+`ALTER SUBSCRIPTION` states the whole definition again, and a clause left out goes back to its default. It can't change `PARTITION BY`, because the keys would be different ones. A statement that would leave a subscription's query without a column it uses is refused.
 
 ### What a key does
 
@@ -215,6 +241,8 @@ A key is the `PARTITION BY` value, such as call 42. It's the unit of:
 - **Exclusivity:** a key's lease goes to one worker at a time, so two workers can't both start a session for call 42.
 - **Identity:** the worker maps a key to its harness session.
 - **Failure:** a bad event parks only its key, and the other keys keep flowing.
+
+As text, a key is the column's value, or a JSON array when there are several columns. NULL is the empty string, and so is the key of a subscription without `PARTITION BY`. A key over 512 bytes is cut to its first 100 characters and a hash. The one event that stops every key is one the `WHERE` or `PARTITION BY` itself fails on, such as a cast of text that isn't a number: the subscription waits there, with the reason in `system.subscriptions`, until an `ALTER` gives it a query that works.
 
 Keys belong only to subscriptions. Events don't have them, and projections don't use them.
 
@@ -227,8 +255,12 @@ Workers consume through a small non-SQL protocol, wrapped by the worker SDK. The
 | `subscriptions/take (subscription, limit, lease, wait)` | returns the head event (or coalesced batch) of up to `limit` unleased keys, and locks those keys. Blocks up to `wait` |
 | `subscriptions/ack (lease)` | advances the key past the delivered events and unlocks it. Writes nothing else |
 | `subscriptions/extend (lease, duration)` | pushes the deadline out, for long runs |
-| `subscriptions/release (lease)` | unlocks without advancing |
-| lease expiry | unlocks without advancing. The next `take` redelivers and counts an attempt |
+| `subscriptions/release (lease, error)` | unlocks without advancing. With an `error`, it counts as a failed attempt |
+| lease expiry | unlocks without advancing, and counts as a failed attempt |
+
+Each call is one JSON-RPC request, POSTed to `/worker`. The `Switchboard-Caller` header names the worker, and `leased_by` shows it, so each process needs its own. Times are in seconds: `lease` and `duration` up to a day, and `wait` up to 30. `limit` goes up to 100.
+
+`take` returns `{"leases": [{lease, key, attempt, leased_until, positions, events}]}`, where `events` holds what the subscription's query selects, and `positions` where each one is in the log. `ack`, `extend` and `release` fail with code `-32001` once the lease has ended. An `ack` that arrives late still counts, unless the key has been freed already.
 
 Delivery is at-least-once: ack after the work. A worker that acks immediately gets at-most-once. To make a side effect happen at most once, the agent records its intent as an event with a `UNIQUE` constraint, for example `agent.<id>.slack_post.requested` with `UNIQUE (in_reply_to)`. Whatever performs the post subscribes to that request. A redelivered run's second insert is rejected.
 
@@ -255,6 +287,8 @@ A key that uses up `MAX ATTEMPTS` **parks**, and the layer inserts `system.key.p
 RESUME KEY call_notes '42';               -- retry from where it stopped
 SKIP EVENT call_notes '42' AT 1849302;    -- move past the poison event, then resume
 ```
+
+A key keeps queueing events while it's parked. `SKIP EVENT` takes any event that's waiting out of the queue, unless the key is leased, and `RESUME KEY` needs a key that's parked.
 
 Whether a key is parked right now is state, shown in `system.keys`. There is no "resumed" event.
 
@@ -284,27 +318,29 @@ CREATE TARGET call_notes_agent TYPE langgraph
   OPTIONS (deployment_url = 'https://call-notes.example.langgraph.app', assistant = 'call-notes');
 ```
 
-The target's name is its identity. You can swap, scale or move the workers behind it without touching a subscription. `ALTER TARGET` changes its options for every subscription that delivers to it.
+The target's name is its identity. You can swap, scale or move the workers behind it without touching a subscription. `ALTER TARGET` changes its options for every subscription that delivers to it: the ones it names, and `NULL` puts one back to its default.
+
+A target type changes by being created again with a higher `VERSION`, which has to accept the options that targets and subscriptions already set. With `IF NOT EXISTS`, a version that's already there or older is left alone, so old and new workers can connect in any order. A type or a target in use can't be dropped.
 
 ### A worker's life
 
 1. **Connect** to the layer (workers dial in), and declare its target type.
-2. **Watch the catalog.** Every DDL statement inserts a catalog event. The worker live-tails `system.subscription.*` and `system.target.*` for the targets it serves. A tail has no lease, so every instance sees every change.
+2. **Watch the catalog.** Every DDL statement inserts a catalog event. The worker tails `system.subscription.*` and `system.target.*` for the targets it serves. A tail has no lease, so every instance sees every change.
 3. **Open a tunnel per subscription** that delivers to one of its targets. A tunnel is a leased consume loop, and instances of the same target split the keys between them. On `altered`, the worker reloads; on `dropped`, it closes the tunnel.
 4. **Deliver.** For each lease: map the key to a session, run the harness with the lease token, then ack.
 
 ```python
-async for sub in layer.watch_subscriptions(serving=my_targets):
-    tunnels.open(sub, lambda lease: deliver(sub, lease))
-
 async def deliver(sub, lease):
     session = sessions.get(sub.name, lease.key) or codex.start_thread()      # worker-local state
-    await codex.run(session, sub.options.prompt, lease.events,
-                    cwd=sub.target.options.repo_path,
-                    mcp={"event-layer": layer.mcp(token=lease.token)})
+    await codex.run(session, sub.options["prompt"], lease.events,
+                    cwd=sub.target.options["repo_path"],
+                    mcp={"switchboard": layer.mcp(token=lease.token)})
     sessions.put(sub.name, lease.key, session.id)
-    await lease.ack()
+
+await serve(layer, deliver, type="codex")
 ```
+
+`serve` is the SDK's, and does steps 2 and 3. When `deliver` returns, the SDK acks. When it raises, that's a failed attempt, with the exception as its `error`. The lease is extended for as long as `deliver` runs. If it's lost anyway, `deliver` is cancelled, because another worker may have the key. A worker that's stopped gives its keys back, which isn't a failed attempt.
 
 | target type | session per key | one delivery |
 | --- | --- | --- |
@@ -312,12 +348,14 @@ async def deliver(sub, lease):
 | `claude` | a Claude Agent SDK session, resumed by id | one query, using the target's tool settings |
 | `langgraph` | thread `uuid5(subscription, key)`, created if missing | a run on `assistant`, with `multitask_strategy: "enqueue"` |
 
+- **`input_map` is a template of a LangGraph run's input.** `"$*"` stands for all of the delivery's events, and `"$name"` for a column of the newest one. Anything else is itself. Without an `input_map`, the input is `{"events": [...]}`.
 - **Sessions are worker state.** Where the harness accepts a caller-chosen id, the id is derived and nothing is stored. The key's lease guarantees that only one worker ever starts a session for a key.
 - **There's no result event.** What matters about a run, the agent writes itself as its own events, and they carry `_in_response_to`. Chaining subscribes to those, or to world facts such as the PR push arriving from the attached GitHub server.
 
 ```sql
 -- Codex, while fixing the check:
-INSERT INTO agent.ci_fixer.fix_pushed (repo, number, sha, summary) VALUES (…);
+INSERT INTO agent.ci_fixer.fix_pushed (repo, number, sha, summary)
+VALUES ('langchain-ai/langgraph', 9945, 'c0ffee1', 'Pinned the fixture that raced.');
 
 -- Claude reviews every fix
 CREATE SUBSCRIPTION review_fixes AS
@@ -327,7 +365,7 @@ CREATE SUBSCRIPTION review_fixes AS
   WITH (prompt = 'Review this fix. Blocking issues only.');
 ```
 
-- **Availability:** `SHOW TARGETS` lists each target with its type, the workers serving it, and its backlog. A target with no live workers just builds a backlog.
+- **Availability:** `SHOW TARGETS` lists each target with its type, the workers serving it, and its backlog. A target with no live workers just builds a backlog. `workers_online` counts the workers that took or extended a lease for it, or asked for one, in the last minute.
 
 ## Projections
 
@@ -404,10 +442,12 @@ CREATE EVENT system.key.parked VERSION 1 (
 
 | view | one row per | adds |
 | --- | --- | --- |
-| `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.targets` also has `workers_online` and `backlog` |
+| `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `error`, and `system.targets` has `workers_online` and `backlog` |
 | `system.projections` | projection | `position, lag, status, error` |
 | `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap` |
 | `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, status` (`idle`, `leased`, `parked`) |
+
+`position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.
 
 Workers write no events of their own. The worker protocol changes only lease state, which `system.keys` shows.
 

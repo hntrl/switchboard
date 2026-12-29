@@ -111,9 +111,11 @@ impl Store {
         let mut writer = Writer::begin(client.transaction().await?, caller).await?;
         let folded = self.catalog.current(&writer.tx).await?;
         let attachment = folded.catalog.attach(statement, offers)?;
-        for statement in &attachment.events {
-            let change = folded.catalog.check(statement)?;
-            define(&mut writer, &folded, statement, &change).await?;
+        let changes = attachment.events.iter().map(|s| folded.catalog.check(s));
+        let changes = changes.collect::<Result<Vec<_>, _>>()?;
+        folded.catalog.keeps_subscriptions(&changes)?;
+        for (statement, change) in attachment.events.iter().zip(&changes) {
+            define(&mut writer, &folded, statement, change).await?;
         }
         let server = attachment.server;
         let position = record(&mut writer, statement, &Change::Attached(server.clone())).await?;

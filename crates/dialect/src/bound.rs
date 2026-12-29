@@ -42,21 +42,109 @@ pub enum Relation {
         reads: Vec<Read>,
         columns: Vec<String>,
     },
-    /// `system.mcp_servers`: one row per listener.
-    McpServers,
+    View {
+        view: View,
+        /// What the catalog says: a row of the view's leading columns for each resource. The
+        /// store has the others, and every column of `system.mcp_servers` and `system.keys`.
+        rows: Vec<Vec<Const>>,
+    },
 }
 
-/// The view's name, and its columns.
-pub const MCP_SERVERS: &str = "system.mcp_servers";
-pub const MCP_SERVERS_COLUMNS: [(&str, Type); 7] = [
-    ("server", Type::Text),
-    ("event", Type::Text),
-    ("cursor", Type::Text),
-    ("last_append", Type::Timestamptz),
-    ("status", Type::Text),
-    ("error", Type::Text),
-    ("last_gap", Type::Timestamptz),
-];
+/// A read-only `system.*` view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// One row per listener.
+    McpServers,
+    TargetTypes,
+    Targets,
+    Subscriptions,
+    /// One row per key of each subscription.
+    Keys,
+}
+
+const TEXTS: Type = Type::Array(crate::types::Scalar::Text);
+
+impl View {
+    pub const ALL: [Self; 5] = [
+        Self::McpServers,
+        Self::TargetTypes,
+        Self::Targets,
+        Self::Subscriptions,
+        Self::Keys,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::McpServers => "system.mcp_servers",
+            Self::TargetTypes => "system.target_types",
+            Self::Targets => "system.targets",
+            Self::Subscriptions => "system.subscriptions",
+            Self::Keys => "system.keys",
+        }
+    }
+
+    pub fn columns(self) -> &'static [(&'static str, Type)] {
+        match self {
+            Self::McpServers => &[
+                ("server", Type::Text),
+                ("event", Type::Text),
+                ("cursor", Type::Text),
+                ("last_append", Type::Timestamptz),
+                ("status", Type::Text),
+                ("error", Type::Text),
+                ("last_gap", Type::Timestamptz),
+            ],
+            Self::TargetTypes => &[
+                ("name", Type::Text),
+                ("version", Type::Int),
+                ("definition", Type::Text),
+            ],
+            Self::Targets => &[
+                ("name", Type::Text),
+                ("type", Type::Text),
+                ("options", Type::Jsonb),
+                ("subscriptions", TEXTS),
+                ("workers_online", Type::BigInt),
+                ("backlog", Type::BigInt),
+            ],
+            Self::Subscriptions => &[
+                ("name", Type::Text),
+                ("query", Type::Text),
+                ("partition_by", TEXTS),
+                ("coalesce_after", Type::Interval),
+                ("max_attempts", Type::Int),
+                ("deliver_to", Type::Text),
+                ("options", Type::Jsonb),
+                ("error", Type::Text),
+            ],
+            Self::Keys => &[
+                ("subscription", Type::Text),
+                ("key", Type::Text),
+                ("position", Type::BigInt),
+                ("lag", Type::BigInt),
+                ("leased_by", Type::Text),
+                ("leased_until", Type::Timestamptz),
+                ("attempts", Type::Int),
+                ("status", Type::Text),
+            ],
+        }
+    }
+
+    /// The leading columns that name a row.
+    pub fn key(self) -> &'static [(&'static str, Type)] {
+        match self {
+            Self::McpServers | Self::Keys => &self.columns()[..2],
+            _ => &self.columns()[..1],
+        }
+    }
+}
+
+/// A subscription's query, and the parts of its key.
+#[derive(Debug, Clone)]
+pub struct Subscription {
+    pub query: Select,
+    pub key: Vec<Expr>,
+}
 
 /// An event type read at one version: events written at it, and earlier ones upcast to it.
 #[derive(Debug, Clone)]

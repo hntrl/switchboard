@@ -1,0 +1,197 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: "format!(\"{statements:#?}\")"
+input_file: crates/dialect/tests/inputs/ast/delivery.sql
+---
+[
+    CreateTargetType {
+        if_not_exists: true,
+        target_type: TargetType {
+            name: `codex`,
+            version: 1,
+            target_options: [
+                OptionDef {
+                    name: `repo_path`,
+                    ty: Text,
+                    not_null: true,
+                    default: None,
+                },
+                OptionDef {
+                    name: `sandbox`,
+                    ty: Text,
+                    not_null: false,
+                    default: Some(
+                        Literal(
+                            String(
+                                "workspace-write",
+                            ),
+                        ),
+                    ),
+                },
+            ],
+            subscription_options: [
+                OptionDef {
+                    name: `prompt`,
+                    ty: Text,
+                    not_null: true,
+                    default: None,
+                },
+            ],
+        },
+    },
+    CreateTarget {
+        target: `fixer`,
+        ty: `codex`,
+        options: [
+            (
+                `repo_path`,
+                Literal(
+                    String(
+                        "/workspace",
+                    ),
+                ),
+            ),
+        ],
+    },
+    AlterTarget {
+        target: `fixer`,
+        options: [
+            (
+                `sandbox`,
+                Literal(
+                    Null,
+                ),
+            ),
+        ],
+    },
+    CreateSubscription(
+        Subscription {
+            name: `fix_ci`,
+            query: Select {
+                items: [
+                    Wildcard,
+                ],
+                from: [
+                    Event {
+                        name: `github.check.failed`,
+                        version: None,
+                    },
+                ],
+                alias: None,
+                filter: Some(
+                    Binary {
+                        op: Eq,
+                        left: Column {
+                            qualifier: None,
+                            name: `repo`,
+                        },
+                        right: Literal(
+                            String(
+                                "a/b",
+                            ),
+                        ),
+                    },
+                ),
+                order_by: [],
+                limit: None,
+            },
+            partition_by: [
+                `repo`,
+                `number`,
+            ],
+            coalesce_after: Some(
+                120,
+            ),
+            max_attempts: 5,
+            deliver_to: `fixer`,
+            options: [
+                (
+                    `prompt`,
+                    Literal(
+                        String(
+                            "Fix it.",
+                        ),
+                    ),
+                ),
+            ],
+            from_position: Some(
+                12,
+            ),
+        },
+    ),
+    AlterSubscription(
+        Subscription {
+            name: `fix_ci`,
+            query: Select {
+                items: [
+                    Wildcard,
+                ],
+                from: [
+                    Log,
+                ],
+                alias: None,
+                filter: None,
+                order_by: [],
+                limit: None,
+            },
+            partition_by: [],
+            coalesce_after: None,
+            max_attempts: 3,
+            deliver_to: `fixer`,
+            options: [],
+            from_position: None,
+        },
+    ),
+    ResumeKey {
+        subscription: `fix_ci`,
+        key: "[\"a/b\", 7]",
+    },
+    SkipEvent {
+        subscription: `fix_ci`,
+        key: "",
+        position: 1849302,
+    },
+    Select(
+        Select {
+            items: [
+                Wildcard,
+            ],
+            from: [
+                Event {
+                    name: `system.targets`,
+                    version: None,
+                },
+            ],
+            alias: None,
+            filter: None,
+            order_by: [],
+            limit: None,
+        },
+    ),
+    Select(
+        Select {
+            items: [
+                Wildcard,
+            ],
+            from: [
+                Event {
+                    name: `system.target_types`,
+                    version: None,
+                },
+            ],
+            alias: None,
+            filter: None,
+            order_by: [],
+            limit: None,
+        },
+    ),
+    DropSubscription {
+        subscription: `fix_ci`,
+    },
+    DropTarget {
+        target: `fixer`,
+    },
+    DropTargetType {
+        target_type: `codex`,
+    },
+]

@@ -55,7 +55,9 @@ async fn main() -> Result<()> {
         tokens,
         public_url: args.public_url,
     };
-    let listeners = Arc::new(Listeners::new(Arc::new(store), config));
+    let store = Arc::new(store);
+    tokio::spawn(switchboard_server::expire_leases(store.clone()));
+    let listeners = Arc::new(Listeners::new(store, config));
     tokio::spawn(listeners.clone().run());
     let stopping = CancellationToken::new();
     let router = switchboard_server::router(listeners, args.allowed_hosts, stopping.clone());

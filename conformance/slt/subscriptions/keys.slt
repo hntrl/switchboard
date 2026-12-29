@@ -1,0 +1,94 @@
+# What each key has waiting, before any worker takes from it.
+
+statement ok
+CREATE EVENT job.queued VERSION 1 (repo TEXT, number INT, note TEXT);
+CREATE TARGET TYPE worker VERSION 1;
+CREATE TARGET pool TYPE worker
+
+# Positions 4 to 6.
+statement count 3
+INSERT INTO job.queued (repo, number) VALUES ('a', 1), ('b', 1), ('a', 2)
+
+statement ok
+CREATE SUBSCRIPTION now AS SELECT * FROM job.queued PARTITION BY repo DELIVER TO pool;
+CREATE SUBSCRIPTION all_of_it AS SELECT * FROM job.queued
+  PARTITION BY repo, number FROM POSITION 0 DELIVER TO pool;
+CREATE SUBSCRIPTION middle AS SELECT * FROM job.queued FROM POSITION 5 DELIVER TO pool
+
+# Positions 10 to 12.
+statement count 3
+INSERT INTO job.queued (repo, number) VALUES ('a', 1), (NULL, NULL), ('b', 7)
+
+query TTTT
+SELECT subscription, key, lag, status FROM system.keys
+----
+all_of_it ["a", 1] 2 idle
+all_of_it ["a", 2] 1 idle
+all_of_it ["b", 1] 1 idle
+all_of_it ["b", 7] 1 idle
+all_of_it [null, null] 1 idle
+middle (empty) 5 idle
+now (empty) 1 idle
+now a 1 idle
+now b 1 idle
+
+query TT
+SELECT name, backlog FROM system.targets
+----
+pool 14
+
+statement error isn't parked
+RESUME KEY middle ''
+
+statement error has no key 'c'
+SKIP EVENT now 'c' AT 10
+
+statement error isn't waiting for the key 'a'
+SKIP EVENT now 'a' AT 12
+
+statement ok
+SKIP EVENT now 'a' AT 10
+
+query TTT
+SELECT key, position, lag FROM system.keys WHERE subscription = 'now'
+----
+(empty) 0 1
+a 10 0
+b 0 1
+
+# A new WHERE is applied from where each key is.
+statement ok
+ALTER SUBSCRIPTION middle AS SELECT * FROM job.queued WHERE number = 1 DELIVER TO pool
+
+statement count 2
+INSERT INTO job.queued (repo, number) VALUES ('c', 1), ('c', 2)
+
+query TT
+SELECT key, lag FROM system.keys WHERE subscription = 'middle'
+----
+(empty) 3
+
+# An event the query fails on stops the subscription until it's altered.
+statement ok
+CREATE SUBSCRIPTION casts AS SELECT * FROM job.queued WHERE note::INT > 0 DELIVER TO pool
+
+statement count 1
+INSERT INTO job.queued (note) VALUES ('many')
+
+query TT
+SELECT name, error FROM system.subscriptions WHERE error IS NOT NULL
+----
+casts invalid input syntax for type integer: "many"
+
+statement ok
+ALTER SUBSCRIPTION casts AS SELECT * FROM job.queued WHERE note = 'many' DELIVER TO pool
+
+query TT
+SELECT lag, status FROM system.keys WHERE subscription = 'casts'
+----
+1 idle
+
+query T
+SELECT error FROM system.subscriptions WHERE name = 'casts'
+----
+NULL

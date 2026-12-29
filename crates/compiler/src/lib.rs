@@ -2,15 +2,16 @@
 //! everything here is built from `switchboard_dialect::bound`, and [`literal`] and
 //! [`quoted`] are the only ways text gets in.
 //!
-//! The SQL runs against the store's `events` and `mcp_listeners` tables and expects its
-//! session's `TimeZone` to be UTC.
+//! The SQL runs against the store's tables and expects its session's `TimeZone` to be UTC.
 
+mod delivery;
 mod expr;
 
-use switchboard_dialect::bound::{Expr, MCP_SERVERS_COLUMNS, PAYLOAD, Read, Relation, Select};
+use switchboard_dialect::bound::{Expr, PAYLOAD, Read, Relation, Select};
 use switchboard_dialect::catalog::{Column, EventType, Version};
 use switchboard_dialect::types::{Scalar, Type};
 
+pub use delivery::{deliver, reroute, route};
 use expr::{expr, sort_key};
 
 /// The system columns of the `events` table, under the names the dialect gives them.
@@ -25,7 +26,6 @@ const SYSTEM_NAMES: &str = "_position, _event, _version, _id, _occurred_at, _rec
 
 /// Each output comes back as one `jsonb` column, in order. At most `max_rows` rows.
 pub fn select(select: &Select, max_rows: u64) -> String {
-    let outputs: Vec<String> = select.outputs.iter().map(|o| output(&o.expr)).collect();
     let filter = match &select.filter {
         Some(filter) => format!(" WHERE {}", expr(filter)),
         None => String::new(),
@@ -42,10 +42,15 @@ pub fn select(select: &Select, max_rows: u64) -> String {
     let limit = select.limit.map_or(max_rows, |limit| limit.min(max_rows));
     format!(
         "SELECT {} FROM ({}) AS e{filter} ORDER BY {} LIMIT {limit}",
-        outputs.join(", "),
+        outputs(select),
         relation(&select.relation),
         order_by.join(", "),
     )
+}
+
+fn outputs(select: &Select) -> String {
+    let outputs: Vec<String> = select.outputs.iter().map(|o| output(&o.expr)).collect();
+    outputs.join(", ")
 }
 
 /// An output value as JSON, spelled the way `Const::to_json` spells it in `data`.
@@ -66,10 +71,7 @@ fn relation(relation: &Relation) -> String {
             let reads: Vec<String> = reads.iter().map(|read| events(read, columns)).collect();
             reads.join(" UNION ALL ")
         }
-        Relation::McpServers => {
-            let columns = MCP_SERVERS_COLUMNS.map(|(name, _)| quoted(name));
-            format!("SELECT {} FROM mcp_listeners", columns.join(", "))
-        }
+        Relation::View { view, rows } => delivery::view(*view, rows),
     }
 }
 

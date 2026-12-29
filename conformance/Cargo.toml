@@ -26,6 +26,7 @@ tokio-util.workspace = true
 base64.workspace = true
 fastrand.workspace = true
 futures-util.workspace = true
+jiff.workspace = true
 libtest-mimic.workspace = true
 ring.workspace = true
 switchboard-dialect.workspace = true

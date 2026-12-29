@@ -84,7 +84,7 @@ CREATE TABLE notes (body TEXT)
 hint: the log holds events: use `CREATE EVENT`
 
 CREATE SUBSCRIPTION s AS SELECT * FROM log
-=> error: 1:1: `CREATE SUBSCRIPTION` isn't supported yet
+=> error: expected DELIVER TO and a target, found the end
 
 UPDATE log SET data = NULL
 => error: 1:1: `UPDATE` isn't supported: the log is append-only
@@ -95,4 +95,4 @@ DELETE FROM log
 hint: insert an event that records the change
 
 EXPLAIN SELECT 1
-=> error: 1:1: expected CREATE EVENT, ALTER EVENT, DROP EVENT, ATTACH MCP SERVER, INSERT or SELECT, found `EXPLAIN`
+=> error: 1:1: expected CREATE, ALTER, DROP, ATTACH, DETACH, RESUME KEY, SKIP EVENT, SHOW, INSERT or SELECT, found `EXPLAIN`

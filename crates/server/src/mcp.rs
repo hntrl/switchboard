@@ -20,14 +20,7 @@ use serde_json::{Value, json};
 use switchboard_mcp_events::{Listeners, rpc, surface};
 use tokio_util::sync::CancellationToken;
 
-use crate::sql;
-
-/// Names the caller, recorded as `_appended_by`. It's taken on trust.
-const CALLER_HEADER: &str = "switchboard-caller";
-
-/// The caller when the header doesn't say. Requests stand alone, so the client's own name,
-/// sent once on connect, isn't known here.
-const ANONYMOUS: &str = "anonymous";
+use crate::{ANONYMOUS, sql};
 
 /// How to write the dialect, sent to every client that connects.
 const SKILL: &str = include_str!("../../../skills/switchboard/SKILL.md");
@@ -66,9 +59,10 @@ struct RunStatement {
 #[tool_router]
 impl Tools {
     /// Run Switchboard SQL against the event log: CREATE / ALTER / DROP EVENT, INSERT,
-    /// SELECT, and ATTACH / ALTER / DETACH MCP SERVER. It's a small dialect, not Postgres; the server's instructions describe it.
-    /// Statements run in order, each on its own, and stop at the first error. Returns one
-    /// result per statement.
+    /// SELECT, ATTACH / ALTER / DETACH MCP SERVER, CREATE / ALTER / DROP SUBSCRIPTION and
+    /// TARGET, RESUME KEY, SKIP EVENT and SHOW. It's a small dialect, not Postgres; the
+    /// server's instructions describe it. Statements run in order, each on its own, and stop
+    /// at the first error. Returns one result per statement.
     #[tool]
     async fn switchboard_run_statement(
         &self,
@@ -193,9 +187,6 @@ fn caller(context: &RequestContext<RoleServer>) -> String {
     context
         .extensions
         .get::<Parts>()
-        .and_then(|parts| parts.headers.get(CALLER_HEADER))
-        .and_then(|value| value.to_str().ok())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(ANONYMOUS)
+        .map_or(ANONYMOUS, |parts| crate::caller(&parts.headers))
         .to_owned()
 }

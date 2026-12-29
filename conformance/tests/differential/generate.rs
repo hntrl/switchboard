@@ -1,5 +1,7 @@
 //! Generates statements over a handful of event types, nearly all of them valid.
 
+use std::collections::BTreeMap;
+
 use fastrand::Rng;
 
 const EVENTS: [&str; 5] = ["a.x", "a.y", "a.z.w", "b.x", "b.y"];
@@ -34,6 +36,9 @@ pub struct Generator {
     events: Vec<EventType>,
     /// What the statement just generated does to them, if it runs.
     next: Option<Vec<EventType>>,
+    /// Each subscription's key.
+    subscriptions: BTreeMap<&'static str, String>,
+    next_subscription: Option<(&'static str, Option<String>)>,
 }
 
 /// What an expression can use.
@@ -50,6 +55,8 @@ impl Generator {
             rng: Rng::with_seed(seed),
             events: Vec::new(),
             next: None,
+            subscriptions: BTreeMap::new(),
+            next_subscription: None,
         }
     }
 
@@ -62,10 +69,16 @@ impl Generator {
         if let Some(events) = self.next.take() {
             self.events = events;
         }
+        match self.next_subscription.take() {
+            Some((name, Some(key))) => drop(self.subscriptions.insert(name, key)),
+            Some((name, None)) => drop(self.subscriptions.remove(name)),
+            None => {}
+        }
     }
 
     pub fn statement(&mut self) -> String {
         self.next = None;
+        self.next_subscription = None;
         let live: Vec<EventType> = self.events.iter().filter(|e| !e.dropped).cloned().collect();
         match self.rng.u32(0..100) {
             _ if live.len() < 2 => self.create(),
@@ -82,12 +95,80 @@ impl Generator {
                 });
                 format!("DROP EVENT {}", event.name)
             }
-            20..55 => {
+            20..32 => self.delivery(&live),
+            32..60 => {
                 let event = self.pick(&live);
                 self.insert(&event)
             }
             _ => self.select(&live),
         }
+    }
+
+    fn delivery(&mut self, live: &[EventType]) -> String {
+        let name = self.pick(&["s0", "s1"]);
+        match self.rng.u32(0..12) {
+            0 => format!(
+                "CREATE TARGET TYPE IF NOT EXISTS worker VERSION {} \
+                 TARGET OPTIONS (n INT DEFAULT 1) SUBSCRIPTION OPTIONS (prompt TEXT)",
+                self.rng.u32(1..4)
+            ),
+            1 => "CREATE TARGET t TYPE worker OPTIONS (n = 2)".to_owned(),
+            2 => format!("ALTER TARGET t OPTIONS (n = {})", self.pick(&["NULL", "3"])),
+            3 if self.chance(50) => {
+                self.next_subscription = Some((name, None));
+                format!("DROP SUBSCRIPTION {name}")
+            }
+            3 | 4 => {
+                let key = self.pick(&["", "a", "12", "0", "true", "[null, null]"]);
+                format!("SKIP EVENT {name} '{key}' AT {}", self.rng.u32(1..40))
+            }
+            5..8 => {
+                let view = self.pick(&["keys", "targets", "subscriptions", "target_types"]);
+                format!("SELECT * FROM system.{view}")
+            }
+            _ => self.subscription(name, live),
+        }
+    }
+
+    /// Creates the subscription `name`, or alters it if it's there.
+    fn subscription(&mut self, name: &'static str, live: &[EventType]) -> String {
+        let (from, columns) = self.from(live);
+        let scope = Scope {
+            columns: &columns,
+            safe: true,
+        };
+        let expr = self.expr("TEXT", scope, 2);
+        let filter = if self.chance(60) {
+            format!(" WHERE {}", self.condition(scope, 2))
+        } else {
+            String::new()
+        };
+        let query = format!("SELECT *, {expr} AS o FROM {from}{filter}");
+        let (verb, key, start) = if let Some(key) = self.subscriptions.get(name) {
+            ("ALTER", key.clone(), String::new())
+        } else {
+            // A DOUBLE PRECISION key's text is Postgres's business.
+            let mut keys: Vec<&str> = columns
+                .iter()
+                .filter(|(_, ty)| !matches!(*ty, "JSONB" | "TEXT[]" | "DOUBLE PRECISION"))
+                .map(|(name, _)| *name)
+                .collect();
+            keys.extend(["o", "_event"]);
+            self.rng.shuffle(&mut keys);
+            keys.truncate(self.rng.usize(0..=2));
+            let key = match &keys[..] {
+                [] => String::new(),
+                keys => format!(" PARTITION BY {}", keys.join(", ")),
+            };
+            let start = if self.chance(70) {
+                format!(" FROM POSITION {}", self.rng.u32(0..20))
+            } else {
+                String::new()
+            };
+            ("CREATE", key, start)
+        };
+        self.next_subscription = Some((name, Some(key.clone())));
+        format!("{verb} SUBSCRIPTION {name} AS {query}{key}{start} DELIVER TO t")
     }
 
     fn pick<T: Clone>(&mut self, from: &[T]) -> T {

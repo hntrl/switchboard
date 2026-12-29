@@ -7,8 +7,10 @@
 mod catalog;
 mod error;
 pub mod events;
+mod leases;
 mod listeners;
 mod statements;
+mod subscriptions;
 
 use std::sync::Arc;
 
@@ -19,6 +21,7 @@ use tokio_postgres::{Config, NoTls};
 
 pub use error::{Error, Result};
 pub use events::Appended;
+pub use leases::Lease;
 pub use listeners::{Arrival, Batch, Listener, Status};
 pub use statements::{MAX_ROWS, Outcome};
 
@@ -30,6 +33,8 @@ pub struct Store {
     catalog: catalog::Cache,
     /// The last position this process appended.
     appended: watch::Sender<i64>,
+    /// Changes when a key may have become free.
+    freed: watch::Sender<()>,
 }
 
 impl Store {
@@ -51,10 +56,12 @@ impl Store {
             pool,
             catalog: catalog::Cache::default(),
             appended: watch::Sender::new(0),
+            freed: watch::Sender::new(()),
         };
         let mut client = store.connection().await?;
         events::create_table(&mut client).await?;
         listeners::create_table(&mut client).await?;
+        subscriptions::create_tables(&mut client).await?;
         Ok(store)
     }
 
@@ -67,6 +74,15 @@ impl Store {
     /// Wakes when this process appends to the log.
     pub fn appended(&self) -> watch::Receiver<i64> {
         self.appended.subscribe()
+    }
+
+    /// Wakes when this process frees a key.
+    pub fn freed(&self) -> watch::Receiver<()> {
+        self.freed.subscribe()
+    }
+
+    fn wake(&self) {
+        self.freed.send_replace(());
     }
 
     async fn commit(&self, writer: events::Writer<'_>) -> Result<()> {

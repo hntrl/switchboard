@@ -63,6 +63,16 @@ pub fn to_json(outcome: &Outcome) -> Value {
             events,
             position,
         } => json!({ "mcp_server": server, "events": events, "_position": position }),
+        Outcome::Defined {
+            resource,
+            name,
+            position,
+        } => json!({ *resource: name, "_position": position }),
+        Outcome::Key {
+            subscription,
+            key,
+            next,
+        } => json!({ "subscription": subscription, "key": key, "next": next }),
         Outcome::Inserted(appended) => {
             let inserted: Vec<Value> = appended
                 .iter()

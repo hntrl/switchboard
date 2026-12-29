@@ -64,7 +64,7 @@ pub fn sort_key(bound: &Expr) -> String {
     }
 }
 
-fn constant(value: &Const, ty: Type) -> String {
+pub fn constant(value: &Const, ty: Type) -> String {
     let text = match value {
         Const::Null => "NULL".to_owned(),
         Const::Bool(value) => value.to_string(),
@@ -72,12 +72,17 @@ fn constant(value: &Const, ty: Type) -> String {
         Const::Double(value) => literal(&format!("{value:?}")),
         Const::Text(value) => literal(value),
         Const::Json(value) => literal(&value.to_string()),
-        Const::Timestamptz(_) | Const::Interval(_) | Const::Array(_) => {
-            match value.to_json().expect("not NULL") {
-                serde_json::Value::String(text) => literal(&text),
-                other => unreachable!("{ty} constants are written as strings, got {other}"),
-            }
+        Const::Array(items) => {
+            let Type::Array(item) = ty else {
+                unreachable!("an array isn't {ty}");
+            };
+            let items: Vec<String> = items.iter().map(|v| constant(v, item.into())).collect();
+            format!("ARRAY[{}]", items.join(", "))
         }
+        Const::Timestamptz(_) | Const::Interval(_) => match value.to_json().expect("not NULL") {
+            serde_json::Value::String(text) => literal(&text),
+            other => unreachable!("{ty} constants are written as strings, got {other}"),
+        },
     };
     // `->` picks its key or index form by type, so constants always say theirs.
     format!("{text}::{}", type_name(ty))

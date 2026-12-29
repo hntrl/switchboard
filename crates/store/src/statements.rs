@@ -4,9 +4,9 @@ use serde_json::{Map, Value};
 use switchboard_compiler as compiler;
 use switchboard_dialect::ast::{self, Statement};
 use switchboard_dialect::catalog::{Change, EventType, Version};
-use switchboard_dialect::{Diagnostic, bind, event_name};
-use tokio_postgres::IsolationLevel;
+use switchboard_dialect::{Diagnostic, bind, bound, event_name};
 use tokio_postgres::error::SqlState;
+use tokio_postgres::{IsolationLevel, Row};
 
 use crate::Store;
 use crate::catalog::{self, Folded};
@@ -32,6 +32,21 @@ pub enum Outcome {
         events: Vec<String>,
         position: i64,
     },
+    /// A target type, a target or a subscription was created, altered or dropped.
+    Defined {
+        /// `target_type`, `target` or `subscription`.
+        resource: &'static str,
+        name: String,
+        /// `None` if `IF NOT EXISTS` left it alone.
+        position: Option<i64>,
+    },
+    /// A key was resumed.
+    Key {
+        subscription: String,
+        key: String,
+        /// The event it delivers next.
+        next: Option<i64>,
+    },
     Inserted(Vec<Appended>),
     Rows {
         rows: Vec<Map<String, Value>>,
@@ -49,6 +64,17 @@ impl Store {
             Statement::CreateEvent { .. }
             | Statement::AddVersion { .. }
             | Statement::DropEvent { .. } => self.change(caller, statement).await,
+            Statement::CreateTargetType { .. }
+            | Statement::DropTargetType { .. }
+            | Statement::CreateTarget { .. }
+            | Statement::AlterTarget { .. }
+            | Statement::DropTarget { .. }
+            | Statement::CreateSubscription(_)
+            | Statement::AlterSubscription(_)
+            | Statement::DropSubscription { .. } => self.define(caller, statement).await,
+            Statement::ResumeKey { .. } | Statement::SkipEvent { .. } => {
+                self.recover(statement).await
+            }
             Statement::DetachMcpServer { .. } => self.detach(caller, statement).await,
             Statement::AttachMcpServer { server, .. } | Statement::RefreshMcpServer { server } => {
                 Err(Error::Rejected(Diagnostic::new(
@@ -60,6 +86,7 @@ impl Store {
     }
 
     async fn select(&self, select: &ast::Select) -> Result<Outcome> {
+        self.route_for(select).await?;
         let mut client = self.connection().await?;
         // One snapshot, so the catalog matches the events it describes.
         let tx = client
@@ -73,15 +100,7 @@ impl Store {
         let found = tx
             .query(&compiler::select(&bound, MAX_ROWS + 1), &[])
             .await?;
-        let mut rows = Vec::with_capacity(found.len());
-        for row in found {
-            let mut values = Map::new();
-            for (n, output) in bound.outputs.iter().enumerate() {
-                let value: Option<Value> = row.try_get(n)?;
-                values.insert(output.name.clone(), value.unwrap_or_default());
-            }
-            rows.push(values);
-        }
+        let mut rows = rows(&bound, &found)?;
         let truncated = rows.len() as u64 > MAX_ROWS;
         if truncated {
             rows.pop();
@@ -138,6 +157,19 @@ impl Store {
     }
 }
 
+/// What `select` found, by output name.
+pub(crate) fn rows(select: &bound::Select, found: &[Row]) -> Result<Vec<Map<String, Value>>> {
+    let row = |row: &Row| {
+        let outputs = select.outputs.iter().enumerate();
+        let value = |(n, output): (usize, &bound::Output)| {
+            let value: Option<Value> = row.try_get(n)?;
+            Ok((output.name.clone(), value.unwrap_or_default()))
+        };
+        outputs.map(value).collect()
+    };
+    found.iter().map(row).collect()
+}
+
 /// Makes an event type's change to the indexes, and records it.
 pub(crate) async fn define<'c>(
     writer: &mut Writer<'_>,
@@ -160,7 +192,7 @@ pub(crate) async fn define<'c>(
             drop_indexes(writer, folded, &event.name).await?;
             event
         }
-        Change::Attached(_) | Change::Detached(_) => unreachable!("not an event type's change"),
+        _ => unreachable!("not an event type's change"),
     };
     let position = record(writer, statement, change).await?;
     Ok((event, position))

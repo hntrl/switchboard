@@ -6,8 +6,8 @@ use serde_json::{Map, Value as Json};
 
 use crate::ast::{self, BinaryOp, Function, InsertValue, Literal, SelectItem, Source};
 use crate::bound::{
-    Expr, ExprKind, Insert, MCP_SERVERS, MCP_SERVERS_COLUMNS, OrderBy, Output, PAYLOAD, Read,
-    Relation, Row, SYSTEM_COLUMNS, Select,
+    Expr, ExprKind, Insert, OrderBy, Output, PAYLOAD, Read, Relation, Row, SYSTEM_COLUMNS, Select,
+    Subscription, View,
 };
 use crate::catalog::{Catalog, Column, Version, writable};
 use crate::diagnostic::{Diagnostic, Location, Result};
@@ -265,6 +265,44 @@ impl Scope {
 }
 
 pub fn select(catalog: &Catalog, select: &ast::Select) -> Result<Select> {
+    scoped(catalog, select).map(|(select, _)| select)
+}
+
+/// Binds a subscription's query, with the columns of its key. As in ORDER BY, a name is an
+/// output first, then a column.
+pub fn subscription(
+    catalog: &Catalog,
+    query: &ast::Select,
+    partition_by: &[ast::Name],
+) -> Result<Subscription> {
+    let (query, scope) = scoped(catalog, query)?;
+    if let Relation::View { view, .. } = query.relation {
+        return Err(Diagnostic::new(
+            format!(
+                "a subscription reads events, and `{}` is a view",
+                view.name()
+            ),
+            None,
+        ));
+    }
+    let key = partition_by.iter().map(|name| {
+        let expr = match query.outputs.iter().find(|o| o.name == name.value) {
+            Some(output) => output.expr.clone(),
+            None => scope.column(None, name)?,
+        };
+        if !expr.ty.is_ordered() {
+            return Err(Diagnostic::new(
+                format!("PARTITION BY can't use `{name}`: it's {}", expr.ty),
+                name.at,
+            ));
+        }
+        Ok(expr)
+    });
+    let key = key.collect::<Result<_>>()?;
+    Ok(Subscription { query, key })
+}
+
+fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
     let (relation, mut scope) = from(catalog, &select.from)?;
     if let Some(alias) = &select.alias {
         scope.alias = Some(alias.value.clone());
@@ -294,7 +332,7 @@ pub fn select(catalog: &Catalog, select: &ast::Select) -> Result<Select> {
         })
         .collect::<Result<Vec<_>>>()?;
     let key: &[(&str, Type)] = match relation {
-        Relation::McpServers => &MCP_SERVERS_COLUMNS[..2],
+        Relation::View { view, .. } => view.key(),
         Relation::Log | Relation::Events { .. } => &SYSTEM_COLUMNS[..1],
     };
     order_by.extend(key.iter().map(|(name, ty)| OrderBy {
@@ -302,13 +340,14 @@ pub fn select(catalog: &Catalog, select: &ast::Select) -> Result<Select> {
         descending: false,
         nulls_first: false,
     }));
-    Ok(Select {
+    let select = Select {
         relation,
         outputs,
         filter,
         order_by,
         limit: select.limit,
-    })
+    };
+    Ok((select, scope))
 }
 
 /// As in Postgres, a bare name in ORDER BY is an output first, then a column.
@@ -404,9 +443,9 @@ fn from(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Scope)> {
             version: None,
         },
     ] = sources
-        && name.value == MCP_SERVERS
+        && let Some(view) = View::ALL.into_iter().find(|v| v.name() == name.value)
     {
-        let columns = MCP_SERVERS_COLUMNS.iter().map(|(name, ty)| ScopeColumn {
+        let columns = view.columns().iter().map(|(name, ty)| ScopeColumn {
             name: (*name).to_owned(),
             key: (*name).to_owned(),
             ty: *ty,
@@ -415,7 +454,8 @@ fn from(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Scope)> {
             alias: None,
             columns: columns.collect(),
         };
-        return Ok((Relation::McpServers, scope));
+        let rows = catalog.rows(view);
+        return Ok((Relation::View { view, rows }, scope));
     }
     let mut reads: BTreeMap<String, Read> = BTreeMap::new();
     for source in sources {
@@ -690,7 +730,7 @@ fn missing(column: &str, at: Option<Location>) -> Diagnostic {
 }
 
 /// A `VALUES` literal as a `ty`.
-fn constant(value: &InsertValue, ty: Type) -> std::result::Result<Const, String> {
+pub(crate) fn constant(value: &InsertValue, ty: Type) -> std::result::Result<Const, String> {
     let literal = match (value, ty) {
         (InsertValue::Array(items), Type::Array(item)) => {
             let items = items

@@ -71,7 +71,10 @@ impl AsyncDB for Caller {
     async fn run(&mut self, text: &str) -> Result<DBOutput<DefaultColumnType>, Failure> {
         let mut outcomes = sql::run(&self.log, &self.name, text).await?;
         Ok(match outcomes.pop().expect("one outcome per statement") {
-            Outcome::Changed { .. } | Outcome::McpServer { .. } => DBOutput::StatementComplete(0),
+            Outcome::Changed { .. }
+            | Outcome::McpServer { .. }
+            | Outcome::Defined { .. }
+            | Outcome::Key { .. } => DBOutput::StatementComplete(0),
             Outcome::Inserted(events) => DBOutput::StatementComplete(
                 events.iter().filter(|event| !event.duplicate).count() as u64,
             ),
