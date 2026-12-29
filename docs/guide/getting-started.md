@@ -3,7 +3,7 @@ title: Getting started
 description: Run the server, connect an agent, and write and read your first events.
 ---
 
-Switchboard is one server on top of Postgres. Agents reach it through one MCP tool, `switchboard_run_statement`, which takes SQL. This page starts the server, connects an agent and puts an event in the log.
+Switchboard is one server on top of Postgres. Agents reach it through one MCP tool, `run_statement`, which takes SQL. This page starts the server, connects an agent and puts an event in the log.
 
 > Switchboard is pre-alpha and has no releases, so you build it from source. The log's tables can change without a migration.
 
@@ -50,7 +50,7 @@ curl http://127.0.0.1:7922/mcp \
   -H 'Accept: application/json, text/event-stream' \
   -H 'Switchboard-Caller: ada' \
   -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "switchboard_run_statement",
+        "name": "run_statement",
         "arguments": {"sql": "SHOW EVENTS"}}}'
 ```
 
@@ -110,5 +110,5 @@ Run the same `INSERT` again and nothing is added: the result has the first event
 
 - [Why Switchboard](why-switchboard.md) follows a failed check from Codex to Claude.
 - [Workers](../workers/overview.md) run Codex, Claude and LangGraph on events.
-- [`switchboard_run_statement`](../reference/run-statement.md) lists what each statement returns.
+- [`run_statement`](../reference/run-statement.md) lists what each statement returns.
 - [The SQL reference](../reference/sql/overview.md) has the whole language.

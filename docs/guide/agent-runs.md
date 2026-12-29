@@ -34,7 +34,7 @@ VALUES ('run-7731', 'acme/app', 101, 'unit tests');
 
 ## The run has the tool
 
-Codex and Claude runs get `switchboard_run_statement`, mounted with a token that belongs to the delivery. The agent uses it like anyone else would, and the token adds two things: its inserts say what they're in response to, and it can subscribe its own session to more events.
+Codex and Claude runs get `run_statement`, mounted with a token that belongs to the delivery. The agent uses it like anyone else would, and the token adds two things: its inserts say what they're in response to, and it can subscribe its own session to more events.
 
 The token works for as long as the delivery does. If the worker loses the key, the next call is refused, so two runs can't both write as the owner of a key.
 

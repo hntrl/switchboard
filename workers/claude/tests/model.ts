@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { type Turn, act } from "@switchboard/sdk/testing";
 
-const TOOL = "mcp__switchboard__switchboard_run_statement";
+const TOOL = "mcp__switchboard__run_statement";
 
 interface Message {
   role: string;

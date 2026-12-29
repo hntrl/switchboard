@@ -1,6 +1,6 @@
 [package]
 name = "switchboard-server"
-description = "The Switchboard service: the switchboard_run_statement MCP tool and the worker protocol."
+description = "The Switchboard service: the run_statement MCP tool and the worker protocol."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

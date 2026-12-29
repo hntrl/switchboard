@@ -1,5 +1,5 @@
-//! The conformance engine: runs sqllogictest records through the `switchboard_run_statement` tool's own path, on
-//! real Postgres.
+//! The conformance engine: runs sqllogictest records through the `run_statement` tool's own path,
+//! on real Postgres.
 
 use std::sync::Arc;
 

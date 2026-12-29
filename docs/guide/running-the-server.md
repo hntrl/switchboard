@@ -40,7 +40,7 @@ The server answers only to a `Host` it knows. That stops web pages from reaching
 
 | path | for |
 | --- | --- |
-| `/mcp` | agents and people: the `switchboard_run_statement` tool and MCP Events |
+| `/mcp` | agents and people: the `run_statement` tool and MCP Events |
 | `/worker` | [workers](../workers/overview.md), which take and finish deliveries |
 | `/webhooks/mcp` | attached MCP servers that deliver by webhook |
 

@@ -1,5 +1,5 @@
-//! The Switchboard service: the `switchboard_run_statement` MCP tool, the read-only MCP Events
-//! surface and the worker protocol (JSON-RPC over HTTP).
+//! The Switchboard service: the `run_statement` MCP tool, the read-only MCP Events surface and the
+//! worker protocol (JSON-RPC over HTTP).
 
 mod mcp;
 pub mod sql;
@@ -33,8 +33,8 @@ const EXPIRE_EVERY: Duration = Duration::from_secs(1);
 /// How often projections look for events that another process appended.
 const PROJECT_EVERY: Duration = Duration::from_secs(1);
 
-/// The service's routes. `/mcp` serves the `switchboard_run_statement` tool and the read-only
-/// MCP Events surface, and `/worker` the worker protocol. Both answer only requests whose
+/// The service's routes. `/mcp` serves the `run_statement` tool and the read-only MCP Events
+/// surface, and `/worker` the worker protocol. Both answer only requests whose
 /// `Host` is loopback or in `allowed_hosts`. `/webhooks/mcp` takes signed deliveries from
 /// attached MCP servers. `stopping` ends the open event streams and waiting workers' calls.
 pub fn router(

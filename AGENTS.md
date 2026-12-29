@@ -30,7 +30,7 @@ cargo xtask sdks langgraph                    # or ts, python, codex, claude: on
 cargo xtask site                              # build sites/www and check its links
 cargo xtask gate                              # finish: fmt, clippy, boundaries, deny, every suite, the site
 cargo xtask repro <seed>                      # replay a randomized failure (SWITCHBOARD_SEED=<n>)
-cargo run -p switchboard-server               # the switchboard_run_statement tool, at http://127.0.0.1:7922/mcp
+cargo run -p switchboard-server               # the run_statement tool, at http://127.0.0.1:7922/mcp
 ```
 
 Run the gate once at the end. CI runs the same command. Wait for green CI and review

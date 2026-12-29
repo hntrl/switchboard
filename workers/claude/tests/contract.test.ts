@@ -72,7 +72,7 @@ test("a key is a session, and a delivery is a query", async (t) => {
   assert.deepEqual(events(second?.prompts[1]), [{ pr: 1, name: "test" }]);
   assert.equal(other?.prompts.length, 1, "another key is another session");
   if (!LIVE) {
-    const tools = "mcp__switchboard__switchboard_run_statement,Read,Grep";
+    const tools = "mcp__switchboard__run_statement,Read,Grep";
     assert.deepEqual([first?.cwd, first?.tools, first?.mode], [repo, tools, "dontAsk"]);
   }
 });

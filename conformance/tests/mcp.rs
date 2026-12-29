@@ -1,4 +1,4 @@
-//! The `switchboard_run_statement` tool as an MCP client sees it.
+//! The `run_statement` tool as an MCP client sees it.
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -40,7 +40,7 @@ async fn call(server: &Router, caller: Option<&str>, method: &str, params: Value
 }
 
 async fn sql(server: &Router, caller: Option<&str>, text: &str) -> Value {
-    let params = json!({ "name": "switchboard_run_statement", "arguments": { "sql": text } });
+    let params = json!({ "name": "run_statement", "arguments": { "sql": text } });
     call(server, caller, "tools/call", params).await
 }
 
@@ -58,7 +58,7 @@ async fn clients_learn_the_dialect_on_connect() {
 
     let tools = call(&server, None, "tools/list", json!({})).await;
     assert_eq!(tools["tools"].as_array().map(Vec::len), Some(1));
-    assert_eq!(tools["tools"][0]["name"], "switchboard_run_statement");
+    assert_eq!(tools["tools"][0]["name"], "run_statement");
     assert_eq!(tools["tools"][0]["inputSchema"]["required"], json!(["sql"]));
 }
 
