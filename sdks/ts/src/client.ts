@@ -40,7 +40,7 @@ const Lease = z
   })
   .transform(({ lease: id, leased_until: leasedUntil, ...rest }) => ({ id, leasedUntil, ...rest }));
 
-/** A key that's this worker's until `leasedUntil`, and what to deliver for it. */
+/** A key that's this worker's until it's acked or `leasedUntil`, and what to deliver for it. */
 export type Lease = z.infer<typeof Lease>;
 
 const Taken = z.object({ leases: z.array(Lease) });
@@ -139,17 +139,20 @@ export class Switchboard {
     return Taken.parse(await this.#call("/worker", "subscriptions/take", params)).leases;
   }
 
-  /** Moves the key past the lease's events, and frees it. */
+  /** Moves the key past the lease's events, and frees it. Its token goes on working. */
   async ack(lease: Lease): Promise<void> {
     await this.#call("/worker", "subscriptions/ack", { lease: lease.id });
   }
 
-  /** Keeps the key for `duration` seconds from now. */
+  /** Keeps the key for `duration` seconds from now, or the token once it's acked. */
   async extend(lease: Lease, duration: number): Promise<void> {
     await this.#call("/worker", "subscriptions/extend", { lease: lease.id, duration });
   }
 
-  /** Frees the key where it is. With an `error`, that was a failed attempt. */
+  /**
+   * Frees the key where it is. With an `error`, that was a failed attempt. Once it's acked, this
+   * only ends the token.
+   */
   async release(lease: Lease, error?: string): Promise<void> {
     await this.#call("/worker", "subscriptions/release", { lease: lease.id, error });
   }

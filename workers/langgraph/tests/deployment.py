@@ -99,10 +99,9 @@ class Deployment:
             fields = query.get("select")
             listed = self.runs[thread][: int(query.get("limit", ["10"])[0])]
             return 200, [{k: v for k, v in r.items() if not fields or k in fields} for r in listed]
-        if join:
-            self.ended[id].wait()
-            return 200, self.threads[thread]["values"]
-        return 200, next(run for run in self.runs[thread] if run["run_id"] == id)
+        assert join
+        self.ended[id].wait()
+        return 200, self.threads[thread]["values"]
 
 
 @contextmanager

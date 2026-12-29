@@ -28,10 +28,18 @@ const Listed = z.object({
 
 const Change = z.object({ _position: z.number() });
 
+export interface Delivery extends Lease {
+  /**
+   * Says that the harness has taken the events, so they won't be delivered again and the key can
+   * go on. Nothing aborts the delivery from then on. Rejects if the lease had already ended.
+   */
+  ack(): Promise<void>;
+}
+
 /** Has to stop once `signal` aborts, since another worker may have the key by then. */
 export type Deliver = (
   subscription: Subscription,
-  lease: Lease,
+  lease: Delivery,
   signal: AbortSignal,
 ) => Promise<void>;
 
@@ -43,7 +51,7 @@ export interface ServeOptions {
   concurrency?: number;
   /** How many seconds to lease a key for at a time. 60 by default. */
   lease?: number;
-  /** Ends `serve`, which first gives back what it holds. */
+  /** Ends `serve`, which first gives back what isn't acked, and waits for the runs that are. */
   signal: AbortSignal;
 }
 
@@ -51,8 +59,9 @@ export interface ServeOptions {
  * Delivers subscriptions until `signal` aborts. It follows the catalog, so they can come, change
  * and go while it runs. Each gets a tunnel: a consume loop of its own.
  *
- * When `deliver` resolves, the key moves on. When it rejects, that was a failed attempt. The lease
- * is extended for as long as it runs, and the signal it gets aborts if the lease is lost anyway.
+ * `deliver` acks the lease once its harness has the events, and resolves when the run is over. If it
+ * ends without an ack, that was a failed attempt. The lease, and then the run's token, is extended
+ * until it ends. The signal it gets aborts if the lease is lost anyway, or `serve` has to stop.
  */
 export async function serve(
   layer: Switchboard,
@@ -142,6 +151,8 @@ async function all<T extends { name: string }>(
 class Tunnel {
   closing = false;
   readonly #deliveries = new Set<Promise<void>>();
+  /** How many of them are acked. */
+  #going = 0;
 
   constructor(
     readonly layer: Switchboard,
@@ -183,6 +194,9 @@ class Tunnel {
         this.#deliveries.add(delivery);
       }
     }
+    if (this.#going > 0) {
+      console.warn(`${this.subscription.name}: waiting for ${this.#going} runs to end`);
+    }
     await Promise.all(this.#deliveries);
   }
 
@@ -191,32 +205,52 @@ class Tunnel {
     const { subscription } = this;
     const about = `${subscription.name} ${JSON.stringify(lease.key)}`;
     const held = new Held(until);
-    const signal = AbortSignal.any([stopping, held.lost]);
+    const stopped = AbortSignal.any([stopping, held.lost]);
+    const stop = new AbortController();
+    const abort = () => stop.abort(stopped.reason);
+    stopped.addEventListener("abort", abort);
+    if (stopped.aborted) abort();
+    let acked = false;
+    const ack = async () => {
+      // From here on the events may be the harness's, so its run isn't stopped any more.
+      stopped.removeEventListener("abort", abort);
+      held.done();
+      await insist(() => this.layer.ack(lease));
+      if (!acked) this.#going += 1;
+      acked = true;
+    };
     const ended = new AbortController();
     void this.#extend(lease, held, seconds, ended.signal);
+    let problem: string | undefined;
     try {
-      let settle = () => this.layer.ack(lease);
-      try {
-        await orAborted(this.deliver(subscription, lease, signal), signal);
-      } catch (error) {
-        if (signal.aborted) {
-          settle = () => this.#giveBack(lease);
-        } else {
-          console.warn(`${about} failed:`, error);
-          settle = () => this.layer.release(lease, String(error));
-        }
+      const { signal } = stop;
+      await orAborted(this.deliver(subscription, { ...lease, ack }, signal), signal);
+      if (!acked) problem = "the delivery ended without an ack";
+    } catch (error) {
+      if (!stop.signal.aborted) {
+        console.warn(`${about} failed:`, error);
+        problem = String(error);
       }
-      if (held.lost.aborted) {
-        console.warn(`${about}: the lease was lost, so the delivery stopped`);
+    }
+    try {
+      if (acked || problem === undefined) {
+        if (acked) this.#going -= 1;
+        // A lost lease counts as a failed attempt, so it's left to run out.
+        if (held.lost.aborted)
+          console.warn(`${about}: the lease was lost, so the delivery stopped`);
+        else await this.#giveBack(lease);
+      } else {
+        await insist(() => this.layer.release(lease, problem), held.lost);
       }
-      await this.#settle(settle, held.lost);
+    } catch {
+      // Refused or lost, so it ends by itself.
     } finally {
       ended.abort();
       held.done();
     }
   }
 
-  /** Keeps the lease while its delivery runs. */
+  /** Keeps the lease, or the run's token, while the delivery goes on. */
   async #extend(lease: Lease, held: Held, seconds: number, ended: AbortSignal): Promise<void> {
     while (!ended.aborted && !held.lost.aborted) {
       await sleep(seconds / 3, ended);
@@ -226,21 +260,8 @@ class Tunnel {
         await this.layer.extend(lease, seconds);
         if (!ended.aborted) held.until(asked + seconds * 1000);
       } catch (error) {
-        if (error instanceof LeaseEnded) held.until(0);
+        if (error instanceof LeaseEnded) return held.until(0);
         // Otherwise `held` still has the old deadline.
-      }
-    }
-  }
-
-  /** Acks or releases, until it gets through or the lease is lost. */
-  async #settle(call: () => Promise<void>, lost: AbortSignal): Promise<void> {
-    while (!lost.aborted) {
-      try {
-        return await call();
-      } catch (error) {
-        // Such as when an earlier try got through, but its answer didn't.
-        if (error instanceof Refused) return;
-        await sleep(RECHECK, lost);
       }
     }
   }
@@ -255,18 +276,38 @@ class Held {
   readonly #lost = new AbortController();
   readonly lost = this.#lost.signal;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #isDone = false;
 
   constructor(deadline: number) {
     this.until(deadline);
   }
 
   until(deadline: number): void {
+    if (this.#isDone) return;
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => this.#lost.abort(), Math.max(0, deadline - performance.now()));
   }
 
+  /** Forgets the deadline. */
   done(): void {
+    this.#isDone = true;
     clearTimeout(this.#timer);
+  }
+}
+
+/** Calls the layer until it answers, or `lost` aborts. */
+async function insist(
+  call: () => Promise<void>,
+  lost = new AbortController().signal,
+): Promise<void> {
+  for (;;) {
+    lost.throwIfAborted();
+    try {
+      return await call();
+    } catch (error) {
+      if (error instanceof Refused) throw error;
+      await sleep(RECHECK, lost);
+    }
   }
 }
 

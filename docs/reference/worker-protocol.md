@@ -60,13 +60,15 @@ If there's nothing to take, `leases` is empty. There's one event for each key, o
 
 ## subscriptions/ack
 
-`{"lease": "…"}`. The work is done: moves the key past these events and frees it. The result is `{}`.
+`{"lease": "…"}`. Your harness has taken the events: moves the key past them and frees it, so its next events can be taken. They won't be delivered again, whatever becomes of the run. The result is `{}`.
 
-If the lease ran out but the key hasn't been freed yet, the `ack` still counts.
+If the lease ran out but the key hasn't been freed yet, the `ack` still counts. Repeating it does no harm.
+
+The run's token goes on working. Keep it alive with `extend`, and end it with `release` when the run ends.
 
 ## subscriptions/extend
 
-`{"lease": "…", "duration": 60}`. Keeps the key for that long from now, up to a day. The result has the new `leased_until`.
+`{"lease": "…", "duration": 60}`. Keeps the key for that long from now, up to a day. After an `ack`, it keeps the run's token instead. The result has the new `leased_until`.
 
 ## subscriptions/release
 
@@ -74,27 +76,30 @@ If the lease ran out but the key hasn't been freed yet, the `ack` still counts.
 
 A lease that runs out is a failed attempt too. After `MAX ATTEMPTS`, the key parks.
 
+After an `ack`, `release` ends the run's token and nothing else, with or without an `error`.
+
 ## Errors
 
 They're JSON-RPC errors, in a response with status 200:
 
 | code | when |
 | --- | --- |
-| `-32001` | the lease has ended. Stop the work, because another worker may have the key |
+| `-32001` | the lease has ended. If you hadn't acked it, stop the work, because another worker may have the key |
 | `-32602` | a parameter is wrong, or there's no such subscription |
 | `-32601` | there's no such method |
 | `-32603` | something failed on the server, such as its database connection. Try again |
 
 ## Give the run its token
 
-If your worker starts an agent, give it [`run_statement`](run-statement.md) for that run, with the lease's `token` in a `Switchboard-Token` header. The agent's inserts then say what they're in response to, and `DELIVER TO CURRENT` works. The token works for as long as the lease does. It can't be used to finish the lease.
+If your worker starts an agent, give it [`run_statement`](run-statement.md) for that run, with the lease's `token` in a `Switchboard-Token` header. The agent's inserts then say what they're in response to, and `DELIVER TO CURRENT` works. The token works until the run ends: it outlives the `ack`, for as long as you `extend` it. If your worker dies, it runs out. It can't be used to ack, extend or release the lease.
 
 ## The life of a worker
 
 1. Run `CREATE TARGET TYPE IF NOT EXISTS …` with the tool.
 2. Read `system.targets` and `system.subscriptions` for the ones to serve.
 3. Look for new `system.subscription.*` and `system.target.*` events now and then, and read those views again when there are some.
-4. For each subscription, `take` in a loop. Do the work, `extend` while it takes long, then `ack`, or `release` with the error.
-5. When stopping, `release` what you hold without an error.
+4. For each subscription, `take` in a loop. Start the work, and `ack` once it's accepted, or `release` with the error if it can't be.
+5. If the run uses the token, `extend` until it ends, then `release`.
+6. When stopping, `release` what you haven't acked, without an error.
 
-Acknowledge after the work, so that a crash repeats it instead of losing it.
+Never `ack` before the harness has the events: if you crash in between, they're lost. Crashing just after it has them, but before the `ack`, delivers them again.

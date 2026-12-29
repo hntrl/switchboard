@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from switchboard_sdk import (
+    Delivery,
     Lease,
     LeaseEnded,
     StatementFailed,
@@ -69,9 +70,10 @@ async def key(layer: Switchboard, k: str = "a") -> dict[str, Any]:
 async def test_it_follows_the_catalog(layer: Switchboard) -> None:
     delivered: list[Any] = []
 
-    async def deliver(subscription: Subscription, lease: Lease) -> None:
+    async def deliver(subscription: Subscription, lease: Delivery) -> None:
         about = (subscription.name, lease.options["command"])
         delivered.append((*about, subscription.target.options["path"], lease.events))
+        await lease.ack()
 
     async def next_delivery() -> Any:
         return await until(lambda: asyncio.sleep(0, delivered and delivered.pop(0)))
@@ -111,8 +113,9 @@ async def test_a_subscription_never_gets_options_its_target_had_before_it(
             await queue(layer, "a", 1)
         return results
 
-    async def deliver(subscription: Subscription, _: Lease) -> None:
+    async def deliver(subscription: Subscription, lease: Delivery) -> None:
         paths.append(subscription.target.options["path"])
+        await lease.ack()
 
     monkeypatch.setattr(layer, "run_statement", run_statement)
     async with serving(layer, deliver):
@@ -123,10 +126,11 @@ async def test_a_subscription_never_gets_options_its_target_had_before_it(
 async def test_a_raise_is_a_failed_attempt_and_parks_the_key(layer: Switchboard) -> None:
     attempts: list[int] = []
 
-    async def deliver(_: Subscription, lease: Lease) -> None:
+    async def deliver(_: Subscription, lease: Delivery) -> None:
         if lease.key == "a":
             attempts.append(lease.attempt)
             raise ValueError("no such file")
+        await lease.ack()
 
     await layer.run_statement(subscribe("s"))
     async with serving(layer, deliver):
@@ -146,11 +150,88 @@ async def test_a_raise_is_a_failed_attempt_and_parks_the_key(layer: Switchboard)
     assert "ValueError: no such file" in str(event["data"])
 
 
+async def test_ending_without_an_ack_is_a_failed_attempt(layer: Switchboard) -> None:
+    async def deliver(_: Subscription, __: Delivery) -> None:
+        pass
+
+    async def parked() -> bool:
+        return (await key(layer)).get("status") == "parked"
+
+    await layer.run_statement(subscribe("s"))
+    async with serving(layer, deliver):
+        await queue(layer, "a", 1)
+        await until(parked)
+    [event] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'")
+    assert "without an ack" in str(event["data"])
+
+
+async def test_the_key_goes_on_after_the_ack_and_the_run_keeps_its_token(
+    layer: Switchboard,
+) -> None:
+    await layer.run_statement("CREATE EVENT job.done VERSION 1 (n INT)")
+    await layer.run_statement(subscribe("s"))
+    tokens: list[str] = []
+    refused: list[bool] = []
+
+    async def insert(token: str) -> bool:
+        sql = "INSERT INTO job.done (n) VALUES (1)"
+        params = {"name": "run_statement", "arguments": {"sql": sql}}
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        server = layer.mcp(token=token)
+        accept = {"Accept": "application/json, text/event-stream"}
+        async with httpx.AsyncClient(headers=server["headers"] | accept) as http:
+            answer = (await http.post(server["url"], json=request)).json()
+        return bool(answer["result"]["isError"])
+
+    async def deliver(_: Subscription, lease: Delivery) -> None:
+        tokens.append(lease.token)
+        await lease.ack()
+        if lease.events[0]["n"] != 1:
+            return
+        await until(lambda: asyncio.sleep(0, len(tokens) == 2))
+        await asyncio.sleep(2.5)  # Longer than its lease was.
+        refused.append(await insert(lease.token))
+        raise ValueError("a run that fails isn't delivered again")
+
+    async with serving(layer, deliver, lease=1):
+        await queue(layer, "a", 1)
+        await queue(layer, "a", 2)
+        await until(lambda: asyncio.sleep(0, refused))
+    assert (len(tokens), refused) == (2, [False])
+    assert (await key(layer))["lag"] == 0
+    assert await insert(tokens[0]), "the token ended with the run"
+
+
+async def test_stopping_lets_an_ack_through_and_waits_for_the_run(
+    layer: Switchboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ack, acking, ran = layer.ack, asyncio.Event(), []
+
+    async def slow_ack(lease: Lease) -> None:
+        acking.set()
+        await asyncio.sleep(0.1)
+        await ack(lease)
+
+    async def deliver(_: Subscription, lease: Delivery) -> None:
+        await lease.ack()
+        await asyncio.sleep(0.5)
+        ran.append(lease.key)
+
+    monkeypatch.setattr(layer, "ack", slow_ack)
+    await layer.run_statement(subscribe("s"))
+    async with serving(layer, deliver):
+        await queue(layer, "a", 1)
+        await asyncio.wait_for(acking.wait(), 10)
+    assert ran == ["a"]
+    assert (await key(layer))["lag"] == 0
+
+
 async def test_a_long_delivery_keeps_its_lease(layer: Switchboard) -> None:
     done: list[int] = []
 
-    async def deliver(_: Subscription, lease: Lease) -> None:
+    async def deliver(_: Subscription, lease: Delivery) -> None:
         await asyncio.sleep(2.5)
+        await lease.ack()
         done.append(lease.attempt)
 
     await layer.run_statement(subscribe("s"))
@@ -165,10 +246,10 @@ async def test_a_long_delivery_keeps_its_lease(layer: Switchboard) -> None:
 
 
 async def test_losing_the_lease_stops_the_delivery(layer: Switchboard) -> None:
-    started: list[Lease] = []
+    started: list[Delivery] = []
     stopped = asyncio.Event()
 
-    async def deliver(_: Subscription, lease: Lease) -> None:
+    async def deliver(_: Subscription, lease: Delivery) -> None:
         started.append(lease)
         try:
             await asyncio.sleep(60)
@@ -186,7 +267,7 @@ async def test_losing_the_lease_stops_the_delivery(layer: Switchboard) -> None:
 async def test_stopping_gives_the_key_back(layer: Switchboard) -> None:
     started = asyncio.Event()
 
-    async def deliver(_: Subscription, lease: Lease) -> None:
+    async def deliver(_: Subscription, lease: Delivery) -> None:
         started.set()
         await asyncio.sleep(60)
 
@@ -206,6 +287,8 @@ async def test_the_client_says_what_was_refused(layer: Switchboard) -> None:
     await queue(layer, "a", 1)
     [lease] = await layer.take("s", lease=60)
     await layer.ack(lease)
+    await layer.extend(lease, 60)
+    await layer.release(lease)
     with pytest.raises(LeaseEnded):
         await layer.extend(lease, 60)
 
@@ -216,7 +299,7 @@ async def test_a_runs_own_statements_come_back_to_its_key(layer: Switchboard) ->
     delivered: list[Any] = []
     threads: set[str] = set()
 
-    async def deliver(subscription: Subscription, lease: Lease) -> None:
+    async def deliver(subscription: Subscription, lease: Delivery) -> None:
         if subscription.name == "s":
             server = layer.mcp(token=lease.token)
             sql = (
@@ -231,6 +314,7 @@ async def test_a_runs_own_statements_come_back_to_its_key(layer: Switchboard) ->
             assert not answer["result"]["isError"]
         threads.add(thread_id(lease))
         delivered.append((subscription.name, lease.key, lease.events[0]["n"]))
+        await lease.ack()
 
     async with serving(layer, deliver):
         await queue(layer, "a", 1)

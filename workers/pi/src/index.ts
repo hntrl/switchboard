@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   type Deliver,
+  type Delivery,
   type Lease,
   type Subscription,
   type Switchboard,
@@ -52,7 +53,7 @@ export class Worker {
   async #run(
     id: string,
     { target }: Subscription,
-    lease: Lease,
+    lease: Delivery,
     signal: AbortSignal,
   ): Promise<void> {
     const { repo_path, tools, model } = target.options;
@@ -81,9 +82,14 @@ export class Worker {
     const { session } = runtime;
     const abort = () => void session.abort();
     signal.addEventListener("abort", abort, { once: true });
-    // An abort does nothing until the run has started.
+    let acked: Promise<void> | undefined;
     session.subscribe(({ type }) => {
-      if (type === "agent_start" && signal.aborted) abort();
+      if (type !== "agent_start") return;
+      // An abort does nothing until the run has started.
+      if (signal.aborted) return abort();
+      // Pi starts again for a retry or a follow-up of its own.
+      acked ??= lease.ack();
+      acked.catch(abort);
     });
     try {
       await session.bindExtensions({
@@ -92,6 +98,7 @@ export class Worker {
       });
       signal.throwIfAborted();
       await session.prompt(prompt(lease), { expandPromptTemplates: false });
+      await acked;
       signal.throwIfAborted();
       throwIfFailed(session);
     } finally {

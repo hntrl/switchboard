@@ -48,6 +48,12 @@ pub struct Lease {
     pub events: Vec<Object>,
 }
 
+/// The ids of what `held`, a row of `subscription_keys`, was given.
+const DELIVERED: &str = "ARRAY(SELECT events.id \
+    FROM subscription_events AS delivered JOIN events USING (position) \
+    WHERE delivered.subscription = held.subscription AND delivered.key = held.key \
+    AND position <= leased_through ORDER BY position)";
+
 /// What a lease's token stands for.
 #[derive(Debug, Clone)]
 pub struct Running {
@@ -157,18 +163,26 @@ impl Store {
         }
     }
 
-    /// The run that `token` was given to, while its lease lasts.
+    /// The run that `token` was given to, until its lease ends or, once that's acked, the run does.
     pub async fn running(&self, token: &str) -> Result<Running> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
-        let sql = "SELECT subscription, key, ARRAY(SELECT events.id \
-                   FROM subscription_events AS delivered JOIN events USING (position) \
-                   WHERE delivered.subscription = held.subscription AND delivered.key = held.key \
-                   AND position <= leased_through ORDER BY position), options \
-                   FROM subscription_keys AS held WHERE token = $1 AND lease IS NOT NULL";
-        let row = tx.query_opt(sql, &[&token]).await?;
+        let sql = format!(
+            "SELECT subscription, key, {DELIVERED}, options, NULL AS target \
+             FROM subscription_keys AS held WHERE token = $1 AND lease IS NOT NULL \
+             UNION ALL SELECT subscription, key, events, options, target \
+             FROM runs WHERE token = $1"
+        );
+        let row = tx.query_opt(&sql, &[&token]).await?;
         let row = row.ok_or(Error::LeaseEnded)?;
-        let definition = subscriptions::subscription(&self.catalog, &tx, row.get(0)).await?;
+        let target = match row.get(4) {
+            Some(target) => target,
+            None => {
+                let name = row.get(0);
+                let definition = subscriptions::subscription(&self.catalog, &tx, name).await?;
+                definition.deliver_to.clone()
+            }
+        };
         let Value::Object(options) = row.get(3) else {
             unreachable!("`take` stores an object");
         };
@@ -178,22 +192,35 @@ impl Store {
                 key: row.get(1),
                 options,
             },
-            target: definition.deliver_to.clone(),
+            target,
             events: row.get(2),
         })
     }
 
-    /// Moves the key past the events `lease` delivered, and frees it.
+    /// Moves the key past the events `lease` delivered, and frees it. The run they started keeps
+    /// its token until `release`, or until it isn't extended any more.
     pub async fn ack(&self, lease: &str) -> Result<()> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
         // Held before the queue is read: an event queued in between would be missed.
         let sql = "SELECT subscription, key, leased_through FROM subscription_keys \
                    WHERE lease = $1 FOR UPDATE";
-        let row = tx.query_opt(sql, &[&lease]).await?;
-        let row = row.ok_or(Error::LeaseEnded)?;
+        let Some(row) = tx.query_opt(sql, &[&lease]).await? else {
+            // Asked again, such as when the first answer got lost.
+            let sql = "SELECT FROM runs WHERE lease = $1";
+            let acked = tx.query_opt(sql, &[&lease]).await?;
+            return acked.map(|_| ()).ok_or(Error::LeaseEnded);
+        };
         let (subscription, key, through): (String, String, i64) =
             (row.get(0), row.get(1), row.get(2));
+        let definition = subscriptions::subscription(&self.catalog, &tx, &subscription).await?;
+        let sql = format!(
+            "INSERT INTO runs \
+             (lease, token, worker, target, subscription, key, options, events, ends_at) \
+             SELECT lease, token, leased_by, $2, subscription, key, options, {DELIVERED}, \
+             leased_until FROM subscription_keys AS held WHERE lease = $1"
+        );
+        tx.execute(&sql, &[&lease, &definition.deliver_to]).await?;
         let sql = "DELETE FROM subscription_events \
                    WHERE subscription = $1 AND key = $2 AND position <= $3";
         tx.execute(sql, &[&subscription, &key, &through]).await?;
@@ -209,7 +236,7 @@ impl Store {
         Ok(())
     }
 
-    /// Makes `lease` last `duration` from now.
+    /// Makes `lease` last `duration` from now, or the run's token if it's acked.
     pub async fn extend(&self, lease: &str, duration: Duration) -> Result<Timestamp> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
@@ -221,17 +248,33 @@ impl Store {
                 &[&lease, &duration.as_secs_f64()],
             )
             .await?;
-        let row = row.ok_or(Error::LeaseEnded)?;
-        let definition = subscriptions::subscription(&self.catalog, &tx, row.get(1)).await?;
-        saw(&tx, row.get(2), &definition.deliver_to).await?;
+        let until = if let Some(row) = row {
+            let definition = subscriptions::subscription(&self.catalog, &tx, row.get(1)).await?;
+            saw(&tx, row.get(2), &definition.deliver_to).await?;
+            row.get(0)
+        } else {
+            let sql = "UPDATE runs SET ends_at = clock_timestamp() + $2 * interval '1 second' \
+                       WHERE lease = $1 RETURNING ends_at, target, worker";
+            let row = tx
+                .query_opt(sql, &[&lease, &duration.as_secs_f64()])
+                .await?;
+            let row = row.ok_or(Error::LeaseEnded)?;
+            saw(&tx, row.get(2), row.get(1)).await?;
+            row.get(0)
+        };
         tx.commit().await?;
-        Ok(row.get(0))
+        Ok(until)
     }
 
-    /// Frees the key without moving it. With an `error` it counts as a failed attempt.
+    /// Frees the key without moving it. With an `error` it counts as a failed attempt. If `lease`
+    /// is acked, this ends its run's token instead.
     pub async fn release(&self, lease: &str, error: Option<&str>) -> Result<()> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
+        let sql = "DELETE FROM runs WHERE lease = $1";
+        if tx.execute(sql, &[&lease]).await? > 0 {
+            return Ok(tx.commit().await?);
+        }
         if let Some(error) = error {
             fail(&tx, lease, error).await?;
         } else {
@@ -245,10 +288,12 @@ impl Store {
         Ok(())
     }
 
-    /// Ends the leases that ran out, and parks the keys that are out of attempts.
+    /// Ends the leases and tokens that ran out, and parks the keys that are out of attempts.
     pub async fn expire(&self) -> Result<()> {
         const EXPIRED: &str = "lease IS NOT NULL AND leased_until <= clock_timestamp()";
         let mut client = self.connection().await?;
+        let sql = "DELETE FROM runs WHERE ends_at <= clock_timestamp()";
+        client.execute(sql, &[]).await?;
         let sql = format!("SELECT EXISTS (SELECT FROM subscription_keys WHERE {EXPIRED})");
         let row = client.query_one(&sql, &[]).await?;
         if !row.get::<_, bool>(0) {

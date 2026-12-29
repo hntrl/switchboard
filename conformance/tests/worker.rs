@@ -160,7 +160,7 @@ async fn a_key_is_delivered_in_order_and_one_at_a_time() {
     let next = service.take(10, 0.0).await;
     assert_eq!(next[0]["events"], json!([{ "k": "a", "n": 2 }]));
     let again = service.on("subscriptions/ack", &first[0]).await;
-    assert_eq!(again, Err(LEASE_ENDED));
+    again.expect("says again that it's acked");
     // Taking, acking and releasing write nothing.
     service
         .on("subscriptions/release", &next[0])
@@ -452,6 +452,51 @@ async fn what_a_run_writes_says_what_it_responds_to() {
     let repeated = service.as_run(&again["token"], done).await;
     let repeated = repeated.expect("inserts");
     assert_eq!(repeated[0]["inserted"][0]["duplicate"], true);
+}
+
+#[tokio::test]
+async fn a_run_keeps_its_token_after_the_ack() {
+    let service = service("swb_worker_run", "").await;
+    service.sql("CREATE EVENT job.done VERSION 1 (n INT)").await;
+    service.queue("a", 1).await;
+    service.queue("a", 2).await;
+    let id = service.sql("SELECT _id FROM job.queued").await[0]["_id"].clone();
+    let lease = service.take(1, 0.0).await.remove(0);
+    let token = &lease["token"];
+    service.on("subscriptions/ack", &lease).await.expect("acks");
+
+    // The key has moved on, and the run still says what it was given.
+    let next = service.take(1, 0.0).await.remove(0);
+    assert_eq!(next["events"][0]["n"], 2);
+    let done = "INSERT INTO job.done (n) VALUES (1);
+                CREATE SUBSCRIPTION watch AS SELECT n FROM job.done DELIVER TO CURRENT";
+    service.as_run(token, done).await.expect("runs");
+    let written = "SELECT _appended_by, _in_response_to FROM job.done";
+    let row = json!({ "_appended_by": "pool", "_in_response_to": [id] });
+    assert_eq!(service.sql(written).await, [row]);
+    service.sql("INSERT INTO job.done (n) VALUES (2)").await;
+    let watched = service.take_from("watch", 1, 0.0).await.remove(0);
+    assert_eq!(watched["thread_id"], lease["thread_id"]);
+
+    // Ending the run, even badly, leaves the key to whoever has it now.
+    let failed = json!({ "lease": lease["lease"], "error": "it crashed" });
+    let released = service.call("subscriptions/release", failed).await;
+    released.expect("ends the run");
+    let late = service.as_run(token, done).await.expect_err("it ended");
+    assert!(late.contains("this lease has ended"), "{late}");
+    for method in ["subscriptions/ack", "subscriptions/release"] {
+        assert_eq!(service.on(method, &lease).await, Err(LEASE_ENDED));
+    }
+    service.on("subscriptions/ack", &next).await.expect("acks");
+
+    // One that nobody extends runs out.
+    let extend = |duration: f64| json!({ "lease": next["lease"], "duration": duration });
+    let extended = service.call("subscriptions/extend", extend(0.1)).await;
+    extended.expect("extends");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    service.take(1, 0.0).await;
+    let extended = service.call("subscriptions/extend", extend(1.0)).await;
+    assert_eq!(extended, Err(LEASE_ENDED));
 }
 
 #[tokio::test]

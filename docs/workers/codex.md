@@ -63,12 +63,13 @@ Every turn of a target works in the same directory, which is why the worker take
 
 Codex picks the id of a new thread, so the worker keeps a file in `--state` for each thread, with Codex's id in it. That means `thread_id` can't name a thread that Codex already had.
 
-Turns on one thread wait for each other, whichever subscription they come from, as long as one worker process runs them.
+Turns on one thread wait for each other, whichever subscription they come from. That only holds within one worker process, so run one for each target: two can open the same thread at once.
 
 ## When something goes wrong
 
-- **A turn fails, or Codex exits early.** That's a failed attempt. The next one continues on the same thread, and is told which attempt it is.
-- **The worker stops.** The turn is aborted and the key goes back, which doesn't count as a failure.
+- **A turn can't start.** That's a failed attempt, and the events are delivered again. If the worker died right after starting one, Codex sees them twice, and is told which attempt it is.
+- **A turn fails after it has started.** The worker logs the error and doesn't repeat it. The key's next event continues on the same thread.
+- **The worker stops.** It gives back what hasn't started, which doesn't count as a failure, and waits for turns that have.
 - **Every attempt says "no rollout found".** The worker knows the thread, but Codex no longer has it. Delete that thread's file in `--state` and resume the key.
 
-To run workers on several machines, put both `--state` and `CODEX_HOME` on a shared disk.
+To move a worker to another machine, take both `--state` and `CODEX_HOME` along.

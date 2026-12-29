@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 from langgraph_sdk import get_client
 from langgraph_sdk.client import LangGraphClient
-from switchboard_sdk import Lease, Subscription, thread_id
+from switchboard_sdk import Delivery, Lease, Subscription, thread_id
 
 logger = logging.getLogger("switchboard_langgraph")
 
@@ -23,10 +23,6 @@ POSITIONS = "switchboard_positions"
 
 PATIENCE = 300.0
 """How long a deployment may be unreachable before that's a failed attempt, in seconds."""
-
-
-class RunFailed(Exception):
-    """A run ended in anything but success."""
 
 
 def run_input(input_map: Any, events: list[dict[str, Any]]) -> Any:
@@ -62,13 +58,14 @@ class Worker:
         self._api_keys = {url.rstrip("/"): key for url, key in (api_keys or {}).items()}
         self._clients: dict[str, LangGraphClient] = {}
 
-    async def deliver(self, subscription: Subscription, lease: Lease) -> None:
-        """Runs the assistant on the lease's events, and returns once the run has succeeded."""
+    async def deliver(self, subscription: Subscription, lease: Delivery) -> None:
+        """Starts a run on the lease's events, and acks once the deployment has it."""
         clock = asyncio.get_running_loop()
         pause, give_up = 1.0, clock.time() + PATIENCE
         while True:
             try:
-                return await self._run(subscription, lease)
+                await self._start(subscription, lease)
+                break
             except httpx.HTTPError as error:
                 # An outage says nothing about the event, so it shouldn't use up the attempts.
                 if not _is_outage(error) or clock.time() + pause > give_up:
@@ -76,55 +73,37 @@ class Worker:
                 logger.warning("%s: %r", subscription.target.name, error)
             await asyncio.sleep(pause)
             pause = min(pause * 2, 30)
+        await lease.ack()
 
-    async def _run(self, subscription: Subscription, lease: Lease) -> None:
+    async def _start(self, subscription: Subscription, lease: Lease) -> None:
         client = self._client(subscription.target.options["deployment_url"])
         thread = thread_id(lease)
         about = {"switchboard_subscription": subscription.name, "switchboard_key": lease.key}
         await client.threads.create(thread_id=thread, if_exists="do_nothing", metadata=about)
 
-        # A worker that died may have started a run already. Wait for that one, not a second.
-        done: set[int] = set()
-        runs = await client.runs.list(thread, limit=20, select=["run_id", "status", "metadata"])
+        # A worker that died before its ack may have started a run already.
+        started: set[int] = set()
+        runs = await client.runs.list(thread, limit=20, select=["run_id", "metadata"])
         for run in runs:
             metadata = run["metadata"] or {}
-            given = set(metadata.get(POSITIONS, ()))
             # Another subscription can share the thread, and be given the same events.
-            is_ours = metadata.get("switchboard_subscription") == subscription.name
-            if not is_ours or given.isdisjoint(lease.positions):
-                continue
-            if run["status"] in ("pending", "running"):
-                await self._finish(client, thread, run["run_id"])
-                done |= given
-            elif run["status"] == "success":
-                done |= given
+            if metadata.get("switchboard_subscription") == subscription.name:
+                started.update(metadata.get(POSITIONS, ()))
 
         left = [
             (position, event)
             for position, event in zip(lease.positions, lease.events, strict=True)
-            if position not in done
+            if position not in started
         ]
         if not left:
             return
-        run = await client.runs.create(
+        await client.runs.create(
             thread,
             subscription.target.options["assistant"],
             input=run_input(lease.options["input_map"], [event for _, event in left]),
             metadata={**about, POSITIONS: [position for position, _ in left]},
             multitask_strategy="enqueue",
         )
-        await self._finish(client, thread, run["run_id"])
-
-    async def _finish(self, client: LangGraphClient, thread: str, run: str) -> None:
-        """Waits for a run to succeed."""
-        while True:
-            await client.runs.join(thread, run)
-            status: str = (await client.runs.get(thread, run))["status"]
-            if status == "success":
-                return
-            if status not in ("pending", "running"):
-                problem = (await client.threads.get(thread)).get("error")
-                raise RunFailed(f"run {run} on thread {thread}: {status}, {problem}")
 
     def _client(self, url: str) -> LangGraphClient:
         url = url.rstrip("/")

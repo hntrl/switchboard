@@ -34,7 +34,7 @@ def main() -> None:
         help="a JSON file of API keys, by deployment URL (SWITCHBOARD_LANGGRAPH_KEYS)",
     )
     parser.add_argument(
-        "--concurrency", type=int, default=10, help="runs at once per subscription (10)"
+        "--concurrency", type=int, default=10, help="deliveries at once per subscription (10)"
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
