@@ -1,0 +1,23 @@
+{
+  "name": "@switchboard/claude",
+  "version": "0.1.0",
+  "description": "Run Claude on Switchboard events",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "bin": { "switchboard-claude": "dist/src/main.js" },
+  "exports": "./dist/src/index.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test dist/tests/contract.test.js dist/tests/chain.test.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.358",
+    "@switchboard/sdk": "file:../../sdks/ts"
+  },
+  "devDependencies": {
+    "@switchboard/codex": "file:../codex",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
