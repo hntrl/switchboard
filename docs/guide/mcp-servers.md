@@ -1,0 +1,81 @@
+---
+title: MCP servers
+description: Attach a server that offers MCP Events, so what happens there lands in the log.
+---
+
+Some MCP servers can tell you when something happens. They support MCP Events ([SEP-3415](../spec.md#attaching-mcp-events-servers)), a proposed extension of the protocol. Attach one, and Switchboard creates its event types and listens to them. There's no webhook handler to write.
+
+A server that only offers tools can't be attached. For a source like that, have a script or an agent `INSERT` the events.
+
+## Attach one
+
+```sql title="Every event type it offers"
+ATTACH MCP SERVER github URL 'https://mcp.github.com';
+```
+
+```sql title="Only some, with the server's own filters"
+ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
+  LISTEN incident.triggered (priority = 'P1'),
+         incident.resolved;
+```
+
+> These URLs are examples. Check that your server offers MCP Events before you attach it.
+
+Each type becomes an event named after the server, such as `pagerduty.incident.triggered`, with columns from the schema the server publishes. You can read it and subscribe to it like any other. If a field has no column, it's still in `data` when you read from `log`.
+
+Listening starts from now. What happened before you attached the server isn't fetched.
+
+## Check that it's listening
+
+```sql title="One row per listener"
+SELECT event, status, last_append, error, last_gap
+FROM system.mcp_servers
+WHERE server = 'pagerduty';
+```
+
+| `status` | what it means |
+| --- | --- |
+| `starting` | it hasn't connected yet |
+| `listening` | events are added as they arrive |
+| `retrying` | the server can't be reached. It keeps trying, up to a minute apart |
+| `stopped` | the server refused, or sent an event that doesn't fit its columns. `error` says which |
+
+A listener remembers where it was, so a restart or an outage doesn't lose or repeat events. If the server itself says it skipped some, `last_gap` has the time.
+
+A `stopped` listener tries again when you `REFRESH` the server or restart Switchboard.
+
+## Give it a token
+
+Tokens never go in SQL, because statements are kept in the log. Put them in a JSON file, by the URL you attach:
+
+```json title="tokens.json"
+{ "https://mcp.pagerduty.com": "your-token" }
+```
+
+```sh
+cargo run -p switchboard-server -- --mcp-tokens tokens.json
+```
+
+Each token is sent as a bearer token, and only to its own server.
+
+If the server delivers by webhook, Switchboard also needs a public `https` address. See [Running the server](running-the-server.md#receive-webhooks).
+
+## Keep it up to date
+
+When the server adds event types or changes their fields, read its list again:
+
+```sql title="Pick up new types and columns"
+ALTER MCP SERVER pagerduty REFRESH;
+```
+
+The server owns these definitions, so `ALTER EVENT` doesn't work on them. To listen to something else, detach the server and attach it again:
+
+```sql title="Stop listening"
+DETACH MCP SERVER pagerduty;
+```
+
+The events it already added stay in the log.
+
+## Watch Switchboard from another client
+
+It works the other way too. Switchboard is an MCP Events server itself, so a client that supports them can list its event types, poll them or stream them from `/mcp`. That's read-only, and there are no retries. For work that has to get done, use a [subscription](subscriptions.md).
