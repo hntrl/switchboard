@@ -1,9 +1,9 @@
 ---
-title: switchboard_run_statement
+title: run_statement
 description: The MCP tool that runs every Switchboard statement, what it returns, and the headers it reads.
 ---
 
-`switchboard_run_statement` is the only tool the server offers. It takes SQL text, runs it, and returns one result per statement. It's served over MCP's streamable HTTP transport at `/mcp`.
+`run_statement` is the only tool the server offers. It takes SQL text, runs it, and returns one result per statement. It's served over MCP's streamable HTTP transport at `/mcp`.
 
 ## Input
 

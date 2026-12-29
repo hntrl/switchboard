@@ -33,7 +33,7 @@ export const sections: Section[] = [
   {
     title: "Reference",
     pages: [
-      { id: "reference/run-statement", label: "switchboard_run_statement" },
+      { id: "reference/run-statement", label: "run_statement" },
       { id: "reference/sql/overview", label: "SQL overview" },
       { id: "reference/sql/events", label: "SQL: events" },
       { id: "reference/sql/insert", label: "SQL: INSERT" },

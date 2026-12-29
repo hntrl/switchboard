@@ -40,7 +40,7 @@ export async function model(t: TestContext, turns: Turn[]): Promise<string> {
             id: "f1",
             call_id: `call_${turns.length}`,
             namespace: "mcp__switchboard",
-            name: "switchboard_run_statement",
+            name: "run_statement",
             arguments: JSON.stringify({ sql: next.sql }),
           }
         : {

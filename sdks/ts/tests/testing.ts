@@ -35,7 +35,7 @@ const ToolAnswer = z.object({
   content: z.array(z.object({ type: z.literal("text"), text: z.string() })),
 });
 
-/** Calls `switchboard_run_statement` as a harness does. */
+/** Calls `run_statement` as a harness does. */
 export async function callTool(
   server: { url: string; headers: Record<string, string> },
   sql: string,
@@ -51,7 +51,7 @@ export async function callTool(
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: "switchboard_run_statement", arguments: { sql } },
+      params: { name: "run_statement", arguments: { sql } },
     }),
   });
   return z.object({ result: ToolAnswer }).parse(await response.json()).result;

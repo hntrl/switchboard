@@ -33,7 +33,7 @@ Scenarios are sqllogictest files at conformance/slt/<area>/<name>.slt. Each file
 cargo xtask conformance subscriptions/        # files matching the filter; no filter runs all
 ```
 
-Statements go through the `switchboard_run_statement` tool's own path. Each named `connection` in a file is another caller: `caller-1`, `caller-2` and so on, in order of first use. `statement count` counts the events an insert added, so not duplicates.
+Statements go through the `run_statement` tool's own path. Each named `connection` in a file is another caller: `caller-1`, `caller-2` and so on, in order of first use. `statement count` counts the events an insert added, so not duplicates.
 
 **MCP Events.** The gate attaches one Switchboard to another. After changing crates/mcp-events, also run the parts that need Node and the network: attach the reference server (`npx @modelcontextprotocol/server-everything streamableHttp`), and run the MCP conformance suite's `events-*` scenarios against `/mcp`. The suite fails rows it can't provoke, and says "Not testable".
 

@@ -1,4 +1,4 @@
-//! The `switchboard_run_statement` tool and the read-only MCP Events surface, over MCP's
+//! The `run_statement` tool and the read-only MCP Events surface, over MCP's
 //! streamable HTTP transport.
 
 use std::collections::BTreeMap;
@@ -64,7 +64,7 @@ impl Tools {
     /// dialect, not Postgres; the server's instructions describe it. Statements run in order,
     /// each on its own, and stop at the first error. Returns one result per statement.
     #[tool]
-    async fn switchboard_run_statement(
+    async fn run_statement(
         &self,
         Parameters(request): Parameters<RunStatement>,
         context: RequestContext<RoleServer>,

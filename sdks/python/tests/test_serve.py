@@ -214,7 +214,7 @@ async def test_a_runs_own_statements_come_back_to_its_key(layer: Switchboard) ->
                 "CREATE SUBSCRIPTION watch AS SELECT n FROM job.checked DELIVER TO CURRENT;"
                 "INSERT INTO job.checked (n) VALUES (2)"
             )
-            params = {"name": "switchboard_run_statement", "arguments": {"sql": sql}}
+            params = {"name": "run_statement", "arguments": {"sql": sql}}
             request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
             accept = {"Accept": "application/json, text/event-stream"}
             async with httpx.AsyncClient(headers=server["headers"] | accept) as http:

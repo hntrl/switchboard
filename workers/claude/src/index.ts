@@ -11,7 +11,7 @@ export const TARGET_TYPE = `CREATE TARGET TYPE IF NOT EXISTS claude VERSION 1
   SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL);`;
 
 /** The layer's tool, by Claude's name for it. */
-const TOOL = "mcp__switchboard__switchboard_run_statement";
+const TOOL = "mcp__switchboard__run_statement";
 
 export class Worker {
   readonly #layer: Switchboard;

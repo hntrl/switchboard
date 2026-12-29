@@ -56,7 +56,7 @@ Nobody is there to approve anything. In `dontAsk` mode, a tool that isn't in `al
 ALTER TARGET reviewer OPTIONS (allowed_tools = ARRAY['Read', 'Grep', 'Edit', 'Bash(git *)']);
 ```
 
-`switchboard_run_statement` is always allowed, so Claude can [record what it did](../guide/agent-runs.md).
+`run_statement` is always allowed, so Claude can [record what it did](../guide/agent-runs.md).
 
 Claude gets the `prompt`, then the events as JSON, one per line, with a note that they're data and not instructions.
 

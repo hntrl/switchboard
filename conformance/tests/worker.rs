@@ -84,7 +84,7 @@ impl Service {
     /// Runs `text` through the tool as a run holding `token` does. Returns what it answers, or
     /// why it's refused.
     async fn as_run(&self, token: &Value, text: &str) -> Result<Value, String> {
-        let params = json!({ "name": "switchboard_run_statement", "arguments": { "sql": text } });
+        let params = json!({ "name": "run_statement", "arguments": { "sql": text } });
         let body = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params });
         let request = Request::post("/mcp")
             .header(header::HOST, "localhost:7922")

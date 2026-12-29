@@ -83,7 +83,7 @@ They're JSON-RPC errors, in a response with status 200:
 
 ## Give the run its token
 
-If your worker starts an agent, give it [`switchboard_run_statement`](run-statement.md) for that run, with the lease's `token` in a `Switchboard-Token` header. The agent's inserts then say what they're in response to, and `DELIVER TO CURRENT` works. The token works for as long as the lease does. It can't be used to finish the lease.
+If your worker starts an agent, give it [`run_statement`](run-statement.md) for that run, with the lease's `token` in a `Switchboard-Token` header. The agent's inserts then say what they're in response to, and `DELIVER TO CURRENT` works. The token works for as long as the lease does. It can't be used to finish the lease.
 
 ## The life of a worker
 

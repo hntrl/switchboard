@@ -50,7 +50,7 @@ CREATE SUBSCRIPTION fix_checks AS
 
 ## What Codex gets
 
-The `prompt`, then the events as JSON, one per line, with a note that they're data and not instructions. It also gets `switchboard_run_statement`, so it can [record what it did](../guide/agent-runs.md).
+The `prompt`, then the events as JSON, one per line, with a note that they're data and not instructions. It also gets `run_statement`, so it can [record what it did](../guide/agent-runs.md).
 
 Nobody is there to approve anything, so the approval policy is `never`: what the sandbox refuses, fails. In `workspace-write`, Codex has no network access unless your Codex configuration allows it, and a `git push` needs that.
 
