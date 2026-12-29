@@ -5,6 +5,10 @@ import { dirname, join, matchesGlob, relative, resolve } from "node:path";
 
 export const GITHUB = "https://github.com/hntrl/switchboard";
 
+/** Where the site is served. Scripts in the browser get the path from `import.meta.env.BASE_URL`. */
+export const SITE = "https://hntrl.github.io";
+export const BASE = "/switchboard";
+
 /** Astro runs in sites/www. */
 const REPO = resolve(cwd(), "../..");
 const DOCS = join(REPO, "docs");
@@ -17,12 +21,17 @@ export function idOf(file: string): string {
   return file === "spec.md" ? "reference/spec" : file.replace(/\.md$/, "");
 }
 
+/** The URL of `path`, which starts at the site's root. */
+export function siteUrl(path: string): string {
+  return BASE + path;
+}
+
 export function pageUrl(id: string): string {
-  return `/docs/${id}/`;
+  return siteUrl(`/docs/${id}/`);
 }
 
 export function markdownUrl(id: string): string {
-  return `/docs/${id}/index.md`;
+  return siteUrl(`/docs/${id}/index.md`);
 }
 
 /**

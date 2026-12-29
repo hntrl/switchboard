@@ -84,7 +84,7 @@ export class Switchboard {
 
   /** Runs statements, and returns the result of each. */
   async runStatement(sql: string): Promise<Result[]> {
-    const params = { name: "switchboard_run_statement", arguments: { sql } };
+    const params = { name: "run_statement", arguments: { sql } };
     const answer = ToolAnswer.parse(await this.#call("/mcp", "tools/call", params));
     if (answer.isError) throw new StatementFailed(answer.content[0]?.text);
     return answer.structuredContent.results;

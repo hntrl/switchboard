@@ -4,7 +4,7 @@ A durable event log for agents, behind one SQL interface. Producers attach, subs
 
 ```sh
 cargo xtask db                       # local Postgres; export the URL it prints
-cargo run -p switchboard-server      # the `switchboard_run_statement` tool, at http://127.0.0.1:7922/mcp
+cargo run -p switchboard-server      # the `run_statement` tool, at http://127.0.0.1:7922/mcp
 ```
 
 A worker connects the same way. To run LangGraph assistants on events:

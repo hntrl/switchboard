@@ -19,7 +19,7 @@ There are three, and each has one job.
 
 | interface | who uses it | what it does |
 | --- | --- | --- |
-| **`switchboard_run_statement` tool** (MCP) | agents, people, workers' control loops | every statement below |
+| **`run_statement` tool** (MCP) | agents, people, workers' control loops | every statement below |
 | **Worker protocol** | worker processes, through the worker SDK | consume subscriptions by lease: take, ack, extend, release |
 | **MCP Events surface** | any MCP client | read-only: `events/list`, `events/poll`, `events/stream` over the log |
 
@@ -83,7 +83,7 @@ Set by the layer on every event:
 | `_appended_by` | the caller identity on the inserting connection |
 | `_in_response_to` | ids from `INSERT … IN RESPONSE TO (ids)` |
 
-The `switchboard_run_statement` tool takes the caller identity from the `Switchboard-Caller` header, and records `anonymous` without one. It's a name, not a credential.
+The `run_statement` tool takes the caller identity from the `Switchboard-Caller` header, and records `anonymous` without one. It's a name, not a credential.
 
 A repeated `(_appended_by, _id)` returns the existing event, marked `duplicate`, and adds nothing, whatever the rest of the row says. A writer sets `_id` and `_occurred_at` as columns, and `_in_response_to` only with `IN RESPONSE TO`. Everything else is the layer's.
 
@@ -286,7 +286,7 @@ Delivery is at-least-once: ack after the work. A worker that acks immediately ge
 
 ### Lease tokens and `DELIVER TO CURRENT`
 
-Every lease carries a **token**. The worker passes it into the harness run by mounting the layer's `switchboard_run_statement` tool for that run with the token attached. The agent inside Codex, Claude or Pi then talks to the layer on its own connection, and that gives two things:
+Every lease carries a **token**. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. The agent inside Codex, Claude or Pi then talks to the layer on its own connection, and that gives two things:
 
 - **Provenance.** The mounted tool adds `IN RESPONSE TO (leased event ids)` to the agent's inserts, after any ids the agent names itself, and `_appended_by` is the run's target. Every delivery of a key has the same name, so an `_id` the agent repeats on a redelivery is a duplicate. The layer's insert path never looks at leases.
 - **`DELIVER TO CURRENT`.** This resolves the token to the run's own `(target, key)`, so later events come back to the same session:

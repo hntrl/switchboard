@@ -70,7 +70,7 @@ CREATE SUBSCRIPTION fix_checks AS
 
 1. The worker takes a key's next event, or a batch of them with `COALESCE AFTER`. The key is leased, so nobody else gets it.
 2. It finds the key's session, or starts one, and gives the agent the events.
-3. Codex, Claude and Pi get `switchboard_run_statement` for that run, and what they insert names the events they were given. The LangGraph worker doesn't pass it on, so a graph that writes events has to connect to the server itself.
+3. Codex, Claude and Pi get `run_statement` for that run, and what they insert names the events they were given. The LangGraph worker doesn't pass it on, so a graph that writes events has to connect to the server itself.
 4. When the run succeeds, the key moves on. When it fails, that's a failed attempt, and the same events are delivered again.
 5. After five failed attempts, or your `MAX ATTEMPTS`, the key parks. `RESUME KEY` tries again and `SKIP EVENT` moves past the event.
 

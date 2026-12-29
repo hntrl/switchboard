@@ -2,6 +2,7 @@
 import "../styles/global.css";
 
 import Header from "../components/Header.astro";
+import { siteUrl } from "../lib/links.ts";
 
 interface Props {
   title: string;
@@ -20,7 +21,7 @@ const { title, description, markdown } = Astro.props;
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     {description && <meta name="description" content={description} />}
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/svg+xml" href={siteUrl("/favicon.svg")} />
     {markdown && <link rel="alternate" type="text/markdown" href={markdown} />}
   </head>
   <body>

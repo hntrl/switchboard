@@ -6,7 +6,7 @@ import { json } from "node:stream/consumers";
 
 import { type Turn, act } from "@switchboard/sdk/testing";
 
-const TOOL = "mcp__switchboard_run__switchboard_run_statement";
+const TOOL = "mcp__switchboard_run__run_statement";
 
 /** A turn, and what Pi told the model about it. */
 export type PiTurn = Turn & { system: string; tools: string[]; model: string };

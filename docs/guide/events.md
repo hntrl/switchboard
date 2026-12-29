@@ -106,4 +106,4 @@ Stored events don't change. `FROM agent.triage.pr_triaged` reads all of them as 
 
 - [MCP servers](mcp-servers.md) can define events for you and add them as they happen.
 - [Subscriptions](subscriptions.md) send events to an agent.
-- [The spec](../spec.md#events) has every rule about types, versions and names.
+- The reference has every rule for [event types](../reference/sql/events.md), [`INSERT`](../reference/sql/insert.md) and [`SELECT`](../reference/sql/select.md).

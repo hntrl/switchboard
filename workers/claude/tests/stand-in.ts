@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 
 import { act, callTool } from "@switchboard/sdk/testing";
 
-const TOOL = "mcp__switchboard__switchboard_run_statement";
+const TOOL = "mcp__switchboard__run_statement";
 
 const { values } = parseArgs({
   strict: false,

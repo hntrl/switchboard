@@ -51,7 +51,7 @@ Pi has no sandbox and asks for no permission. With `bash`, which it has by defau
 
 > Whoever can write to the log can create a target. Run the worker as its own user or in a container.
 
-`switchboard_run_statement` is there whatever `tools` says, so Pi can [record what it did](../guide/agent-runs.md).
+`run_statement` is there whatever `tools` says, so Pi can [record what it did](../guide/agent-runs.md).
 
 A repository's `.pi` directory can hold settings and extensions, which are code. Pi asks before it loads them, and nobody is there to answer, so the worker leaves them out unless you've trusted the directory in Pi yourself.
 

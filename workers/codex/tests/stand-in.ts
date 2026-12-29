@@ -54,7 +54,7 @@ if (typeof next === "object") {
     id: "item_0",
     type: "mcp_tool_call",
     server: "switchboard",
-    tool: "switchboard_run_statement",
+    tool: "run_statement",
     arguments: { sql: next.sql },
   };
   print({

@@ -91,7 +91,7 @@ class Switchboard:
         answer = await self._call(
             "/mcp",
             "tools/call",
-            {"name": "switchboard_run_statement", "arguments": {"sql": sql}},
+            {"name": "run_statement", "arguments": {"sql": sql}},
         )
         if answer["isError"]:
             raise StatementFailed(answer["content"][0]["text"])

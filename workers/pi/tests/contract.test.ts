@@ -73,7 +73,7 @@ test("a key is a session, and a delivery is a prompt", async (t) => {
   assert.equal(other?.prompts.length, 1, "another key is another session");
   assert.ok(first?.system.includes(repo));
   assert.equal(first?.model, "two");
-  const tools = ["grep", "mcp__switchboard_run__switchboard_run_statement", "read"];
+  const tools = ["grep", "mcp__switchboard_run__run_statement", "read"];
   assert.deepEqual(first?.tools.toSorted(), tools);
 });
 
