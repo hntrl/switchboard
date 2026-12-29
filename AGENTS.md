@@ -73,3 +73,6 @@ before merging.
 
 Fill in .github/pull_request_template.md. Commits and PR titles use Conventional Commits
 (`feat(dialect): …`, `fix(store): …`, `docs: …`).
+
+A change a user can see updates its docs/ pages and any affected README in the same PR, never a
+follow-up. Internal refactors, tests and CI changes need no docs; say so under "What".
