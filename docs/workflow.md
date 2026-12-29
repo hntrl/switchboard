@@ -31,7 +31,7 @@ Dialect snapshots map crates/dialect/tests/inputs/*.sql to crates/dialect/tests/
 
 ## Conformance
 
-Scenarios are sqllogictest files at conformance/slt/<area>/<name>.slt. Each file runs on its own freshly created database (`swb_conformance_<path>`), so files never share state. Each test process runs a Postgres on the first free data directory in target/postgres, and stops it when it ends. The databases stay there until the next run, to look into.
+Scenarios are sqllogictest files at conformance/slt/<area>/<name>.slt. Each file runs on its own freshly created database (`swb_conformance_<path>`), so files never share state. Each test process runs a Postgres on the first free data directory in .postgres, and stops it when it ends. The databases stay there until the next run, to look into.
 
 ```sh
 cargo xtask conformance subscriptions/        # files matching the filter; no filter runs all

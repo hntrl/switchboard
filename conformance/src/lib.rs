@@ -16,11 +16,12 @@ use tokio_postgres::{Config, NoTls};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// Where this process's Postgres is, which it starts on first use. The data directories are in
-/// target/postgres, and each process takes the first one that's free.
+/// .postgres, and each process takes the first one that's free. They aren't in target, where CI's
+/// cache would restore them without their files.
 pub async fn postgres() -> anyhow::Result<&'static str> {
     static POSTGRES: OnceCell<Postgres> = OnceCell::const_new();
     let postgres = POSTGRES.get_or_try_init(|| async {
-        let directories = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/postgres");
+        let directories = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.postgres");
         for number in 0.. {
             match Postgres::start(&directories.join(number.to_string())).await {
                 Err(error) if is_in_use(&error) => {}
