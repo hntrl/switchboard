@@ -10,14 +10,10 @@ const USAGE: &str = "usage: cargo xtask <command>
 
   gate                  fmt, clippy, boundaries, deny, then every test suite
   boundaries            check the layering rules in docs/invariants.md
-  conformance [filter]  run conformance/slt files on SWITCHBOARD_DATABASE_URL
-  db                    start a local Postgres in Docker
+  conformance [filter]  run conformance/slt files
   sdks [name]           run the suites of sdks/ and workers/: ts, python, langgraph, codex, claude, pi
   site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
-
-const DATABASE_URL: &str = "SWITCHBOARD_DATABASE_URL";
-const LOCAL_DATABASE_URL: &str = "postgres://postgres:switchboard@localhost:5432/postgres";
 
 /// The suites that aren't Rust. `codex` and `pi` build on `ts`, and `claude` on `ts` and `codex`.
 const SDKS: &[&str] = &["ts", "python", "langgraph", "codex", "claude", "pi"];
@@ -38,7 +34,6 @@ fn main() -> Result<()> {
             ],
             filter,
         ),
-        ["db"] => db(),
         ["sdks"] => sdks(SDKS),
         ["sdks", name] => sdks(&[name]),
         ["site"] => site(),
@@ -59,9 +54,6 @@ fn main() -> Result<()> {
 
 /// The finish gate. CI runs exactly this.
 fn gate() -> Result<()> {
-    if std::env::var_os(DATABASE_URL).is_none() {
-        bail!("{DATABASE_URL} isn't set: run `cargo xtask db` first");
-    }
     cargo(&["fmt", "--all", "--check"], &[])?;
     cargo(
         &[
@@ -171,6 +163,7 @@ fn python(root: &Path, package: &str) -> Result<()> {
 const LAYERS: &[(&str, Option<&[&str]>)] = &[
     ("switchboard-dialect", Some(&[])),
     ("switchboard-compiler", Some(&["switchboard-dialect"])),
+    ("switchboard-postgres", Some(&[])),
     (
         "switchboard-store",
         Some(&["switchboard-dialect", "switchboard-compiler"]),
@@ -190,6 +183,7 @@ const LAYERS: &[(&str, Option<&[&str]>)] = &[
             "switchboard-compiler",
             "switchboard-store",
             "switchboard-mcp-events",
+            "switchboard-postgres",
         ]),
     ),
     ("switchboard-cli", None),
@@ -285,35 +279,6 @@ fn rust_files(dir: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(files)
-}
-
-/// Starts (or creates) the local Postgres container.
-fn db() -> Result<()> {
-    let exists = Command::new("docker")
-        .args(["container", "inspect", "switchboard-postgres"])
-        .output()
-        .context("docker isn't available")?
-        .status
-        .success();
-    let mut docker = Command::new("docker");
-    if exists {
-        docker.args(["start", "switchboard-postgres"]);
-    } else {
-        docker.args([
-            "run",
-            "--detach",
-            "--name",
-            "switchboard-postgres",
-            "--env",
-            "POSTGRES_PASSWORD=switchboard",
-            "--publish",
-            "5432:5432",
-            "postgres:17",
-        ]);
-    }
-    run(&mut docker)?;
-    println!("export {DATABASE_URL}={LOCAL_DATABASE_URL}");
-    Ok(())
 }
 
 fn cargo(args: &[&str], extra: &[&str]) -> Result<()> {

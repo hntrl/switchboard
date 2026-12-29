@@ -32,7 +32,7 @@ is a column of the newest one, and anything else is itself. Without it, the inpu
 ## Tests
 
 ```sh
-cargo xtask sdks langgraph      # from the repo root, with SWITCHBOARD_DATABASE_URL set
+cargo xtask sdks langgraph      # from the repo root
 ```
 
 tests/deployment.py stands in for a deployment, answering as a recorded one does. To check it

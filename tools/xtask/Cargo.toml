@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Repo checks and dev commands: cargo xtask gate, db, conformance, boundaries, repro."
+description = "Repo checks and dev commands: cargo xtask gate, conformance, boundaries, repro."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

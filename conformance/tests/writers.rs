@@ -1,13 +1,12 @@
 //! Writers racing on one log.
 
-use switchboard_conformance::{DATABASE_URL, fresh_log};
+use switchboard_conformance::fresh_log;
 use switchboard_server::sql;
 use switchboard_store::Outcome;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_claim_wins_and_positions_have_no_gaps() {
-    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
-    let log = fresh_log(&url, "swb_writers").await.expect("a fresh log");
+    let log = fresh_log("swb_writers").await.expect("a fresh log");
     let define = "CREATE EVENT a.claimed VERSION 1 (thread TEXT, UNIQUE (thread));
                   CREATE EVENT a.noted VERSION 1 (n INT)";
     sql::run(&log, "setup", None, define)

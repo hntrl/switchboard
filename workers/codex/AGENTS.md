@@ -31,7 +31,7 @@ and runs Codex with `@openai/codex-sdk`. It never parses SQL or touches Postgres
 ## Tests
 
 ```sh
-cargo xtask sdks codex      # from the repo root, with SWITCHBOARD_DATABASE_URL set
+cargo xtask sdks codex      # from the repo root
 ```
 
 tests/stand-in.ts stands in for the `codex` binary, and tests/model.ts for the model behind it,

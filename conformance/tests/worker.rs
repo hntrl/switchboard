@@ -7,7 +7,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
-use switchboard_conformance::{DATABASE_URL, fresh_log};
+use switchboard_conformance::fresh_log;
 use switchboard_mcp_events::Listeners;
 use switchboard_server::sql;
 use switchboard_store::Outcome;
@@ -25,8 +25,7 @@ struct Service {
 
 /// A service with a subscription `s` on `job.queued`, keyed by `k`.
 async fn service(database: &str, clauses: &str) -> Service {
-    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
-    let log = fresh_log(&url, database).await.expect("a fresh log");
+    let log = fresh_log(database).await.expect("a fresh log");
     let stopping = CancellationToken::new();
     let service = Service {
         router: switchboard_server::router(log.clone(), Vec::new(), Vec::new(), stopping.clone()),

@@ -14,7 +14,7 @@ use axum::http::{Request, header};
 use fastrand::Rng;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
-use switchboard_conformance::{DATABASE_URL, fresh_log};
+use switchboard_conformance::{fresh_log, postgres};
 use switchboard_mcp_events::{Config as Mcp, Listeners};
 use switchboard_server::sql;
 use switchboard_store::{Error, Outcome, Store};
@@ -52,7 +52,6 @@ const SHARES: &str = "CREATE SUBSCRIPTION shares AS SELECT * FROM job.queued
 
 #[tokio::test]
 async fn leases_hold_through_faults() {
-    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
     let number = |name| {
         std::env::var(name)
             .ok()
@@ -66,7 +65,7 @@ async fn leases_hold_through_faults() {
             .collect(),
     };
     for seed in seeds {
-        if let Err(problem) = case(&url, seed).await {
+        if let Err(problem) = case(seed).await {
             panic!("{SEED}={seed}\n{problem}");
         }
     }
@@ -110,9 +109,10 @@ struct World {
     done: CancellationToken,
 }
 
-async fn case(url: &str, seed: u64) -> Result<(), String> {
+async fn case(seed: u64) -> Result<(), String> {
     let mut rng = Rng::with_seed(seed);
-    let log = fresh_log(url, DATABASE).await.expect("a log");
+    let log = fresh_log(DATABASE).await.expect("a log");
+    let url = postgres().await.expect("started");
     let (admin, connection) = url
         .parse::<Config>()
         .expect("a URL")

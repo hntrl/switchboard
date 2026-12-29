@@ -32,7 +32,7 @@ Postgres.
 ## Tests
 
 ```sh
-cargo xtask sdks pi      # from the repo root, with SWITCHBOARD_DATABASE_URL set
+cargo xtask sdks pi      # from the repo root
 ```
 
 They run Pi itself, so nothing stands in for it. tests/model.ts is the model behind it, which reads
