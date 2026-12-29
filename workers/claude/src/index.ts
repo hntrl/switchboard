@@ -1,4 +1,5 @@
 /** Runs Claude on Switchboard events: a session per key, and a query per delivery. */
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 
 import { type Options, getSessionInfo, query } from "@anthropic-ai/claude-agent-sdk";

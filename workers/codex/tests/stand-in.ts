@@ -5,6 +5,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import process from "node:process";
 import { text } from "node:stream/consumers";
 
 import { act, callTool } from "@switchboard/sdk/testing";

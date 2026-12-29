@@ -4,12 +4,16 @@
   "description": "Consume Switchboard subscriptions from TypeScript",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "exports": {
     ".": "./dist/src/index.js",
     "./testing": "./dist/tests/testing.js"
   },
-  "files": ["dist/src"],
+  "files": [
+    "dist/src"
+  ],
   "scripts": {
     "build": "tsc",
     "test": "tsc && node --test dist/tests/serve.test.js"

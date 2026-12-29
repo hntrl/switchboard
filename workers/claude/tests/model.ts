@@ -26,7 +26,11 @@ export async function model(t: TestContext, turns: Turn[]): Promise<string> {
       tools?: { name: string }[];
     };
     const blocks = messages.flatMap(({ role, content }) =>
-      role !== "user" ? [] : typeof content === "string" ? [{ type: "text", text: content }] : content,
+      role !== "user"
+        ? []
+        : typeof content === "string"
+          ? [{ type: "text", text: content }]
+          : content,
     );
     // Claude Code adds messages of its own.
     const texts = blocks.map((block) => block.text ?? "");

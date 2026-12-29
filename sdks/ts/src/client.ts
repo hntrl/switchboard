@@ -1,6 +1,3 @@
-import { randomUUID } from "node:crypto";
-import { hostname } from "node:os";
-
 import { z } from "zod";
 
 const LEASE_ENDED = -32001;
@@ -66,13 +63,13 @@ export interface McpServer {
 
 /** A connection to the layer. Times are in seconds. */
 export class Switchboard {
-  /** What `system.keys` shows for a leased key, so each process needs its own. */
+  /** What `system.keys` shows for a leased key, so each process needs its own. Random by default. */
   readonly worker: string;
   readonly #url: string;
 
   constructor(url = "http://127.0.0.1:7922", options: { worker?: string } = {}) {
     this.#url = url;
-    this.worker = options.worker ?? `${hostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
+    this.worker = options.worker ?? crypto.randomUUID();
   }
 
   /**

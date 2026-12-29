@@ -1,5 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { z } from "zod";
 
 import { type Lease, LeaseEnded, Refused, Row, type Switchboard } from "./client.js";
@@ -99,7 +97,7 @@ export async function serve(
     } catch (error) {
       console.warn("couldn't read the catalog:", error);
     }
-    await sleep(RECHECK * 1000, undefined, { signal }).catch(() => {});
+    await sleep(RECHECK, signal);
   }
   await Promise.all(running);
 }
@@ -178,7 +176,7 @@ class Tunnel {
         });
       } catch (error) {
         console.warn(`couldn't take from ${name}:`, error);
-        await sleep(RECHECK * 1000, undefined, { signal }).catch(() => {});
+        await sleep(RECHECK, signal);
         continue;
       }
       for (const lease of leases) {
@@ -228,7 +226,7 @@ class Tunnel {
   /** Keeps the lease while its delivery runs. */
   async #extend(lease: Lease, held: Held, seconds: number, ended: AbortSignal): Promise<void> {
     while (!ended.aborted && !held.lost.aborted) {
-      await sleep((seconds * 1000) / 3, undefined, { signal: ended }).catch(() => {});
+      await sleep(seconds / 3, ended);
       if (ended.aborted) return;
       const asked = performance.now();
       try {
@@ -249,7 +247,7 @@ class Tunnel {
       } catch (error) {
         // Such as when an earlier try got through, but its answer didn't.
         if (error instanceof Refused) return;
-        await sleep(RECHECK * 1000, undefined, { signal: lost }).catch(() => {});
+        await sleep(RECHECK, lost);
       }
     }
   }
@@ -263,7 +261,7 @@ class Tunnel {
 class Held {
   readonly #lost = new AbortController();
   readonly lost = this.#lost.signal;
-  #timer: NodeJS.Timeout | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(deadline: number) {
     this.until(deadline);
@@ -277,6 +275,20 @@ class Held {
   done(): void {
     clearTimeout(this.#timer);
   }
+}
+
+/** Resolves after `seconds`, or as soon as `signal` aborts. */
+function sleep(seconds: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, seconds * 1000);
+    signal.addEventListener("abort", done);
+  });
 }
 
 function orAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {

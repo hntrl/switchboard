@@ -4,8 +4,12 @@
   "description": "Run Claude on Switchboard events",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=20" },
-  "bin": { "switchboard-claude": "dist/src/main.js" },
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "switchboard-claude": "dist/src/main.js"
+  },
   "exports": "./dist/src/index.js",
   "scripts": {
     "build": "tsc",

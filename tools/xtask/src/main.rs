@@ -101,9 +101,9 @@ fn sdks(names: &[&str]) -> Result<()> {
     )?;
     for name in names {
         match *name {
-            "ts" => typescript(&root, "@switchboard/sdk")?,
-            "codex" => typescript(&root, "@switchboard/codex")?,
-            "claude" => typescript(&root, "@switchboard/claude")?,
+            "ts" => typescript(&root, "sdks/ts", "@switchboard/sdk")?,
+            "codex" => typescript(&root, "workers/codex", "@switchboard/codex")?,
+            "claude" => typescript(&root, "workers/claude", "@switchboard/claude")?,
             "python" => python(&root, "sdks/python")?,
             "langgraph" => python(&root, "workers/langgraph")?,
             _ => bail!("there's no suite `{name}`\n\n{USAGE}"),
@@ -112,11 +112,22 @@ fn sdks(names: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Builds what a TypeScript package depends on in the workspace, and tests it. Leaves out the
-/// optional dependencies, which are the harnesses' binaries: the suites run on stand-ins.
-fn typescript(root: &Path, package: &str) -> Result<()> {
-    let pnpm = |args: &[&str]| run(Command::new("pnpm").args(args).current_dir(root));
-    pnpm(&["install", "--frozen-lockfile", "--no-optional"])?;
+/// Checks and tests a TypeScript package, after building what it depends on in the workspace.
+/// Leaves out the packages' optional dependencies, which are the harnesses' binaries: the suites
+/// run on stand-ins. The root's are the binaries of oxfmt and oxlint, so it keeps those.
+fn typescript(root: &Path, directory: &str, package: &str) -> Result<()> {
+    let install = ["install", "--frozen-lockfile", "--filter"];
+    let pnpm = |args: &[&str]| {
+        run(Command::new("pnpm")
+            .args(args)
+            // Otherwise it installs again before a script, with everything that was left out.
+            .env("pnpm_config_verify_deps_before_run", "false")
+            .current_dir(root))
+    };
+    pnpm(&[&install[..], &["!switchboard", "--no-optional"]].concat())?;
+    pnpm(&[&install[..], &["switchboard"]].concat())?;
+    pnpm(&["exec", "oxfmt", "--check", directory])?;
+    pnpm(&["exec", "oxlint", directory])?;
     pnpm(&["--filter", &format!("{package}^..."), "run", "build"])?;
     pnpm(&["--filter", package, "run", "test"])
 }
