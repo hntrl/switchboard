@@ -1,0 +1,263 @@
+//! Runs statements against the log.
+
+use serde_json::{Map, Value};
+use switchboard_compiler as compiler;
+use switchboard_dialect::ast::{self, Statement};
+use switchboard_dialect::catalog::{Change, EventType, Version};
+use switchboard_dialect::{Diagnostic, bind, event_name};
+use tokio_postgres::IsolationLevel;
+use tokio_postgres::error::SqlState;
+
+use crate::Store;
+use crate::catalog::{self, Folded};
+use crate::error::{Error, Result};
+use crate::events::{Appended, NewEvent, Writer};
+
+/// The most rows one SELECT returns.
+pub const MAX_ROWS: u64 = 1000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    /// A DDL statement, recorded in the log at `position`.
+    Changed {
+        event: String,
+        /// The type's latest version, now or when it was dropped.
+        version: u32,
+        position: i64,
+    },
+    Inserted(Vec<Appended>),
+    Rows {
+        rows: Vec<Map<String, Value>>,
+        /// More rows matched than [`MAX_ROWS`].
+        truncated: bool,
+    },
+}
+
+impl Store {
+    /// Runs one statement in its own transaction, as `caller`.
+    pub async fn execute(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
+        match statement {
+            Statement::Select(select) => self.select(select).await,
+            Statement::Insert(insert) => self.insert(caller, insert).await,
+            Statement::CreateEvent { .. }
+            | Statement::AddVersion { .. }
+            | Statement::DropEvent { .. } => self.change(caller, statement).await,
+        }
+    }
+
+    async fn select(&self, select: &ast::Select) -> Result<Outcome> {
+        let mut client = self.connection().await?;
+        // One snapshot, so the catalog matches the events it describes.
+        let tx = client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let catalog = self.catalog.current(&tx).await?;
+        let bound = bind::select(&catalog.catalog, select)?;
+        let found = tx
+            .query(&compiler::select(&bound, MAX_ROWS + 1), &[])
+            .await?;
+        let mut rows = Vec::with_capacity(found.len());
+        for row in found {
+            let mut values = Map::new();
+            for (n, output) in bound.outputs.iter().enumerate() {
+                let value: Option<Value> = row.try_get(n)?;
+                values.insert(output.name.clone(), value.unwrap_or_default());
+            }
+            rows.push(values);
+        }
+        let truncated = rows.len() as u64 > MAX_ROWS;
+        if truncated {
+            rows.pop();
+        }
+        Ok(Outcome::Rows { rows, truncated })
+    }
+
+    async fn insert(&self, caller: &str, insert: &ast::Insert) -> Result<Outcome> {
+        let mut client = self.connection().await?;
+        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
+        let catalog = self.catalog.current(&writer.tx).await?;
+        let bound = bind::insert(&catalog.catalog, insert)?;
+        let version = bound.event.latest();
+        let mut appended = Vec::with_capacity(bound.rows.len());
+        for row in bound.rows {
+            if let Some(id) = &row.id
+                && let Some(existing) = writer.existing(id).await?
+            {
+                appended.push(existing);
+                continue;
+            }
+            let data = Value::Object(row.data);
+            check(&writer, version, &data).await?;
+            unique(&writer, &bound.event, &data).await?;
+            let Value::Object(data) = data else {
+                unreachable!("built as an object above");
+            };
+            let event = NewEvent {
+                event: &bound.event.name,
+                version: version.number,
+                id: row.id.as_deref(),
+                data,
+                occurred_at: row.occurred_at,
+                in_response_to: &bound.in_response_to,
+            };
+            appended.push(writer.append(event).await?);
+        }
+        writer.commit().await?;
+        Ok(Outcome::Inserted(appended))
+    }
+
+    async fn change(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
+        let mut client = self.connection().await?;
+        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
+        let folded = self.catalog.current(&writer.tx).await?;
+        let change = folded.catalog.change(statement)?;
+        let event = match &change {
+            Change::Created(event) => {
+                create_indexes(&writer, event).await?;
+                event
+            }
+            Change::Altered(event) => {
+                verify_upcast(&writer, event).await?;
+                drop_indexes(&writer, &folded, &event.name).await?;
+                create_indexes(&writer, event).await?;
+                event
+            }
+            Change::Dropped(event) => {
+                drop_indexes(&writer, &folded, &event.name).await?;
+                event
+            }
+        };
+        let (name, data) = catalog::event(statement, &change)?;
+        let recorded = writer
+            .append(NewEvent {
+                event: name,
+                version: 1,
+                id: None,
+                data,
+                occurred_at: None,
+                in_response_to: &[],
+            })
+            .await?;
+        writer.commit().await?;
+        Ok(Outcome::Changed {
+            event: event.name.clone(),
+            version: event.latest().number,
+            position: recorded.position,
+        })
+    }
+}
+
+async fn check(writer: &Writer<'_>, version: &Version, data: &Value) -> Result<()> {
+    let Some(sql) = compiler::checks(version) else {
+        return Ok(());
+    };
+    let results: Vec<Option<bool>> = writer.tx.query_one(&sql, &[data]).await?.get(0);
+    let checks = version
+        .columns
+        .iter()
+        .filter_map(|column| Some((&column.name, column.check.as_ref()?)));
+    for ((column, check), passed) in checks.zip(results) {
+        // As in Postgres, a NULL result passes.
+        if passed == Some(false) {
+            return Err(Error::rejected(format!(
+                "`{column}` is {}, which fails CHECK ({})",
+                data[column], check.text
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn unique(writer: &Writer<'_>, event: &EventType, data: &Value) -> Result<()> {
+    for columns in &event.latest().unique {
+        let holder = writer
+            .tx
+            .query_opt(&compiler::unique_holder(event, columns), &[data])
+            .await?;
+        if let Some(holder) = holder {
+            let (id, position): (String, i64) = (holder.get(0), holder.get(1));
+            return Err(Error::Rejected(
+                Diagnostic::new(
+                    format!(
+                        "UNIQUE ({}) on {} is already taken by the event at _position \
+                         {position}, _id '{id}'",
+                        columns.join(", "),
+                        event_name(&event.name)
+                    ),
+                    None,
+                )
+                .hint(format!(
+                    "read it: SELECT * FROM {} WHERE _position = {position}",
+                    event_name(&event.name)
+                )),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Older events are all in the log already, so an upcast that reads every one of them now
+/// can't fail later.
+async fn verify_upcast(writer: &Writer<'_>, event: &EventType) -> Result<()> {
+    let version = event.latest().number;
+    let nulls: i64 = match writer
+        .tx
+        .query_one(&compiler::verify_upcast(event), &[])
+        .await
+        .map_err(Error::from)
+    {
+        Ok(row) => row.get(0),
+        Err(Error::Rejected(problem)) => {
+            return Err(Error::rejected(format!(
+                "the UPCAST fails on a stored event: {}",
+                problem.message
+            )));
+        }
+        Err(error) => return Err(error),
+    };
+    if nulls > 0 {
+        return Err(Error::rejected(format!(
+            "the UPCAST leaves a NOT NULL column of version {version} NULL on {nulls} stored \
+             events"
+        )));
+    }
+    Ok(())
+}
+
+async fn create_indexes(writer: &Writer<'_>, event: &EventType) -> Result<()> {
+    for (n, columns) in event.latest().unique.iter().enumerate() {
+        let sql =
+            compiler::create_unique_index(&index_name(writer.next_position(), n), event, columns);
+        writer.tx.batch_execute(&sql).await.map_err(|error| {
+            if error.code() == Some(&SqlState::UNIQUE_VIOLATION) {
+                Error::rejected(format!(
+                    "stored events already repeat UNIQUE ({})",
+                    columns.join(", ")
+                ))
+            } else {
+                error.into()
+            }
+        })?;
+    }
+    Ok(())
+}
+
+async fn drop_indexes(writer: &Writer<'_>, folded: &Folded, event: &str) -> Result<()> {
+    let event = folded.catalog.event(&event.into())?;
+    for n in 0..event.latest().unique.len() {
+        let name = index_name(folded.defined_at[&event.name], n);
+        writer
+            .tx
+            .batch_execute(&compiler::drop_index(&name))
+            .await?;
+    }
+    Ok(())
+}
+
+/// Named for the catalog event that defined it.
+fn index_name(defined_at: i64, n: usize) -> String {
+    format!("unique_{defined_at}_{n}")
+}

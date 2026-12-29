@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Datelike, NaiveDate, SubsecRound, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde_json::Value as Json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +99,7 @@ pub enum Const {
     Int(i64),
     Double(f64),
     Text(String),
-    Timestamptz(DateTime<Utc>),
+    Timestamptz(Timestamp),
     /// Whole seconds.
     Interval(i64),
     Json(Json),
@@ -143,7 +145,7 @@ impl Const {
             // Adding zero turns -0.0 into 0.0.
             Self::Double(value) => (*value + 0.0).into(),
             Self::Text(value) => value.as_str().into(),
-            Self::Timestamptz(value) => value.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string().into(),
+            Self::Timestamptz(value) => format!("{value:.6}").into(),
             Self::Interval(seconds) => format!("PT{seconds}S").into(),
             Self::Json(value) => value.clone(),
             Self::Array(values) => values.iter().map(Self::to_json).collect(),
@@ -151,16 +153,18 @@ impl Const {
     }
 }
 
-fn timestamptz(text: &str) -> Option<DateTime<Utc>> {
-    let at = match DateTime::parse_from_rfc3339(text) {
-        Ok(at) => at.to_utc(),
-        Err(_) => NaiveDate::parse_from_str(text, "%Y-%m-%d")
+fn timestamptz(text: &str) -> Option<Timestamp> {
+    let at = match text.parse::<Timestamp>() {
+        Ok(at) => at,
+        Err(_) => Date::strptime("%Y-%m-%d", text)
             .ok()?
-            .and_hms_opt(0, 0, 0)?
-            .and_utc(),
+            .to_zoned_datetime(TimeZone::UTC)
+            .ok()?
+            .timestamp(),
     };
     // Postgres keeps microseconds and has no year 0.
-    ((1..=9999).contains(&at.year())).then(|| at.trunc_subsecs(6))
+    let at = Timestamp::from_microsecond(at.as_microsecond()).ok()?;
+    (at.to_zoned_datetime(TimeZone::UTC).year() >= 1).then_some(at)
 }
 
 /// `<n> <unit> [<n> <unit> …]`, in seconds.

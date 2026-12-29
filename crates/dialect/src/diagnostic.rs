@@ -55,7 +55,12 @@ impl Diagnostic {
         let wrote = wrote.to_lowercase();
         let closest = known
             .into_iter()
-            .map(|name| (strsim::damerau_levenshtein(&wrote, &name.to_lowercase()), name))
+            .map(|name| {
+                (
+                    strsim::damerau_levenshtein(&wrote, &name.to_lowercase()),
+                    name,
+                )
+            })
             .filter(|(distance, name)| *distance <= name.len().div_ceil(4))
             .min();
         match closest {

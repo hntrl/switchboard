@@ -38,7 +38,10 @@ fn compile(catalog: &mut Catalog, statement: &Statement) -> Vec<String> {
                 .unique
                 .iter()
                 .map(|key| compiler::unique_holder(&bound.event, key));
-            compiler::checks(version).into_iter().chain(holders).collect()
+            compiler::checks(version)
+                .into_iter()
+                .chain(holders)
+                .collect()
         }
         _ => {
             let change = catalog.change(statement).expect("valid");

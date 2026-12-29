@@ -1,7 +1,53 @@
 //! The Postgres log and everything stored beside it: the single writer and insert path, the
 //! catalog, subscription keys and leases, and projector state.
 //!
-//! `events` knows nothing about subscriptions, leases, targets or MCP; `cargo xtask
-//! boundaries` enforces that.
+//! [`Store::execute`] runs one statement. `events` owns the table and knows nothing about
+//! subscriptions, leases, targets or MCP; `cargo xtask boundaries` enforces that.
 
+mod catalog;
+mod error;
 pub mod events;
+mod statements;
+
+use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod};
+use tokio_postgres::{Config, NoTls};
+
+pub use error::{Error, Result};
+pub use events::Appended;
+pub use statements::{MAX_ROWS, Outcome};
+
+/// What the compiled SQL expects: UTC, and quotes as the only special character in a string.
+const SESSION: &str = "-c TimeZone=UTC -c standard_conforming_strings=on";
+
+pub struct Store {
+    pool: Pool,
+    catalog: catalog::Cache,
+}
+
+impl Store {
+    /// Opens the log in the database at `url`, creating its tables if they're missing.
+    pub async fn open(url: &str) -> Result<Self> {
+        Self::connect(url.parse()?).await
+    }
+
+    /// [`Store::open`], from a parsed config.
+    pub async fn connect(mut config: Config) -> Result<Self> {
+        config.options(SESSION);
+        let manager = ManagerConfig {
+            recycling_method: RecyclingMethod::Fast,
+        };
+        let pool = Pool::builder(Manager::from_config(config, NoTls, manager))
+            .build()
+            .expect("a pool without timeouts needs no runtime");
+        let store = Self {
+            pool,
+            catalog: catalog::Cache::default(),
+        };
+        events::create_table(&mut *store.connection().await?).await?;
+        Ok(store)
+    }
+
+    async fn connection(&self) -> Result<Object> {
+        Ok(self.pool.get().await?)
+    }
+}

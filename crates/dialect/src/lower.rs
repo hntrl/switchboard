@@ -51,9 +51,8 @@ fn lower(parsed: &ast::Expr, depth: usize) -> Result<Expr> {
             _ => return Err(unsupported(parsed)),
         },
         ast::Expr::BinaryOp { left, op, right } => ExprKind::Binary {
-            op: binary_op(op).ok_or_else(|| {
-                Diagnostic::new(format!("`{op}` isn't supported"), start(parsed))
-            })?,
+            op: binary_op(op)
+                .ok_or_else(|| Diagnostic::new(format!("`{op}` isn't supported"), start(parsed)))?,
             left: lower(left)?,
             right: lower(right)?,
         },
@@ -129,11 +128,10 @@ fn call(
             .iter()
             .map(|function| format!("`{}`", function.name()))
             .collect();
-        return Err(Diagnostic::new(
-            format!("`{written}()` isn't supported"),
-            start(parsed),
-        )
-        .hint(format!("the functions are: {}", known.join(", "))));
+        return Err(
+            Diagnostic::new(format!("`{written}()` isn't supported"), start(parsed))
+                .hint(format!("the functions are: {}", known.join(", "))),
+        );
     };
     let ast::Function {
         name: _,
@@ -262,10 +260,9 @@ pub fn data_type_at(data_type: &DataType, at: Option<Location>) -> Result<Type> 
         DataType::BigInt(None) | DataType::Int8(None) => return Ok(Type::BigInt),
         DataType::DoublePrecision | DataType::Float8 => return Ok(Type::Double),
         DataType::Boolean | DataType::Bool => return Ok(Type::Boolean),
-        DataType::Timestamp(
-            None,
-            ast::TimezoneInfo::Tz | ast::TimezoneInfo::WithTimeZone,
-        ) => return Ok(Type::Timestamptz),
+        DataType::Timestamp(None, ast::TimezoneInfo::Tz | ast::TimezoneInfo::WithTimeZone) => {
+            return Ok(Type::Timestamptz);
+        }
         DataType::Interval {
             fields: None,
             precision: None,
@@ -279,11 +276,10 @@ pub fn data_type_at(data_type: &DataType, at: Option<Location>) -> Result<Type> 
                 Type::Double => Scalar::Double,
                 Type::Boolean => Scalar::Boolean,
                 _ => {
-                    return Err(Diagnostic::new(
-                        format!("`{data_type}` isn't supported"),
-                        at,
-                    )
-                    .hint("use JSONB for lists of anything but text, numbers and booleans"));
+                    return Err(
+                        Diagnostic::new(format!("`{data_type}` isn't supported"), at)
+                            .hint("use JSONB for lists of anything but text, numbers and booleans"),
+                    );
                 }
             };
             return Ok(Type::Array(scalar));

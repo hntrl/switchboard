@@ -1,93 +1,79 @@
-//! The conformance engine: runs sqllogictest records against real Postgres.
-//!
-//! Statements go straight to Postgres until the dialect has statements, which proves the
-//! harness and its database handling. Then they go through the layer's `sql` path.
+//! The conformance engine: runs sqllogictest records through the `sql` tool's own path, on
+//! real Postgres.
 
+use std::sync::Arc;
+
+use serde_json::Value;
 use sqllogictest::{AsyncDB, DBOutput, DefaultColumnType};
-use tokio_postgres::{Client, Config, Error, NoTls, SimpleQueryMessage};
+use switchboard_server::sql::{self, Failure};
+use switchboard_store::{Outcome, Store};
+use tokio_postgres::{Config, NoTls};
 
 /// The variable that names the Postgres server conformance runs on.
 pub const DATABASE_URL: &str = "SWITCHBOARD_DATABASE_URL";
 
-/// One connection to a conformance database.
-pub struct Postgres {
-    client: Client,
+/// One caller of a log.
+pub struct Caller {
+    pub store: Arc<Store>,
+    pub name: String,
 }
 
-impl Postgres {
-    /// Drops and recreates `database` on the server at `url`, and returns its config.
-    pub async fn recreate(url: &str, database: &str) -> Result<Config, Error> {
-        let admin = Self::connect(&url.parse()?).await?;
-        // Separate statements: neither may run inside the implicit transaction of a batch.
-        let admin = &admin.client;
-        admin
-            .batch_execute(&format!(
-                "DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)"
-            ))
-            .await?;
-        admin
-            .batch_execute(&format!("CREATE DATABASE \"{database}\""))
-            .await?;
-        let mut config: Config = url.parse()?;
-        config.dbname(database);
-        Ok(config)
-    }
-
-    /// Connects to `config`, driving the connection on the current runtime.
-    pub async fn connect(config: &Config) -> Result<Self, Error> {
-        let (client, connection) = config.connect(NoTls).await?;
-        tokio::spawn(connection);
-        Ok(Self { client })
-    }
+/// Drops and recreates `database` on the server at `url`, and opens a log on it.
+pub async fn fresh_store(url: &str, database: &str) -> anyhow::Result<Store> {
+    let mut config: Config = url.parse()?;
+    let (admin, connection) = config.connect(NoTls).await?;
+    tokio::spawn(connection);
+    // Separate statements: neither may run inside the implicit transaction of a batch.
+    admin
+        .batch_execute(&format!(
+            "DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)"
+        ))
+        .await?;
+    admin
+        .batch_execute(&format!("CREATE DATABASE \"{database}\""))
+        .await?;
+    Ok(Store::connect(config.dbname(database).clone()).await?)
 }
 
 #[async_trait::async_trait]
-impl AsyncDB for Postgres {
-    type Error = Error;
+impl AsyncDB for Caller {
+    type Error = Failure;
     type ColumnType = DefaultColumnType;
 
-    async fn run(&mut self, sql: &str) -> Result<DBOutput<DefaultColumnType>, Error> {
-        let mut columns = None;
-        let mut rows = Vec::new();
-        let mut affected = 0;
-        for message in self.client.simple_query(sql).await? {
-            match message {
-                SimpleQueryMessage::RowDescription(description) => {
-                    columns = Some(description.len())
-                }
-                SimpleQueryMessage::Row(row) => rows.push(
-                    (0..row.len())
-                        .map(|i| match row.get(i) {
-                            None => "NULL".to_owned(),
-                            Some("") => "(empty)".to_owned(),
-                            Some(value) => value.to_owned(),
-                        })
-                        .collect(),
-                ),
-                SimpleQueryMessage::CommandComplete(n) => affected = n,
-                _ => {}
-            }
-        }
-        Ok(match columns {
-            Some(n) => DBOutput::Rows {
-                types: vec![DefaultColumnType::Any; n],
-                rows,
+    /// `statement count` counts the events an INSERT added, so not the duplicates.
+    async fn run(&mut self, text: &str) -> Result<DBOutput<DefaultColumnType>, Failure> {
+        let mut outcomes = sql::run(&self.store, &self.name, text).await?;
+        Ok(match outcomes.pop().expect("one outcome per statement") {
+            Outcome::Changed { .. } => DBOutput::StatementComplete(0),
+            Outcome::Inserted(events) => DBOutput::StatementComplete(
+                events.iter().filter(|event| !event.duplicate).count() as u64,
+            ),
+            Outcome::Rows { rows, .. } => DBOutput::Rows {
+                types: vec![DefaultColumnType::Any; rows.first().map_or(0, |row| row.len())],
+                rows: rows
+                    .iter()
+                    .map(|row| row.values().map(cell).collect())
+                    .collect(),
             },
-            None => DBOutput::StatementComplete(affected),
         })
     }
 
     async fn shutdown(&mut self) {}
 
     fn engine_name(&self) -> &str {
-        "postgres"
+        "switchboard"
     }
 
     async fn sleep(duration: std::time::Duration) {
         tokio::time::sleep(duration).await;
     }
+}
 
-    fn error_sql_state(error: &Error) -> Option<String> {
-        error.code().map(|code| code.code().to_owned())
+fn cell(value: &Value) -> String {
+    match value {
+        Value::Null => "NULL".to_owned(),
+        Value::String(text) if text.is_empty() => "(empty)".to_owned(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
     }
 }

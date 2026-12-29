@@ -1,0 +1,39 @@
+# UNIQUE is how writers racing on one decision find out who won.
+
+statement ok
+CREATE EVENT agent.support.thread_claimed VERSION 1 (
+  channel TEXT NOT NULL, ts TEXT, UNIQUE (channel, ts)
+)
+
+connection first
+statement ok
+INSERT INTO agent.support.thread_claimed (_id, channel, ts) VALUES ('claim', 'C1', '1.2')
+
+connection second
+statement error UNIQUE \(channel, ts\) on agent.support.thread_claimed is already taken by the event at _position 2, _id 'claim'
+INSERT INTO agent.support.thread_claimed (channel, ts) VALUES ('C1', '1.2')
+
+# As in Postgres, NULLs never collide.
+statement count 2
+INSERT INTO agent.support.thread_claimed (channel) VALUES ('C1'), ('C1')
+
+# One bad row refuses the whole INSERT.
+statement error already taken
+INSERT INTO agent.support.thread_claimed (channel, ts) VALUES ('C2', '1'), ('C2', '1')
+
+query I
+SELECT _position FROM agent.support.thread_claimed
+----
+2
+3
+4
+
+# Adding UNIQUE to a type whose events already break it is refused.
+statement ok
+CREATE EVENT a.b VERSION 1 (n INT)
+
+statement ok
+INSERT INTO a.b (n) VALUES (1), (1)
+
+statement error stored events already repeat UNIQUE \(n\)
+ALTER EVENT a.b ADD VERSION 2 (n INT, UNIQUE (n)) UPCAST FROM 1 AS SELECT *

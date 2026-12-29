@@ -20,10 +20,7 @@ pub const SYSTEM_COLUMNS: [(&str, Type); 8] = [
     ("_occurred_at", Type::Timestamptz),
     ("_recorded_at", Type::Timestamptz),
     ("_appended_by", Type::Text),
-    (
-        "_in_response_to",
-        Type::Array(crate::types::Scalar::Text),
-    ),
+    ("_in_response_to", Type::Array(crate::types::Scalar::Text)),
 ];
 
 #[derive(Debug, Clone)]
@@ -136,7 +133,7 @@ pub struct Insert {
 #[derive(Debug, Clone, Default)]
 pub struct Row {
     pub id: Option<String>,
-    pub occurred_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub occurred_at: Option<jiff::Timestamp>,
     /// The declared columns that aren't NULL.
     pub data: serde_json::Map<String, serde_json::Value>,
 }

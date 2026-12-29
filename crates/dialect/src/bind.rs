@@ -53,7 +53,9 @@ impl Scope {
                 format!("`{qualifier}` isn't an alias here"),
                 qualifier.at,
             )
-            .hint(format!("write `{name}` alone; to read inside JSONB, use `->>`")));
+            .hint(format!(
+                "write `{name}` alone; to read inside JSONB, use `->>`"
+            )));
         }
         self.columns
             .iter()
@@ -159,27 +161,17 @@ impl Scope {
         use BinaryOp::*;
         let new = |left, right, ty| Expr::new(ExprKind::Binary { op, left, right }, ty);
         Ok(match op {
-            And | Or => new(
-                self.condition(left)?,
-                self.condition(right)?,
-                Type::Boolean,
-            ),
+            And | Or => new(self.condition(left)?, self.condition(right)?, Type::Boolean),
             Eq | NotEq | Lt | LtEq | Gt | GtEq => {
                 not_null_literal(left)?;
                 not_null_literal(right)?;
-                let sides = vec![
-                    (self.expr(left)?, left.at),
-                    (self.expr(right)?, right.at),
-                ];
+                let sides = vec![(self.expr(left)?, left.at), (self.expr(right)?, right.at)];
                 let [left, right] = pair(unify(sides)?);
                 comparable(left.ty, op, at)?;
                 new(left, right, Type::Boolean)
             }
             Add | Subtract | Multiply | Divide | Modulo => {
-                let sides = vec![
-                    (self.expr(left)?, left.at),
-                    (self.expr(right)?, right.at),
-                ];
+                let sides = vec![(self.expr(left)?, left.at), (self.expr(right)?, right.at)];
                 for (side, at) in &sides {
                     if !side.ty.is_number() {
                         return Err(Diagnostic::new(
@@ -227,7 +219,11 @@ impl Scope {
                         ));
                     }
                 };
-                let ty = if op == JsonGet { Type::Jsonb } else { Type::Text };
+                let ty = if op == JsonGet {
+                    Type::Jsonb
+                } else {
+                    Type::Text
+                };
                 new(value, key, ty)
             }
         })
@@ -401,7 +397,11 @@ fn from(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Scope)> {
             Source::Log => unreachable!("handled above"),
             Source::Event { name, version } => (vec![(catalog.event(name)?, name.at)], *version),
             Source::Prefix(name) => (
-                catalog.under(name)?.into_iter().map(|e| (e, name.at)).collect(),
+                catalog
+                    .under(name)?
+                    .into_iter()
+                    .map(|e| (e, name.at))
+                    .collect(),
                 None,
             ),
         };
@@ -670,9 +670,7 @@ fn scalar(literal: &Literal, ty: Type) -> std::result::Result<Const, String> {
         #[expect(clippy::cast_precision_loss, reason = "what DOUBLE PRECISION means")]
         (Literal::Int(value), Type::Double) => Ok(Const::Double(*value as f64)),
         (Literal::Float(value), Type::Double) => Ok(Const::Double(*value)),
-        (Literal::String(text), Type::Array(_)) => {
-            Err(format!("got '{text}'; write ARRAY[…]"))
-        }
+        (Literal::String(text), Type::Array(_)) => Err(format!("got '{text}'; write ARRAY[…]")),
         (Literal::String(text), _) => Const::from_text(text, ty),
         _ => Err(format!("got {literal}")),
     }
@@ -737,8 +735,9 @@ fn coerce(expr: Expr, ty: Type, at: Option<Location>) -> Result<Expr> {
             unreachable!("untyped expressions are constants");
         };
         let value = match value {
-            Const::Text(text) => Const::from_text(&text, ty)
-                .map_err(|problem| Diagnostic::new(problem, at))?,
+            Const::Text(text) => {
+                Const::from_text(&text, ty).map_err(|problem| Diagnostic::new(problem, at))?
+            }
             other => other,
         };
         return Ok(Expr::new(ExprKind::Const(value), ty));
@@ -782,9 +781,9 @@ fn boolean(expr: Expr, at: Option<Location>) -> Result<Expr> {
 fn comparable(ty: Type, op: BinaryOp, at: Option<Location>) -> Result<()> {
     let is_equality = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
     match ty {
-        Type::Array(_) => Err(
-            Diagnostic::new("arrays can't be compared", at).hint("use `x = ANY(array)`"),
-        ),
+        Type::Array(_) => {
+            Err(Diagnostic::new("arrays can't be compared", at).hint("use `x = ANY(array)`"))
+        }
         Type::Jsonb if !is_equality => Err(Diagnostic::new(
             format!("`{}` can't compare JSONB", op.sql()),
             at,

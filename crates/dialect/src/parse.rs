@@ -273,10 +273,7 @@ impl Grammar<'_> {
         let next = self.peek();
         let at = Location::known(next.span.start);
         let is_literal = match &next.token {
-            Token::Word(_) => matches!(
-                unquoted(&next).as_deref(),
-                Some("TRUE" | "FALSE" | "NULL")
-            ),
+            Token::Word(_) => matches!(unquoted(&next).as_deref(), Some("TRUE" | "FALSE" | "NULL")),
             Token::Number(..)
             | Token::SingleQuotedString(_)
             | Token::EscapedStringLiteral(_)
@@ -325,11 +322,7 @@ impl Grammar<'_> {
             Vec::new()
         };
         let limit = if self.eat_word("LIMIT") {
-            Some(
-                self.parser
-                    .parse_literal_uint()
-                    .map_err(from_sqlparser)?,
-            )
+            Some(self.parser.parse_literal_uint().map_err(from_sqlparser)?)
         } else {
             None
         };
@@ -453,10 +446,11 @@ impl Grammar<'_> {
     fn event_segment(&mut self) -> Result<Name> {
         let name = self.column_name()?;
         if name.value.contains('.') {
-            return Err(
-                Diagnostic::new("a quoted part of an event name can't hold a dot", name.at)
-                    .hint("quote each part on its own: `\"a\".\"b\"`"),
-            );
+            return Err(Diagnostic::new(
+                "a quoted part of an event name can't hold a dot",
+                name.at,
+            )
+            .hint("quote each part on its own: `\"a\".\"b\"`"));
         }
         Ok(name)
     }

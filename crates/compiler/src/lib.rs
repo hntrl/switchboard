@@ -2,12 +2,12 @@
 //! everything here is built from `switchboard_dialect::bound`, and [`literal`] and
 //! [`quoted`] are the only ways text gets in.
 //!
-//! The SQL runs against the store's `events` table and expects its session settings
-//! (`TimeZone = UTC`, `IntervalStyle = iso_8601`).
+//! The SQL runs against the store's `events` table and expects its session's `TimeZone` to be
+//! UTC.
 
 mod expr;
 
-use switchboard_dialect::bound::{PAYLOAD, Read, Relation, Select};
+use switchboard_dialect::bound::{Expr, PAYLOAD, Read, Relation, Select};
 use switchboard_dialect::catalog::{Column, EventType, Version};
 use switchboard_dialect::types::{Scalar, Type};
 
@@ -25,11 +25,7 @@ const SYSTEM_NAMES: &str = "_position, _event, _version, _id, _occurred_at, _rec
 
 /// Each output comes back as one `jsonb` column, in order. At most `max_rows` rows.
 pub fn select(select: &Select, max_rows: u64) -> String {
-    let outputs: Vec<String> = select
-        .outputs
-        .iter()
-        .map(|output| format!("to_jsonb({})", expr(&output.expr)))
-        .collect();
+    let outputs: Vec<String> = select.outputs.iter().map(|o| output(&o.expr)).collect();
     let filter = match &select.filter {
         Some(filter) => format!(" WHERE {}", expr(filter)),
         None => String::new(),
@@ -50,6 +46,17 @@ pub fn select(select: &Select, max_rows: u64) -> String {
         relation(&select.relation),
         order_by.join(", "),
     )
+}
+
+/// An output value as JSON, spelled the way `Const::to_json` spells it in `data`.
+fn output(value: &Expr) -> String {
+    let sql = expr(value);
+    let sql = match value.ty {
+        Type::Timestamptz => format!(r#"to_char({sql}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#),
+        Type::Interval => format!("'PT' || trim_scale(extract(epoch FROM {sql})) || 'S'"),
+        _ => sql,
+    };
+    format!("to_jsonb({sql})")
 }
 
 fn relation(relation: &Relation) -> String {

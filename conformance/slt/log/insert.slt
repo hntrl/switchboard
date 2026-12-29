@@ -1,0 +1,50 @@
+# Ids, idempotency, provenance and system columns.
+
+statement ok
+CREATE EVENT github.push VERSION 1 (repo TEXT)
+
+connection github
+statement count 1
+INSERT INTO github.push (_id, _occurred_at, repo) VALUES ('p1', '2026-01-02T03:04:05Z', 'a')
+
+# Inserts are idempotent on the caller and `_id`: a repeat adds nothing.
+connection github
+statement count 1
+INSERT INTO github.push (_id, repo) VALUES ('p1', 'a'), ('p2', 'b')
+
+# Another caller's `p1` is another event.
+connection gitlab
+statement count 1
+INSERT INTO github.push IN RESPONSE TO ('p1', 'p2') (_id, repo) VALUES ('p1', 'c')
+
+query ITTT
+SELECT _position, _id, _appended_by, _in_response_to, repo FROM github.push
+----
+2 p1 caller-2 [] a
+3 p2 caller-2 [] b
+4 p1 caller-3 ["p1","p2"] c
+
+query TT
+SELECT _occurred_at, repo FROM github.push WHERE _occurred_at IS NOT NULL
+----
+2026-01-02T03:04:05.000000Z a
+
+query I
+SELECT _position FROM github.push WHERE _recorded_at IS NULL
+----
+
+statement error _position
+INSERT INTO github.push (_position, repo) VALUES (1, 'a')
+
+statement error _appended_by
+INSERT INTO github.push (_appended_by, repo) VALUES ('someone-else', 'a')
+
+# Only the layer writes `system.*`.
+statement error system
+INSERT INTO system.event.created (name) VALUES ('x.y')
+
+statement error
+UPDATE github.push SET repo = 'z'
+
+statement error
+DELETE FROM github.push

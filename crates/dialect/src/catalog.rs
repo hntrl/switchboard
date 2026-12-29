@@ -124,9 +124,10 @@ impl Catalog {
                 .add_version(event, schema, upcast.as_ref())
                 .map(Change::Altered),
             Statement::DropEvent { event } => self.event(event).cloned().map(Change::Dropped),
-            Statement::Insert(_) | Statement::Select(_) => {
-                Err(Diagnostic::new("this statement doesn't change the catalog", None))
-            }
+            Statement::Insert(_) | Statement::Select(_) => Err(Diagnostic::new(
+                "this statement doesn't change the catalog",
+                None,
+            )),
         }
     }
 
@@ -169,7 +170,10 @@ impl Catalog {
             .collect();
         if events.is_empty() {
             return Err(Diagnostic::new(
-                format!("there are no events under `{}.*`", event_name(&prefix.value)),
+                format!(
+                    "there are no events under `{}.*`",
+                    event_name(&prefix.value)
+                ),
                 prefix.at,
             ));
         }
@@ -196,7 +200,9 @@ impl Catalog {
             && schema.version <= *last
         {
             return Err(Diagnostic::new(
-                format!("`{printed}` was dropped at version {last}, and its events are still in the log"),
+                format!(
+                    "`{printed}` was dropped at version {last}, and its events are still in the log"
+                ),
                 event.at,
             )
             .hint(format!("start the new type at VERSION {}", last + 1)));
@@ -230,7 +236,10 @@ impl Catalog {
         new.upcast = match upcast {
             Some(upcast) if upcast.from != last.number => {
                 return Err(Diagnostic::new(
-                    format!("UPCAST reads the version before: use `FROM {}`", last.number),
+                    format!(
+                        "UPCAST reads the version before: use `FROM {}`",
+                        last.number
+                    ),
                     event.at,
                 ));
             }
@@ -362,15 +371,11 @@ fn additive(old: &Version, new: &Version, event: &Name) -> Result<Vec<Expr>> {
                 "changes `{}` from {} to {}",
                 column.name, before.ty, column.ty
             ))),
-            Some(before) if column.not_null && !before.not_null => Err(breaking(format!(
-                "makes `{}` NOT NULL",
-                column.name
-            ))),
+            Some(before) if column.not_null && !before.not_null => {
+                Err(breaking(format!("makes `{}` NOT NULL", column.name)))
+            }
             Some(_) => Ok(Expr::column(&column.name, column.ty)),
-            None if column.not_null => Err(breaking(format!(
-                "adds `{}` as NOT NULL",
-                column.name
-            ))),
+            None if column.not_null => Err(breaking(format!("adds `{}` as NOT NULL", column.name))),
             None => Ok(Expr::null(column.ty)),
         })
         .collect()
