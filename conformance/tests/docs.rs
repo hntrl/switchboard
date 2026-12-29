@@ -37,12 +37,18 @@ const GIVEN: &str = "
       OPTIONS (repo_path = '/workspace/langgraph');
 ";
 
-/// The token of a run that the spec's `call_notes` started.
-async fn lease(log: &Listeners) -> String {
-    let call = "INSERT INTO gong.transcript.created (call_id) VALUES (43)";
-    sql::run(log, "docs", None, call).await.expect("inserted");
+/// The token of a run: the spec's `call_notes` on a new call, or a page's `fix_checks` on an event
+/// that it inserted itself.
+async fn lease(log: &Listeners, doc: &str) -> String {
+    let subscription = if doc == "docs/spec.md" {
+        let call = "INSERT INTO gong.transcript.created (call_id) VALUES (43)";
+        sql::run(log, "docs", None, call).await.expect("inserted");
+        "call_notes"
+    } else {
+        "fix_checks"
+    };
     let lease = Duration::from_secs(60);
-    let taken = log.store().take("docs", "call_notes", 1, lease).await;
+    let taken = log.store().take("docs", subscription, 1, lease).await;
     taken.expect("takes").remove(0).token
 }
 
@@ -82,7 +88,7 @@ async fn documented_statements_run() {
                 .replace("1849302", "4")
                 .replace("1850000", "5");
             let token = if block.contains("DELIVER TO CURRENT") {
-                Some(lease(&log).await)
+                Some(lease(&log, doc).await)
             } else {
                 None
             };

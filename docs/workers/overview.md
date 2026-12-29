@@ -9,9 +9,9 @@ Switchboard comes with three:
 
 | worker | target type | a key is | a delivery is |
 | --- | --- | --- | --- |
-| [Codex](../../workers/codex/README.md) | `codex` | a Codex thread | a turn |
-| [Claude](../../workers/claude/README.md) | `claude` | a Claude session | a query |
-| [LangGraph](../../workers/langgraph/README.md) | `langgraph` | a thread on a deployment | a run |
+| [Codex](codex.md) | `codex` | a Codex thread | a turn |
+| [Claude](claude.md) | `claude` | a Claude session | a query |
+| [LangGraph](langgraph.md) | `langgraph` | a thread on a deployment | a run |
 
 ## Run one
 
@@ -83,4 +83,4 @@ WHERE status = 'parked' OR lag > 0;
 
 ## Write your own
 
-The SDKs in [`sdks/ts`](../../sdks/ts/src/index.ts) and [`sdks/python`](../../sdks/python/src/switchboard_sdk/__init__.py) do the leasing. You write `deliver`, and create a target type for it. [The spec](../spec.md#targets-and-workers) describes both.
+The TypeScript and Python SDKs do the leasing, so a worker for something else is one function. [Write a worker](custom.md) builds one.
