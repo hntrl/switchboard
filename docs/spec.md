@@ -106,7 +106,8 @@ Keywords are case-insensitive. `expr` is as in Postgres, limited to what's liste
 statement    = create_event | alter_event | drop_event | insert | select
              | attach | refresh | detach
              | create_type | drop_type | create_target | alter_target | drop_target
-             | create_sub | alter_sub | drop_sub | resume | skip | show ;
+             | create_sub | alter_sub | drop_sub | resume | skip | show
+             | create_proj | alter_proj | drop_proj | create_agg ;
 create_event = "CREATE" "EVENT" event schema ;
 alter_event  = "ALTER" "EVENT" event "ADD" schema
                [ "UPCAST" "FROM" version "AS" "SELECT" items ] ;
@@ -130,28 +131,43 @@ alter_target = "ALTER" "TARGET" name "OPTIONS" settings ;
 drop_target  = "DROP" "TARGET" name ;
 settings     = "(" name "=" value { "," name "=" value } ")" ;
 
-create_sub   = "CREATE" "SUBSCRIPTION" name "AS" query { clause | "FROM" "POSITION" integer } ;
-alter_sub    = "ALTER" "SUBSCRIPTION" name "AS" query { clause } ;
+create_sub   = "CREATE" "SUBSCRIPTION" name "AS" events { clause | "FROM" "POSITION" integer } ;
+alter_sub    = "ALTER" "SUBSCRIPTION" name "AS" events { clause } ;
 drop_sub     = "DROP" "SUBSCRIPTION" name ;
 clause       = "PARTITION" "BY" column { "," column }
-             | "COALESCE" "AFTER" integer ( "SECONDS" | "MINUTES" | "HOURS" | "DAYS" )
+             | "COALESCE" "AFTER" duration
              | "MAX" "ATTEMPTS" integer | "DELIVER" "TO" ( name | "CURRENT" ) | "WITH" settings ;
 resume       = "RESUME" "KEY" name string ;
 skip         = "SKIP" "EVENT" name string "AT" integer ;
-show         = "SHOW" ( "TARGETS" | "TARGET" "TYPES" | "SUBSCRIPTIONS" | "KEYS"
-                      | "MCP" "SERVERS" ) ;
+duration     = integer ( "SECONDS" | "MINUTES" | "HOURS" | "DAYS" ) ;
+
+create_proj  = "CREATE" "PROJECTION" name "AS" "SELECT" items from [ join ] rows ;
+alter_proj   = "ALTER" "PROJECTION" name "AS" "SELECT" items from [ join ] rows ;
+drop_proj    = "DROP" "PROJECTION" name ;
+create_agg   = "CREATE" "AGGREGATE" name "(" name source { "," source } ")"
+               "(" "STATE" "=" type "," "INIT" "=" value "," "STEP" "=" string ")" ;
+
+show         = "SHOW" ( "EVENTS" | "TARGETS" | "TARGET" "TYPES" | "SUBSCRIPTIONS" | "KEYS"
+                      | "PROJECTIONS" | "MCP" "SERVERS" ) ;
 
 insert       = "INSERT" "INTO" event [ "IN" "RESPONSE" "TO" "(" string { "," string } ")" ]
                "(" column { "," column } ")" "VALUES" row { "," row } ;
 row          = "(" value { "," value } ")" ;
 value        = literal | "ARRAY" "[" [ literal { "," literal } ] "]" ;
 
-select       = query [ "ORDER" "BY" order { "," order } ] [ "LIMIT" integer ] ;
-query        = "SELECT" items "FROM" source { "," source } [ "AS" alias ] [ "WHERE" expr ] ;
+select       = "SELECT" items from [ join ] [ "AS" "OF" "POSITION" integer ]
+               [ "WITH" "(" "MIN_POSITION" "=" integer ")" ] rows
+               [ "ORDER" "BY" order { "," order } ] [ "LIMIT" integer ] ;
+events       = "SELECT" items from [ "WHERE" expr ] ;
+from         = "FROM" source { "," source } [ [ "AS" ] alias ] ;
+join         = [ "INNER" | "LEFT" [ "OUTER" ] ] "JOIN" source [ [ "AS" ] alias ] "ON" expr ;
+rows         = [ "WINDOW" "SESSION" "(" duration ")" ] [ "WHERE" expr ]
+               [ "GROUP" "BY" expr { "," expr } ] ;
 items        = item { "," item } ;
 item         = "*" | expr [ "AS" name ] ;
-source       = "log" | event [ "@" version ] | event "." "*" | "system" "." view ;
-view         = "mcp_servers" | "target_types" | "targets" | "subscriptions" | "keys" ;
+source       = "log" | event [ "@" version ] | event "." "*" | projection | "system" "." view ;
+view         = "events" | "mcp_servers" | "target_types" | "targets" | "subscriptions" | "keys"
+             | "projections" ;
 order        = expr [ "ASC" | "DESC" ] [ "NULLS" ( "FIRST" | "LAST" ) ] ;
 
 expr         = literal | [ alias "." ] column | "(" expr ")" | "-" expr | "NOT" expr
@@ -164,10 +180,13 @@ expr         = literal | [ alias "." ] column | "(" expr ")" | "-" expr | "NOT" 
              | expr "=" "ANY" "(" expr ")"
              | "CASE" [ expr ] { "WHEN" expr "THEN" expr } [ "ELSE" expr ] "END"
              | "CAST" "(" expr "AS" type ")" | expr "::" type
-             | "coalesce" "(" expr { "," expr } ")" ;
+             | "coalesce" "(" expr { "," expr } ")"
+             | "jsonb_set" "(" expr "," string "," expr ")" | "to_jsonb" "(" expr ")"
+             | "count" "(" ( "*" | expr ) ")" | fold "(" expr ")" | aggregate "(" "*" ")" ;
+fold         = "sum" | "min" | "max" | "latest_by_position" | "collect_list" | "collect_set" ;
 ```
 
-`GROUP BY`, joins, `AS OF POSITION` and `WITH (MIN_POSITION)` aren't in the grammar yet, and neither are `system.events` and the statements from [Projections](#projections) on.
+`aggregate` is the name of a `CREATE AGGREGATE`. An event's name has a dot in it, and a projection's doesn't.
 
 ## Attaching MCP Events servers
 
@@ -424,11 +443,34 @@ CREATE AGGREGATE pr_lifecycle(e github.*) (
 );  -- pure SQL: no I/O, no clock, no randomness
 ```
 
-- **One position per projection, not per group.** Every row reflects the same `_position`, so `AS OF POSITION` is a consistent snapshot, and joins between projections line up.
-- **Changing one is a rebuild.** `ALTER PROJECTION … AS SELECT` bumps the version. A new projector rebuilds from `0` alongside the old one and swaps in once it has caught up (blue/green).
+- **One position per projection, not per group.** Every row reflects the same `_position`, so `AS OF POSITION` is a consistent snapshot, and joins between projections line up. A `SELECT` over projections that are at different positions reads everything as of the first of them.
+- **Changing one is a rebuild.** `ALTER PROJECTION … AS SELECT` bumps the version. A new projector rebuilds from `0` alongside the old one and swaps in once it has caught up (blue/green). Until then, reads get the old rows and columns. A change to the events or projections it reads rebuilds it too, if that could change its rows.
 - **Failure.** A fold that errors stops the projection at that position, with `status` and `error` shown in `system.projections`. The fix is `ALTER PROJECTION` with a query that handles the bad data. There is no skip, because a projection that skipped an event couldn't be rebuilt to the same result.
 - **Perfect memory.** Every row has a `_sources` column holding the positions it was folded from, so `SELECT * FROM log WHERE _position = ANY(row._sources)` returns the exact raw events. `AS OF POSITION` shows what could have been known at any earlier point.
+- **`AS OF POSITION` rereads the log.** It works the rows out from the events up to `n`, by today's definitions, so it's slower than reading the rows kept. A position the log hasn't got to is an error.
+- **`MIN_POSITION` waits.** The read waits until the projections in it have read up to `n`, so a writer sees its own events. After 30 seconds, or if one has stopped, it's an error.
 - **LLM summaries are events, not projections.** They aren't deterministic. An agent inserts its summary as an event, and projections can join over it.
+
+### Groups, windows and joins
+
+These work in any `SELECT`, over events or projections. A projection adds a few limits, because it has to keep its rows up one event at a time.
+
+| aggregate | gives |
+| --- | --- |
+| `count(*)`, `count(x)` | how many rows, or how many where `x` isn't NULL |
+| `sum(x)`, `min(x)`, `max(x)` | integers sum to `BIGINT`. Text is ordered by its bytes |
+| `latest_by_position(x)` | the last `x` that isn't NULL, in `_position` order |
+| `collect_list(x)`, `collect_set(x)` | an array of the `x` that aren't NULL: all in order, or each once and sorted. A list of `JSONB` is a `JSONB` array |
+| `name(*)` | a `CREATE AGGREGATE`, which folds whole events in `_position` order |
+
+- **Aggregates go in `SELECT` and `ORDER BY`.** `WHERE` is applied before grouping, and there's no `HAVING`: filter a projection instead. Without `GROUP BY` there's one group, even of no rows.
+- **`WINDOW SESSION (d)`** splits each group of events where nothing happened for longer than `d`. It goes by `_occurred_at`, or `_recorded_at` where that's NULL. An event that arrives late can join two sessions into one. `WINDOWSTART` is when the session's first event happened.
+- **A query has one `JOIN`,** inner or left. `ON` takes `=` between the two sides, joined by `AND`; other conditions go in `WHERE`. A projection can join another that joins.
+- **`*` can't be used** with `GROUP BY` or `JOIN`. Views can't be grouped or joined.
+- **In a projection:** `GROUP BY` folds events, not another projection's rows. There's no `ORDER BY` or `LIMIT`, no view, and no column whose name starts with `_`.
+- **An aggregate's `STEP`** is an expression in a string. It reads `state` and the event's columns, and has to have the state's type. `jsonb_set(json, '{path}', value)` and `to_jsonb(value)` are as in Postgres. An aggregate can't be altered or dropped, so a changed one gets a new name.
+- **What's in use stays.** A statement that would break a projection or an aggregate is refused.
+- **Rows come in the order of their first event,** unless `ORDER BY` says otherwise.
 
 ## System objects
 
@@ -445,7 +487,7 @@ CREATE EVENT system.subscription.created VERSION 1 (
 CREATE EVENT system.subscription.altered VERSION 1 (/* same columns */);
 CREATE EVENT system.subscription.dropped VERSION 1 (name TEXT NOT NULL);
 --   likewise system.event.*, system.projection.*, system.target.*, system.target_type.*,
---   and system.mcp_server.attached / altered / detached
+--   system.aggregate.created, and system.mcp_server.attached / altered / detached
 
 -- subscription keys
 CREATE EVENT system.key.parked VERSION 1 (
@@ -456,7 +498,7 @@ CREATE EVENT system.key.parked VERSION 1 (
 | view | one row per | adds |
 | --- | --- | --- |
 | `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `origin`, `origin_key` and `error`, and `system.targets` has `workers_online` and `backlog` |
-| `system.projections` | projection | `position, lag, status, error` |
+| `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. While it's rebuilding, `position` is that of the rows it's read from |
 | `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap` |
 | `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, status` (`idle`, `leased`, `parked`) |
 

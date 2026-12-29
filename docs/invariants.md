@@ -55,13 +55,15 @@ All of these run inside `cargo xtask gate`.
 | --- | --- |
 | Events know nothing about subscriptions, leases, targets or MCP | `cargo xtask boundaries`: the store `events` module rule and the crate table |
 | The layer never calls a harness. Only MCP listeners make outbound calls | `cargo xtask boundaries` (no path deps into sdks/ or workers/) and `cargo deny check` (HTTP clients only in mcp-events) |
-| Keys and leases exist only on subscriptions | binder errors on `PARTITION BY` in projections and on key statements against projections (not built yet, as there are no projections) |
+| Keys and leases exist only on subscriptions | the dialect refuses `PARTITION BY` in a projection and key statements against one: its `projections` snapshots and conformance `projections/define.slt` |
 | `WITH (…)` on a subscription holds only target-type options | the catalog checks it against `SUBSCRIPTION OPTIONS`; conformance `subscriptions/define.slt` |
 | Only the layer writes `system.*` | the binder refuses DDL and inserts on `system.*`; conformance `log/insert.slt` and `events/define.slt` |
 | Positions have no gaps and appear in order | one writer at a time, under an advisory lock held until commit (`events::Writer`) |
 | An MCP listener's cursor moves only in the transaction that appends what it read | `Store::receive` is the only code that moves it; the conformance `attach` test restarts listeners and servers |
 | The compiled SQL does what the dialect says | the differential suite: generated statements on Postgres and on the reference interpreter |
 | A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |
+| A projection's rows are what its query gives over the log up to its position | the differential suite reads every projection after each statement and compares it with the reference interpreter, which works it out from the start |
+| A projection's position moves only with its rows | `Store::advance` is the only code that moves it, in one transaction; the conformance `projections` test runs several projectors at once |
 | Ack writes nothing | the conformance `worker` test checks that the log doesn't grow |
 | One worker holds a key at a time, and gets its events in order | the lease fault checker (conformance `leases` test): seeded crashes, cut-off calls and expired leases |
 | A session never has two runs at once, also when several subscriptions deliver to it | they share its origin, and `Store::take` locks by origin; the lease fault checker |

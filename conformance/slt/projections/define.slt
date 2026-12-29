@@ -1,0 +1,151 @@
+# Projections and aggregates: what can be defined, what it says, and what it's worth reading.
+# Nothing runs the projector here, so a read waits for the position it needs.
+
+statement ok
+CREATE EVENT pr.opened VERSION 1 (repo TEXT, number INT, author TEXT)
+
+statement ok
+CREATE EVENT pr.merged VERSION 1 (repo TEXT, number INT, author TEXT)
+
+statement ok
+CREATE EVENT agent.t.triaged VERSION 1 (repo TEXT, number INT, severity TEXT)
+
+statement count 3
+INSERT INTO pr.opened (repo, number, author) VALUES
+  ('web', 1, 'ann'), ('api', 7, 'bob'), ('web', 2, 'ann')
+
+statement ok
+CREATE PROJECTION prs AS
+  SELECT repo, number, LATEST_BY_POSITION(_event) AS last_event, COLLECT_SET(author) AS people
+  FROM pr.* GROUP BY repo, number
+
+statement count 1
+INSERT INTO pr.merged (repo, number, author) VALUES ('web', 1, 'cat')
+
+query TITTT
+SELECT * FROM prs WITH (MIN_POSITION = 8)
+----
+web 1 pr.merged ["ann","cat"] [4,8]
+api 7 pr.opened ["bob"] [5]
+web 2 pr.opened ["ann"] [6]
+
+query TT
+SELECT last_event, _sources FROM prs AS OF POSITION 5 WHERE number = 1
+----
+pr.opened [4]
+
+# The positions a row came from are the raw events.
+query TT
+SELECT _event, data ->> 'author' AS author FROM log WHERE _position IN (4, 8)
+----
+pr.opened ann
+pr.merged cat
+
+statement ok
+CREATE PROJECTION open_prs AS
+  SELECT p.repo, p.number, t.severity
+  FROM prs p LEFT JOIN agent.t.triaged t ON t.repo = p.repo AND t.number = p.number
+  WHERE p.last_event <> 'pr.merged'
+
+statement count 1
+INSERT INTO agent.t.triaged (repo, number, severity) VALUES ('web', 2, 'high')
+
+query TITT
+SELECT * FROM open_prs WITH (MIN_POSITION = 10)
+----
+api 7 NULL [5]
+web 2 high [6,10]
+
+query TI
+SELECT repo, count(*) AS n FROM prs GROUP BY repo ORDER BY count(*) DESC
+----
+web 2
+api 1
+
+# A query can group with no projection at all.
+query II
+SELECT count(*) AS n, max(number) AS most FROM pr.opened AS OF POSITION 5
+----
+2 7
+
+query II
+SELECT count(*) AS n, max(number) AS most FROM pr.opened WHERE repo = 'none'
+----
+0 NULL
+
+statement error the log is only at 10
+SELECT * FROM prs AS OF POSITION 11
+
+statement error the projection `prs` already exists
+CREATE PROJECTION prs AS SELECT * FROM log
+
+statement error a projection has no `PARTITION BY`
+CREATE PROJECTION keyed AS SELECT * FROM pr.opened PARTITION BY repo
+
+statement error `prs` is a projection, and only subscriptions have keys
+RESUME KEY prs 'web'
+
+statement error a projection's GROUP BY folds events
+CREATE PROJECTION totals AS SELECT repo, count(*) AS n FROM prs GROUP BY repo
+
+statement error the projection `open_prs` uses the projection `prs`
+DROP PROJECTION prs
+
+statement error this would break the projection `open_prs`
+DROP EVENT agent.t.triaged
+
+# A fold of our own.
+statement ok
+CREATE AGGREGATE lifecycle(e pr.*) (
+  STATE = jsonb,
+  INIT = '{"status": "none"}',
+  STEP = $$ CASE e._event
+    WHEN 'pr.opened' THEN jsonb_set(state, '{status}', '"open"')
+    ELSE jsonb_set(state, '{status}', to_jsonb(e.author)) END $$
+)
+
+statement ok
+ALTER PROJECTION open_prs AS SELECT number, lifecycle(*) AS life FROM pr.* GROUP BY number
+
+query IT
+SELECT number, life FROM open_prs WITH (MIN_POSITION = 12)
+----
+1 {"status":"cat"}
+7 {"status":"open"}
+2 {"status":"open"}
+
+query TIIITT
+SELECT name, version, position, lag, status, error FROM system.projections
+----
+open_prs 2 12 0 running NULL
+prs 1 8 4 running NULL
+
+query TT
+SELECT _event, name FROM system.projection.*
+----
+system.projection.created prs
+system.projection.created open_prs
+system.projection.altered open_prs
+
+query TIT
+SELECT name, version, definition FROM system.projection.altered
+----
+open_prs 2 ALTER PROJECTION open_prs AS SELECT number, "lifecycle"(*) AS life FROM pr.* GROUP BY number
+
+query T
+SELECT definition FROM system.aggregate.created
+----
+CREATE AGGREGATE "lifecycle"(e pr.*) (STATE = JSONB, INIT = '{"status": "none"}', STEP = 'CASE e._event WHEN ''pr.opened'' THEN jsonb_set(state, ''{status}'', ''"open"'') ELSE jsonb_set(state, ''{status}'', to_jsonb(e.author)) END')
+
+query TIT
+SELECT * FROM system.events WHERE name < 'system'
+----
+agent.t.triaged 1 CREATE EVENT agent.t.triaged VERSION 1 (repo TEXT, number INT, severity TEXT)
+pr.merged 1 CREATE EVENT pr.merged VERSION 1 (repo TEXT, number INT, author TEXT)
+pr.opened 1 CREATE EVENT pr.opened VERSION 1 (repo TEXT, number INT, author TEXT)
+
+statement ok
+DROP PROJECTION open_prs
+
+statement error there's no projection `open_prs`
+SELECT * FROM open_prs

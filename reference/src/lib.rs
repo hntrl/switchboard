@@ -5,6 +5,7 @@
 //! parse or bind.
 
 mod eval;
+mod fold;
 mod queue;
 
 use std::cmp::Ordering;
@@ -43,6 +44,8 @@ struct Event {
     id: String,
     data: Map<String, Value>,
     occurred_at: Option<Timestamp>,
+    /// Close to when the store recorded its own, and never shown.
+    recorded_at: Timestamp,
     appended_by: String,
     in_response_to: Vec<String>,
 }
@@ -99,6 +102,12 @@ impl Log {
 
     fn select(&self, select: &ast::Select) -> Result<Vec<Map<String, Value>>> {
         let bound = bind::select(&self.catalog, select)?;
+        let head = self.events.len();
+        let until = select.as_of.map(|at| usize::try_from(at).expect("64 bits"));
+        let until = until.unwrap_or(head);
+        if until > head {
+            return Err(Error::Rejected(format!("the log is only at {head}")));
+        }
         // Evaluated for every row, kept or not: Postgres may, and then it fails if one does.
         let evaluate = |row: &Row| -> Result<Option<Vec<Const>>> {
             let passes = match &bound.filter {
@@ -116,7 +125,7 @@ impl Log {
             evaluate(&row)?;
         }
         let mut kept: Vec<(Vec<Const>, Row)> = Vec::new();
-        for row in self.relation(&bound.relation)? {
+        for row in self.relation(&bound.relation, until)? {
             if let Some(keys) = evaluate(&row)? {
                 kept.push((keys, row));
             }
@@ -151,19 +160,23 @@ impl Log {
             .collect()
     }
 
-    /// The rows of a FROM.
-    fn relation(&self, relation: &Relation) -> Result<Vec<Row>> {
-        if let Relation::View { view, rows } = relation {
-            return Ok(self.view(*view, rows));
+    /// The rows of a FROM, as of the position `until`.
+    fn relation(&self, relation: &Relation, until: usize) -> Result<Vec<Row>> {
+        match relation {
+            Relation::View { view, rows } => return self.view(*view, rows),
+            Relation::Projection(projection) => return self.projection(projection, until),
+            Relation::Fold(fold) => return self.groups(fold, until),
+            Relation::Join(join) => return self.join(join, until),
+            Relation::Log | Relation::Events { .. } => {}
         }
-        let events = self.events.iter().enumerate();
+        let events = self.events.iter().take(until).enumerate();
         let rows = events.filter_map(|(n, event)| {
             let declared = match relation {
                 Relation::Log => Ok(Row::new()),
                 Relation::Events { reads, .. } => {
                     declared(event, reads.iter().find(|read| reads_event(read, event))?)
                 }
-                Relation::View { .. } => unreachable!("handled above"),
+                _ => unreachable!("handled above"),
             };
             Some(declared.map(|mut row| {
                 row.extend(system(n + 1, event));
@@ -193,6 +206,7 @@ impl Log {
                 id: row.id.unwrap_or_else(|| format!("{GENERATED}{position}")),
                 data: row.data,
                 occurred_at: row.occurred_at,
+                recorded_at: Timestamp::now(),
                 appended_by: caller.to_owned(),
                 in_response_to: bound.in_response_to.clone(),
             };
@@ -248,6 +262,26 @@ impl Log {
                 });
                 (name, data)
             }
+            Change::Projected(projection) => {
+                let name = match projection.version {
+                    1 => "system.projection.created",
+                    _ => "system.projection.altered",
+                };
+                let data = json!({
+                    "name": projection.name,
+                    "version": projection.version,
+                    "definition": statement.to_string(),
+                });
+                (name, data)
+            }
+            Change::DroppedProjection(old) => {
+                ("system.projection.dropped", json!({ "name": old.name }))
+            }
+            Change::Aggregate(aggregate) => {
+                let definition = statement.to_string();
+                let data = json!({ "name": aggregate.name, "definition": definition });
+                ("system.aggregate.created", data)
+            }
             change => self.delivery(change),
         };
         let Value::Object(data) = data else {
@@ -260,6 +294,7 @@ impl Log {
             id: format!("{GENERATED}{position}"),
             data,
             occurred_at: None,
+            recorded_at: Timestamp::now(),
             appended_by: caller.to_owned(),
             in_response_to: Vec::new(),
         });
@@ -291,6 +326,7 @@ fn blanks(relation: &Relation) -> Result<Vec<Row>> {
             let blank = columns.map(|(name, _)| ((*name).to_owned(), Const::Null));
             return Ok(vec![blank.collect()]);
         }
+        _ => return Ok(vec![fold::blank(relation)?]),
     };
     let versions = reads.iter().flat_map(|read| {
         let versions = read.event.versions.iter().map(|version| version.number);
@@ -355,7 +391,7 @@ fn system(position: usize, event: &Event) -> Row {
             "_occurred_at",
             event.occurred_at.map_or(Const::Null, Const::Timestamptz),
         ),
-        ("_recorded_at", Const::Null),
+        ("_recorded_at", Const::Timestamptz(event.recorded_at)),
         ("_appended_by", text(&event.appended_by)),
         ("_in_response_to", Const::Array(ids)),
         (PAYLOAD, Const::Json(Value::Object(event.data.clone()))),

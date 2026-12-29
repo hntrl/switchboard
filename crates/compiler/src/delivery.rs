@@ -4,7 +4,7 @@ use switchboard_dialect::bound::{Expr, Select, Subscription, View};
 use switchboard_dialect::types::{Const, Type};
 
 use crate::expr::{constant, expr};
-use crate::{output, outputs, quoted, relation};
+use crate::{Reads, output, outputs, quoted, relation};
 
 /// The longest key kept whole, in bytes. An index can't hold a much longer one.
 const MAX_KEY: usize = 512;
@@ -38,14 +38,15 @@ pub fn reroute(subscription: &Subscription) -> String {
 fn matched(subscription: &Subscription) -> String {
     let query = &subscription.query;
     let filter = match &query.filter {
-        Some(filter) => format!(" AND {}", expr(filter)),
+        Some(filter) => format!(" WHERE {}", expr(filter)),
         None => String::new(),
     };
+    let read = Reads::only("e._position > $2::int8 AND e._position <= $3::int8");
     format!(
         "SELECT e._position AS position, e._recorded_at AS recorded_at, {} AS key \
-         FROM ({}) AS e WHERE e._position > $2::int8 AND e._position <= $3::int8{filter}",
+         FROM ({}) AS e{filter}",
         key(&subscription.key),
-        relation(&query.relation)
+        relation(&query.relation, &read)
     )
 }
 
@@ -71,7 +72,7 @@ pub fn deliver(query: &Select) -> String {
     format!(
         "SELECT {} FROM ({}) AS e WHERE e._position = ANY($1::int8[]) ORDER BY e._position",
         outputs(query),
-        relation(&query.relation)
+        relation(&query.relation, &Reads::default())
     )
 }
 
@@ -96,6 +97,19 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
              lease IS NOT NULL AND leased_until > statement_timestamp() AS is_leased \
              FROM subscription_keys) AS held) AS keys"
         ),
+        View::Projections => format!(
+            "SELECT {columns} FROM (SELECT known.*, live.position, \
+             (SELECT coalesce(max(position), 0) FROM events) - live.position AS lag, \
+             CASE WHEN newest.error IS NOT NULL THEN 'stopped' \
+             WHEN newest.id <> live.id THEN 'rebuilding' ELSE 'running' END AS status, \
+             newest.error FROM ({}) AS known \
+             JOIN projection_builds AS live ON live.projection = known.name AND live.is_live \
+             JOIN projection_builds AS newest ON newest.id = (SELECT max(id) \
+             FROM projection_builds AS build WHERE build.projection = known.name)) \
+             AS projections",
+            known(view, rows)
+        ),
+        View::Events => format!("SELECT {columns} FROM ({}) AS known", known(view, rows)),
         View::TargetTypes => format!("SELECT {columns} FROM ({}) AS known", known(view, rows)),
         View::Targets => format!(
             "SELECT {columns} FROM (SELECT *, (SELECT count(*) FROM workers \
@@ -119,6 +133,7 @@ fn known(view: View, rows: &[Vec<Const>]) -> String {
     let added = match view {
         View::Targets => 2,
         View::Subscriptions => 1,
+        View::Projections => 4,
         _ => 0,
     };
     if rows.is_empty() {

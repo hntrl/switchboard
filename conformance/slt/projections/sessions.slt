@@ -1,0 +1,37 @@
+# Session windows go by when events happened, and those can arrive in any order.
+
+statement ok
+CREATE EVENT chat.posted VERSION 1 (thread TEXT, body TEXT)
+
+statement ok
+CREATE PROJECTION sessions AS
+  SELECT thread, WINDOWSTART AS started, COLLECT_LIST(body) AS messages
+  FROM chat.posted WINDOW SESSION (30 MINUTES) GROUP BY thread
+
+statement count 4
+INSERT INTO chat.posted (_occurred_at, thread, body) VALUES
+  ('2026-01-31T09:00:00Z', 'a', 'one'), ('2026-01-31T09:30:00Z', 'a', 'two'),
+  ('2026-01-31T10:30:00Z', 'a', 'three'), ('2026-01-31T09:10:00Z', 'b', 'four')
+
+query TTTT
+SELECT * FROM sessions WITH (MIN_POSITION = 6)
+----
+a 2026-01-31T09:00:00.000000Z ["one","two"] [3,4]
+a 2026-01-31T10:30:00.000000Z ["three"] [5]
+b 2026-01-31T09:10:00.000000Z ["four"] [6]
+
+# A late one joins the two that it's between.
+statement count 1
+INSERT INTO chat.posted (_occurred_at, thread, body) VALUES ('2026-01-31T10:00:00Z', 'a', 'late')
+
+query TTTT
+SELECT * FROM sessions WITH (MIN_POSITION = 7)
+----
+a 2026-01-31T09:00:00.000000Z ["one","two","three","late"] [3,4,5,7]
+b 2026-01-31T09:10:00.000000Z ["four"] [6]
+
+query TT
+SELECT started, messages FROM sessions AS OF POSITION 5
+----
+2026-01-31T09:00:00.000000Z ["one","two"]
+2026-01-31T10:30:00.000000Z ["three"]

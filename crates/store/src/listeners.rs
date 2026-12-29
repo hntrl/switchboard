@@ -13,6 +13,7 @@ use switchboard_dialect::catalog::{Change, McpServer, Offer};
 use crate::Store;
 use crate::error::Result;
 use crate::events::{NewEvent, Writer};
+use crate::projections::replan;
 use crate::statements::{Outcome, define, record};
 
 /// `since` is the position of the statement that started the listener.
@@ -113,12 +114,13 @@ impl Store {
         let attachment = folded.catalog.attach(statement, offers)?;
         let changes = attachment.events.iter().map(|s| folded.catalog.check(s));
         let changes = changes.collect::<Result<Vec<_>, _>>()?;
-        folded.catalog.keeps_subscriptions(&changes)?;
+        folded.catalog.keeps_dependents(&changes)?;
         for (statement, change) in attachment.events.iter().zip(&changes) {
             define(&mut writer, &folded, statement, change).await?;
         }
         let server = attachment.server;
         let position = record(&mut writer, statement, &Change::Attached(server.clone())).await?;
+        replan(&writer, &folded.catalog, &changes, position).await?;
         let events = names(&server);
         writer
             .tx

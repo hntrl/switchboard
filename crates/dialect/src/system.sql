@@ -69,3 +69,19 @@ CREATE EVENT system.key.parked VERSION 1 (
   subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL,
   error TEXT, attempts INT
 ) DESCRIPTION 'A subscription''s key used up its attempts. `positions` are the events it stopped at.';
+
+CREATE EVENT system.projection.created VERSION 1 (
+  name TEXT NOT NULL, version INT NOT NULL, definition TEXT NOT NULL
+) DESCRIPTION 'A projection was created. `definition` is its CREATE PROJECTION statement.';
+
+CREATE EVENT system.projection.altered VERSION 1 (
+  name TEXT NOT NULL, version INT NOT NULL, definition TEXT NOT NULL
+) DESCRIPTION 'A projection got a new query, which is read once it has caught up. `definition` is its ALTER PROJECTION statement.';
+
+CREATE EVENT system.projection.dropped VERSION 1 (
+  name TEXT NOT NULL
+) DESCRIPTION 'A projection was dropped, with its rows.';
+
+CREATE EVENT system.aggregate.created VERSION 1 (
+  name TEXT NOT NULL, definition TEXT NOT NULL
+) DESCRIPTION 'An aggregate was created. `definition` is its CREATE AGGREGATE statement.';

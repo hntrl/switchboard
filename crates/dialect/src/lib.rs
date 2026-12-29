@@ -15,9 +15,10 @@ mod lower;
 mod mcp;
 mod parse;
 mod print;
+mod projections;
 pub mod types;
 
 pub use diagnostic::{Diagnostic, Location};
 pub use lower::is_name;
-pub use parse::parse;
+pub use parse::{data_type, parse};
 pub use print::{event_name, ident};

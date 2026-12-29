@@ -1,0 +1,189 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: "format!(\"{statements:#?}\")"
+input_file: crates/dialect/tests/inputs/ast/projection.sql
+---
+[
+    CreateProjection {
+        projection: `pr_state`,
+        query: Select {
+            items: [
+                Expr {
+                    expr: Column {
+                        qualifier: None,
+                        name: `repo`,
+                    },
+                    alias: None,
+                },
+                Expr {
+                    expr: Aggregate {
+                        name: `latest_by_position`,
+                        arg: Some(
+                            Column {
+                                qualifier: None,
+                                name: `_event`,
+                            },
+                        ),
+                    },
+                    alias: Some(
+                        `last_event`,
+                    ),
+                },
+                Expr {
+                    expr: Aggregate {
+                        name: `count`,
+                        arg: None,
+                    },
+                    alias: Some(
+                        `n`,
+                    ),
+                },
+            ],
+            from: [
+                Event {
+                    name: `github.pr.opened`,
+                    version: None,
+                },
+                Event {
+                    name: `github.pr.merged`,
+                    version: None,
+                },
+            ],
+            alias: None,
+            join: None,
+            as_of: None,
+            min_position: None,
+            session: Some(
+                1800,
+            ),
+            filter: Some(
+                Binary {
+                    op: NotEq,
+                    left: Column {
+                        qualifier: None,
+                        name: `repo`,
+                    },
+                    right: Literal(
+                        String(
+                            "x",
+                        ),
+                    ),
+                },
+            ),
+            group_by: [
+                Column {
+                    qualifier: None,
+                    name: `repo`,
+                },
+            ],
+            order_by: [],
+            limit: None,
+        },
+    },
+    Select(
+        Select {
+            items: [
+                Expr {
+                    expr: Column {
+                        qualifier: Some(
+                            `p`,
+                        ),
+                        name: `repo`,
+                    },
+                    alias: None,
+                },
+            ],
+            from: [
+                Event {
+                    name: `pr_state`,
+                    version: None,
+                },
+            ],
+            alias: Some(
+                `p`,
+            ),
+            join: Some(
+                Join {
+                    is_left: true,
+                    source: Event {
+                        name: `a.b`,
+                        version: None,
+                    },
+                    alias: Some(
+                        `t`,
+                    ),
+                    on: Binary {
+                        op: Eq,
+                        left: Column {
+                            qualifier: Some(
+                                `t`,
+                            ),
+                            name: `repo`,
+                        },
+                        right: Column {
+                            qualifier: Some(
+                                `p`,
+                            ),
+                            name: `repo`,
+                        },
+                    },
+                },
+            ),
+            as_of: Some(
+                7,
+            ),
+            min_position: Some(
+                9,
+            ),
+            session: None,
+            filter: None,
+            group_by: [],
+            order_by: [],
+            limit: Some(
+                3,
+            ),
+        },
+    ),
+    CreateAggregate(
+        Aggregate {
+            name: `life`,
+            row: `e`,
+            from: [
+                Prefix(
+                    `github`,
+                ),
+            ],
+            state: Jsonb,
+            init: Literal(
+                String(
+                    "{}",
+                ),
+            ),
+            step: Call {
+                function: JsonbSet,
+                args: [
+                    Column {
+                        qualifier: None,
+                        name: `state`,
+                    },
+                    Literal(
+                        String(
+                            "{x}",
+                        ),
+                    ),
+                    Call {
+                        function: ToJsonb,
+                        args: [
+                            Column {
+                                qualifier: Some(
+                                    `e`,
+                                ),
+                                name: `_event`,
+                            },
+                        ],
+                    },
+                ],
+            },
+        },
+    ),
+]

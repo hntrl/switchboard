@@ -57,8 +57,8 @@ false
 statement error division by zero
 SELECT number / 0 AS n FROM github.issue.opened
 
-statement error isn't supported yet
-SELECT repo FROM github.* GROUP BY repo
+statement error isn't in GROUP BY
+SELECT repo, number FROM github.* GROUP BY repo
 
 statement error function
 SELECT pg_sleep(1) AS s FROM log

@@ -41,6 +41,10 @@ input_file: crates/dialect/tests/inputs/ast/select.sql
                 },
             ],
             alias: None,
+            join: None,
+            as_of: None,
+            min_position: None,
+            session: None,
             filter: Some(
                 Binary {
                     op: Or,
@@ -95,6 +99,7 @@ input_file: crates/dialect/tests/inputs/ast/select.sql
                     },
                 },
             ),
+            group_by: [],
             order_by: [
                 OrderBy {
                     expr: Column {

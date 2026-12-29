@@ -61,6 +61,20 @@ pub fn eval(expr: &Expr, row: &Row) -> Result<Const> {
             let first = args.into_iter().find(|arg| *arg != Const::Null);
             first.unwrap_or(Const::Null)
         }
+        ExprKind::JsonbSet {
+            target,
+            path,
+            value,
+        } => match (eval(target, row)?, eval(value, row)?) {
+            (Const::Json(target), Const::Json(value)) => {
+                Const::Json(json_set(target, path, value)?)
+            }
+            _ => Const::Null,
+        },
+        ExprKind::ToJsonb(value) => {
+            let value = eval(value, row)?.to_json();
+            value.map_or(Const::Null, Const::Json)
+        }
     })
 }
 
@@ -159,7 +173,7 @@ fn arithmetic(op: BinaryOp, left: &Const, right: &Const, ty: Type) -> Result<Con
     }
 }
 
-fn integer(value: Option<i64>, ty: Type) -> Result<Const> {
+pub fn integer(value: Option<i64>, ty: Type) -> Result<Const> {
     value
         .filter(|value| ty == Type::BigInt || i32::try_from(*value).is_ok())
         .map(Const::Int)
@@ -239,6 +253,11 @@ pub fn compare(left: &Const, right: &Const) -> Ordering {
         }
         (Const::Text(left), Const::Text(right)) => left.cmp(right),
         (Const::Timestamptz(left), Const::Timestamptz(right)) => left.cmp(right),
+        (Const::Array(left), Const::Array(right)) => {
+            let pairs = left.iter().zip(right).map(|(l, r)| compare(l, r));
+            let first = { pairs }.find(|ordering| ordering.is_ne());
+            first.unwrap_or_else(|| left.len().cmp(&right.len()))
+        }
         _ => unreachable!("the binder checked these compare: {left:?}, {right:?}"),
     }
 }
@@ -263,6 +282,55 @@ pub fn json_equal(left: &Value, right: &Value) -> bool {
         }
         _ => left == right,
     }
+}
+
+/// Postgres's `jsonb_set`, which adds the last part of `path` if it isn't there.
+fn json_set(mut target: Value, path: &[String], value: Value) -> Result<Value> {
+    let Some((last, parents)) = path.split_last() else {
+        return Ok(target);
+    };
+    if !target.is_object() && !target.is_array() {
+        return Err(fails("a path in a value on its own".to_owned()));
+    }
+    let mut at = &mut target;
+    for part in parents {
+        let next = match at {
+            Value::Object(map) => map.get_mut(part),
+            Value::Array(items) => match place(part, items.len())? {
+                Ok(n) => items.get_mut(n),
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        match next {
+            Some(next) => at = next,
+            None => return Ok(target),
+        }
+    }
+    match at {
+        Value::Object(map) => drop(map.insert(last.clone(), value)),
+        Value::Array(items) => match place(last, items.len())? {
+            Ok(n) => items[n] = value,
+            Err(Ordering::Less) => items.insert(0, value),
+            Err(_) => items.push(value),
+        },
+        _ => {}
+    }
+    Ok(target)
+}
+
+/// The item that `part` of a path names, or which side of the array it's off.
+fn place(part: &str, len: usize) -> Result<Result<usize, Ordering>> {
+    let index: i64 = part
+        .parse()
+        .map_err(|_| fails(format!("'{part}' in an array")))?;
+    let len = i64::try_from(len).expect("a short array");
+    let index = if index < 0 { index + len } else { index };
+    Ok(match usize::try_from(index) {
+        Err(_) => Err(Ordering::Less),
+        Ok(_) if index >= len => Err(Ordering::Greater),
+        Ok(n) => Ok(n),
+    })
 }
 
 fn json_get<'a>(value: &'a Const, key: &Const) -> Option<&'a Value> {

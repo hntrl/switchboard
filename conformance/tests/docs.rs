@@ -20,7 +20,11 @@ const OFFERED: &str = "
 const GIVEN: &str = "
     CREATE EVENT gong.transcript.created VERSION 1 (call_id INT, body TEXT);
     CREATE EVENT gong.transcript.updated VERSION 1 (call_id INT, body TEXT);
-    CREATE EVENT slack.message.posted VERSION 1 (channel TEXT, thread_ts TEXT);
+    CREATE EVENT slack.message.posted VERSION 1 (channel TEXT, thread_ts TEXT, text TEXT);
+    CREATE EVENT github.pr.opened VERSION 1 (repo TEXT, number INT, reviewer TEXT);
+    CREATE EVENT github.review.requested VERSION 1 (repo TEXT, number INT, reviewer TEXT);
+    CREATE EVENT github.pr.merged VERSION 1 (repo TEXT, number INT, reviewer TEXT);
+    CREATE EVENT github.pr.closed VERSION 1 (repo TEXT, number INT, reviewer TEXT);
     CREATE EVENT agent.ci_fixer.fix_pushed VERSION 1 (
       repo TEXT, number INT, sha TEXT, summary TEXT
     );
@@ -64,7 +68,10 @@ async fn documented_statements_run() {
         for block in targets.into_iter().chain(given).chain(others) {
             let block = block
                 .replace("https://mcp.github.com", &upstream)
-                .replace("https://mcp.pagerduty.com", &upstream);
+                .replace("https://mcp.pagerduty.com", &upstream)
+                // Positions that this log gets to.
+                .replace("1849302", "4")
+                .replace("1850000", "5");
             let token = if block.contains("DELIVER TO CURRENT") {
                 Some(lease(&log).await)
             } else {

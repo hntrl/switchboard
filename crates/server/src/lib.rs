@@ -30,6 +30,9 @@ const ANONYMOUS: &str = "anonymous";
 /// How often leases that ran out are ended.
 const EXPIRE_EVERY: Duration = Duration::from_secs(1);
 
+/// How often projections look for events that another process appended.
+const PROJECT_EVERY: Duration = Duration::from_secs(1);
+
 /// The service's routes. `/mcp` serves the `switchboard_run_statement` tool and the read-only
 /// MCP Events surface, and `/worker` the worker protocol. Both answer only requests whose
 /// `Host` is loopback or in `allowed_hosts`. `/webhooks/mcp` takes signed deliveries from
@@ -61,6 +64,20 @@ pub async fn expire_leases(store: Arc<Store>) {
             eprintln!("couldn't end expired leases: {error}");
         }
         tokio::time::sleep(EXPIRE_EVERY).await;
+    }
+}
+
+/// Keeps every projection up with the log, for as long as the service runs.
+pub async fn project(store: Arc<Store>) {
+    let mut appended = store.appended();
+    loop {
+        match store.project().await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => eprintln!("couldn't move the projections on: {error}"),
+        }
+        // Another process may append, and an error may pass.
+        let _ = tokio::time::timeout(PROJECT_EVERY, appended.changed()).await;
     }
 }
 

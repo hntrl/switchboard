@@ -4,7 +4,7 @@ use switchboard_dialect::ast::BinaryOp;
 use switchboard_dialect::bound::{Expr, ExprKind};
 use switchboard_dialect::types::{Const, Type};
 
-use crate::{literal, quoted, type_name};
+use crate::{literal, output, quoted, type_name};
 
 pub fn expr(bound: &Expr) -> String {
     match &*bound.kind {
@@ -51,6 +51,20 @@ pub fn expr(bound: &Expr) -> String {
             let args: Vec<String> = args.iter().map(expr).collect();
             format!("COALESCE({})", args.join(", "))
         }
+        ExprKind::JsonbSet {
+            target,
+            path,
+            value,
+        } => {
+            let path: Vec<String> = path.iter().map(|segment| literal(segment)).collect();
+            format!(
+                "jsonb_set({}, ARRAY[{}], {})",
+                expr(target),
+                path.join(", "),
+                expr(value)
+            )
+        }
+        ExprKind::ToJsonb(value) => output(value),
     }
 }
 

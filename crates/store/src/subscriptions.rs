@@ -258,7 +258,7 @@ impl Store {
         let subscription = subscription(&self.catalog, tx, name).await?;
         let folded = self.catalog.current(tx).await?;
         let sql = compiler::route(&subscription.bind(&folded.catalog)?);
-        let problem = attempt(tx, &sql, &[&name, &read, &head]).await?;
+        let problem = attempt(tx, &[sql], &[&name, &read, &head]).await?;
         match &problem {
             None => {
                 let sql = "UPDATE subscriptions SET position = $2, error = NULL WHERE name = $1";
@@ -282,21 +282,26 @@ pub(crate) async fn subscription(
     Ok(folded.catalog.subscription(&name.into())?.clone())
 }
 
-/// Runs `sql` in a savepoint, and returns why if it fails on an event.
-async fn attempt(
+/// Runs `statements` in a savepoint, and returns why if one fails on an event.
+pub(crate) async fn attempt(
     tx: &Transaction<'_>,
-    sql: &str,
+    statements: &[String],
     params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 ) -> Result<Option<String>> {
     tx.batch_execute("SAVEPOINT attempt").await?;
-    match tx.execute(sql, params).await.map_err(Error::from) {
-        Ok(_) => Ok(None),
-        Err(Error::Rejected(problem)) => {
-            tx.batch_execute("ROLLBACK TO SAVEPOINT attempt").await?;
-            Ok(Some(problem.message))
+    for sql in statements {
+        let prepared = tx.prepare_cached(sql).await?;
+        match tx.execute(&prepared, params).await.map_err(Error::from) {
+            Ok(_) => {}
+            Err(Error::Rejected(problem)) => {
+                tx.batch_execute("ROLLBACK TO SAVEPOINT attempt").await?;
+                return Ok(Some(problem.message));
+            }
+            Err(error) => return Err(error),
         }
-        Err(error) => Err(error),
     }
+    tx.batch_execute("RELEASE SAVEPOINT attempt").await?;
+    Ok(None)
 }
 
 /// Matches again, by a new query, the events that keys haven't got past.

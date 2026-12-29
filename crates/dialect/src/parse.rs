@@ -29,6 +29,66 @@ pub fn parse(sql: &str) -> Result<Vec<Statement>> {
     }
 }
 
+/// Parses `text` as one expression.
+fn expression(text: &str) -> Result<Expr> {
+    let parser = Parser::new(&PostgreSqlDialect {})
+        .try_with_sql(text)
+        .map_err(from_sqlparser)?;
+    let mut grammar = Grammar { parser };
+    let expr = grammar.expr()?;
+    if grammar.peek().token != Token::EOF {
+        return Err(grammar.unexpected("the end of the expression"));
+    }
+    Ok(expr)
+}
+
+/// Parses a type, as [`Type`] prints it.
+pub fn data_type(text: &str) -> Result<Type> {
+    let parser = Parser::new(&PostgreSqlDialect {})
+        .try_with_sql(text)
+        .map_err(from_sqlparser)?;
+    Grammar { parser }.data_type()
+}
+
+/// What a query is for, which decides the clauses it can have.
+#[derive(Clone, Copy, PartialEq)]
+enum Reader {
+    Select,
+    Subscription,
+    Projection,
+}
+
+/// The words that can follow a source, so none is an alias without `AS`.
+const NOT_ALIASES: &[&str] = &[
+    "AS",
+    "COALESCE",
+    "CROSS",
+    "DELIVER",
+    "EXCEPT",
+    "FETCH",
+    "FROM",
+    "FULL",
+    "GROUP",
+    "HAVING",
+    "INNER",
+    "INTERSECT",
+    "JOIN",
+    "KEY",
+    "LEFT",
+    "LIMIT",
+    "MAX",
+    "NATURAL",
+    "OFFSET",
+    "ON",
+    "ORDER",
+    "PARTITION",
+    "RIGHT",
+    "UNION",
+    "WHERE",
+    "WINDOW",
+    "WITH",
+];
+
 struct Grammar<'a> {
     parser: Parser<'a>,
 }
@@ -41,6 +101,13 @@ impl Grammar<'_> {
         match word.as_str() {
             "CREATE" if self.eat_word("SUBSCRIPTION") => {
                 self.subscription(true).map(Statement::CreateSubscription)
+            }
+            "CREATE" if self.eat_word("PROJECTION") => {
+                let (projection, query) = self.projection()?;
+                Ok(Statement::CreateProjection { projection, query })
+            }
+            "CREATE" if self.eat_word("AGGREGATE") => {
+                self.aggregate().map(Statement::CreateAggregate)
             }
             "CREATE" if self.at_target_type() => self.create_target_type(),
             "CREATE" if self.eat_word("TARGET") => {
@@ -72,6 +139,10 @@ impl Grammar<'_> {
             "ALTER" if self.eat_word("SUBSCRIPTION") => {
                 self.subscription(false).map(Statement::AlterSubscription)
             }
+            "ALTER" if self.eat_word("PROJECTION") => {
+                let (projection, query) = self.projection()?;
+                Ok(Statement::AlterProjection { projection, query })
+            }
             "ALTER" if self.at_target_type() => {
                 Err(Diagnostic::new("`ALTER TARGET TYPE` isn't supported", at)
                     .hint("create the type again with the next VERSION"))
@@ -101,6 +172,10 @@ impl Grammar<'_> {
             "DROP" if self.eat_word("SUBSCRIPTION") => {
                 let subscription = self.event_segment()?;
                 Ok(Statement::DropSubscription { subscription })
+            }
+            "DROP" if self.eat_word("PROJECTION") => {
+                let projection = self.event_segment()?;
+                Ok(Statement::DropProjection { projection })
             }
             "DROP" if self.at_target_type() => {
                 self.target_type()?;
@@ -170,9 +245,8 @@ impl Grammar<'_> {
         }
         let kind = unquoted(&self.peek()).unwrap_or_default();
         Err(match kind.as_str() {
-            "PROJECTION" | "AGGREGATE" => {
-                Diagnostic::new(format!("`{verb} {kind}` isn't supported yet"), at)
-            }
+            "AGGREGATE" => Diagnostic::new(format!("`{verb} AGGREGATE` isn't supported"), at)
+                .hint("create another one under a new name"),
             "MCP" => Diagnostic::new(format!("`{verb} MCP` isn't supported"), at)
                 .hint("use `ATTACH MCP SERVER` and `DETACH MCP SERVER`"),
             "TABLE" | "STREAM" | "TOPIC" | "VIEW" | "MATERIALIZED" | "TYPE" => {
@@ -313,7 +387,7 @@ impl Grammar<'_> {
         let name = self.event_segment()?;
         self.expect_word("AS")?;
         self.expect_word("SELECT")?;
-        let query = self.query()?;
+        let query = self.query(Reader::Subscription)?;
         let mut partition_by = None;
         let mut coalesce_after = None;
         let mut max_attempts = None;
@@ -336,6 +410,13 @@ impl Grammar<'_> {
                         at,
                     )
                     .hint("the key is `PARTITION BY column, …`"));
+                }
+                "JOIN" | "INNER" | "LEFT" | "WINDOW" => {
+                    return Err(Diagnostic::new(
+                        format!("a subscription's query has no `{word}`"),
+                        at,
+                    )
+                    .hint("it delivers events as they are; a projection can join them"));
                 }
                 "ORDER" | "LIMIT" => {
                     return Err(Diagnostic::new(
@@ -439,9 +520,10 @@ impl Grammar<'_> {
         }
         let name = format!("system.{}", words.join("_").to_lowercase());
         if !View::ALL.iter().any(|view| view.name() == name) {
-            return Err(self
-                .unexpected("TARGETS, TARGET TYPES, SUBSCRIPTIONS, KEYS or MCP SERVERS")
-                .hint("the event types are in `system.event.created`"));
+            return Err(self.unexpected(
+                "EVENTS, TARGETS, TARGET TYPES, SUBSCRIPTIONS, KEYS, PROJECTIONS or \
+                     MCP SERVERS",
+            ));
         }
         for _ in words {
             self.parser.next_token();
@@ -452,10 +534,7 @@ impl Grammar<'_> {
                 name: Name::from(name.as_str()),
                 version: None,
             }],
-            alias: None,
-            filter: None,
-            order_by: Vec::new(),
-            limit: None,
+            ..Select::default()
         })
     }
 
@@ -650,7 +729,7 @@ impl Grammar<'_> {
     }
 
     fn select(&mut self) -> Result<Select> {
-        let mut select = self.query()?;
+        let mut select = self.query(Reader::Select)?;
         if self.eat_word("ORDER") {
             self.expect_word("BY")?;
             select.order_by = self.comma_separated(Self::order_by)?;
@@ -662,8 +741,76 @@ impl Grammar<'_> {
         Ok(select)
     }
 
-    /// A SELECT up to its WHERE.
-    fn query(&mut self) -> Result<Select> {
+    /// `name AS SELECT …`
+    fn projection(&mut self) -> Result<(Name, Select)> {
+        let name = self.event_segment()?;
+        self.expect_word("AS")?;
+        self.expect_word("SELECT")?;
+        let query = self.query(Reader::Projection)?;
+        let at = self.at();
+        let word = unquoted(&self.peek()).unwrap_or_default();
+        let (what, hint) = match word.as_str() {
+            "PARTITION" => (
+                "a projection has no `PARTITION BY`: only subscriptions have keys",
+                "`GROUP BY` names its rows",
+            ),
+            "ORDER" | "LIMIT" => (
+                "a projection's rows have no order, and it keeps them all",
+                "write `ORDER BY` and `LIMIT` where you read it",
+            ),
+            "AS" | "WITH" => (
+                "a projection reads the whole log as it grows",
+                "write `AS OF POSITION` and `MIN_POSITION` where you read it",
+            ),
+            _ => {
+                self.no_other_clause()?;
+                return Ok((name, query));
+            }
+        };
+        Err(Diagnostic::new(what, at).hint(hint))
+    }
+
+    /// `name(row source, …) (STATE = type, INIT = value, STEP = 'expr')`
+    fn aggregate(&mut self) -> Result<Aggregate> {
+        let name = self.event_segment()?;
+        self.expect(&Token::LParen, "`(`")?;
+        let row = self.column_name()?;
+        let from = self.comma_separated(Self::source)?;
+        self.expect(&Token::RParen, "`,` or `)`")?;
+        self.expect(&Token::LParen, "`(`")?;
+        self.setting("STATE")?;
+        let state = self.data_type()?;
+        self.expect(&Token::Comma, "`,`")?;
+        self.setting("INIT")?;
+        let init = self.insert_value()?;
+        self.expect(&Token::Comma, "`,`")?;
+        self.setting("STEP")?;
+        let at = self.at();
+        let text = self.string()?;
+        let step = expression(&text).map_err(|problem| Diagnostic {
+            message: format!("in STEP, {}", problem.message),
+            at,
+            hint: problem.hint,
+        })?;
+        self.expect(&Token::RParen, "`)`")?;
+        Ok(Aggregate {
+            name,
+            row,
+            from,
+            state,
+            init,
+            step,
+        })
+    }
+
+    /// `name =`
+    fn setting(&mut self, name: &str) -> Result<()> {
+        self.expect_word(name)?;
+        self.expect(&Token::Eq, "`=`")
+    }
+
+    /// A SELECT up to its GROUP BY.
+    fn query(&mut self, reader: Reader) -> Result<Select> {
         if self.at_word("DISTINCT") {
             return Err(Diagnostic::new("`DISTINCT` isn't supported", self.at()));
         }
@@ -672,27 +819,98 @@ impl Grammar<'_> {
             return Err(self.unexpected("`,`, AS or FROM"));
         }
         let from = self.comma_separated(Self::source)?;
-        let as_of = self.at_word("AS")
-            && unquoted(&self.parser.peek_nth_token(1)).as_deref() == Some("OF")
-            && unquoted(&self.parser.peek_nth_token(2)).as_deref() == Some("POSITION");
-        let alias = if !as_of && self.eat_word("AS") {
-            Some(self.column_name()?)
-        } else {
-            None
-        };
-        let filter = if self.eat_word("WHERE") {
-            Some(self.expr()?)
-        } else {
-            None
-        };
-        Ok(Select {
+        let mut select = Select {
             items,
             from,
+            alias: self.alias()?,
+            ..Select::default()
+        };
+        if reader != Reader::Subscription {
+            select.join = self.join()?;
+        }
+        if reader == Reader::Select {
+            if self.at_as_of() {
+                self.parser.next_token();
+                self.parser.next_token();
+                self.parser.next_token();
+                select.as_of = Some(self.position()?);
+            }
+            if self.eat_word("WITH") {
+                self.expect(&Token::LParen, "`(`")?;
+                self.setting("MIN_POSITION")?;
+                select.min_position = Some(self.position()?);
+                self.expect(&Token::RParen, "`)`")?;
+            }
+        }
+        if reader != Reader::Subscription && self.eat_word("WINDOW") {
+            if !self.eat_word("SESSION") {
+                return Err(self
+                    .unexpected("SESSION")
+                    .hint("session windows are the only kind: `WINDOW SESSION (30 MINUTES)`"));
+            }
+            self.expect(&Token::LParen, "`(`")?;
+            select.session = Some(self.duration()?);
+            self.expect(&Token::RParen, "`)`")?;
+        }
+        if self.eat_word("WHERE") {
+            select.filter = Some(self.expr()?);
+        }
+        if reader != Reader::Subscription && self.eat_word("GROUP") {
+            self.expect_word("BY")?;
+            select.group_by = self.comma_separated(Self::expr)?;
+        }
+        Ok(select)
+    }
+
+    /// `[INNER | LEFT [OUTER]] JOIN source [alias] ON expr`
+    fn join(&mut self) -> Result<Option<Join>> {
+        let is_left = self.eat_word("LEFT");
+        if is_left {
+            self.eat_word("OUTER");
+        }
+        if is_left || self.eat_word("INNER") {
+            self.expect_word("JOIN")?;
+        } else if !self.eat_word("JOIN") {
+            return Ok(None);
+        }
+        let source = self.source()?;
+        let alias = self.alias()?;
+        self.expect_word("ON")?;
+        let on = self.expr()?;
+        if matches!(
+            unquoted(&self.peek()).as_deref(),
+            Some("JOIN" | "INNER" | "LEFT")
+        ) {
+            return Err(Diagnostic::new("a query has one JOIN", self.at())
+                .hint("make the first one a projection, and join that"));
+        }
+        Ok(Some(Join {
+            is_left,
+            source,
             alias,
-            filter,
-            order_by: Vec::new(),
-            limit: None,
-        })
+            on,
+        }))
+    }
+
+    fn at_as_of(&self) -> bool {
+        self.at_word("AS")
+            && unquoted(&self.parser.peek_nth_token(1)).as_deref() == Some("OF")
+            && unquoted(&self.parser.peek_nth_token(2)).as_deref() == Some("POSITION")
+    }
+
+    /// `AS name`, or just the name if no clause starts with it.
+    fn alias(&mut self) -> Result<Option<Name>> {
+        let is_name = match &self.peek().token {
+            Token::Word(word) => {
+                word.quote_style.is_some()
+                    || !NOT_ALIASES.contains(&word.value.to_uppercase().as_str())
+            }
+            _ => false,
+        };
+        if is_name || !self.at_as_of() && self.eat_word("AS") {
+            return self.column_name().map(Some);
+        }
+        Ok(None)
     }
 
     /// Names the SELECT clauses we don't have. Anything else falls through to the
@@ -700,14 +918,14 @@ impl Grammar<'_> {
     fn no_other_clause(&mut self) -> Result<()> {
         let word = unquoted(&self.peek()).unwrap_or_default();
         let (what, hint) = match word.as_str() {
-            "JOIN" | "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS" | "NATURAL" => {
-                ("joins aren't supported yet", None)
-            }
-            "GROUP" => ("`GROUP BY` isn't supported yet", None),
-            "WINDOW" => ("`WINDOW` isn't supported yet", None),
-            "AS" => ("`AS OF POSITION` isn't supported yet", None),
-            "WITH" => ("`WITH (MIN_POSITION = …)` isn't supported yet", None),
-            "HAVING" => ("`HAVING` isn't supported", None),
+            "RIGHT" | "FULL" | "CROSS" | "NATURAL" => (
+                "this kind of join isn't supported",
+                Some("use `JOIN … ON` or `LEFT JOIN … ON`"),
+            ),
+            "HAVING" => (
+                "`HAVING` isn't supported",
+                Some("make it a projection, and filter that with WHERE"),
+            ),
             "UNION" | "INTERSECT" | "EXCEPT" => (
                 "set operations aren't supported",
                 Some("list the events: `FROM a.b, c.d` reads both"),
@@ -716,9 +934,13 @@ impl Grammar<'_> {
                 "`OFFSET` isn't supported",
                 Some("page with `WHERE _position > <last seen> LIMIT n`"),
             ),
-            "WHERE" | "ORDER" | "LIMIT" => (
+            "JOIN" | "INNER" | "LEFT" | "AS" | "WITH" | "WINDOW" | "WHERE" | "GROUP" | "ORDER"
+            | "LIMIT" => (
                 "clauses are out of order",
-                Some("the order is FROM, WHERE, ORDER BY, LIMIT"),
+                Some(
+                    "the order is FROM, JOIN, AS OF POSITION, WITH, WINDOW, WHERE, GROUP BY, \
+                     ORDER BY, LIMIT",
+                ),
             ),
             _ => return Ok(()),
         };

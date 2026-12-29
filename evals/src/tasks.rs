@@ -125,4 +125,70 @@ pub const TASKS: &[Task] = &[
         solution: "INSERT INTO github.pr.merged IN RESPONSE TO ('o2')
                    (_id, repo, number, minutes) VALUES ('merge-2', 'api', 7, 30)",
     },
+    Task {
+        name: "count_by_repo",
+        setup: PULL_REQUESTS,
+        ask: "How many pull requests were opened in each repo? Return the repo and the count, \
+              most first.",
+        refused: None,
+        check: None,
+        expect: || json!([["web", 2], ["api", 1]]),
+        solution: "SELECT repo, count(*) AS opened FROM github.pr.opened GROUP BY repo
+                   ORDER BY count(*) DESC",
+    },
+    Task {
+        name: "current_state",
+        setup: PULL_REQUESTS,
+        ask: "Other agents keep asking what last happened to each pull request. Keep that up to \
+              date under the name pr_state, with the columns repo, number and last_event, where \
+              last_event is the event type.",
+        refused: None,
+        check: Some(
+            "INSERT INTO github.pr.merged (repo, number) VALUES ('api', 7);
+             SELECT repo, number, last_event FROM pr_state WITH (MIN_POSITION = 7)
+             ORDER BY repo, number",
+        ),
+        expect: || {
+            json!([
+                ["api", 7, "github.pr.merged"],
+                ["web", 1, "github.pr.merged"],
+                ["web", 2, "github.pr.opened"]
+            ])
+        },
+        solution: "CREATE PROJECTION pr_state AS
+                     SELECT repo, number, latest_by_position(_event) AS last_event
+                     FROM github.pr.* GROUP BY repo, number",
+    },
+    Task {
+        name: "open_pull_requests",
+        setup: PULL_REQUESTS,
+        ask: "Keep a list of the pull requests that haven't been merged, called open_prs, with \
+              the columns repo, number and title. It has to stay right as more are merged.",
+        refused: None,
+        check: Some(
+            "INSERT INTO github.pr.merged (repo, number) VALUES ('api', 7);
+             SELECT repo, number, title FROM open_prs WITH (MIN_POSITION = 7)",
+        ),
+        expect: || json!([["web", 2, null]]),
+        solution: "CREATE PROJECTION open_prs AS
+                     SELECT o.repo, o.number, o.title
+                     FROM github.pr.opened o LEFT JOIN github.pr.merged m
+                     ON m.repo = o.repo AND m.number = o.number
+                     WHERE m.number IS NULL",
+    },
+    Task {
+        name: "as_it_was",
+        setup: "CREATE EVENT deploy.finished VERSION 1 (service TEXT NOT NULL, tag TEXT NOT NULL);
+                INSERT INTO deploy.finished (service, tag) VALUES
+                  ('web', 'v1'), ('api', 'v7'), ('web', 'v2');
+                CREATE PROJECTION deployed AS
+                  SELECT service, latest_by_position(tag) AS tag
+                  FROM deploy.finished GROUP BY service;",
+        ask: "An incident began right after the event at position 3. Which tag did `deployed` \
+              show for each service then? Return the service and the tag, by service.",
+        refused: None,
+        check: None,
+        expect: || json!([["api", "v7"], ["web", "v1"]]),
+        solution: "SELECT service, tag FROM deployed AS OF POSITION 3 ORDER BY service",
+    },
 ];

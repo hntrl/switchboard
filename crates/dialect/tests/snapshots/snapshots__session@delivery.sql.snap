@@ -115,7 +115,7 @@ CREATE SUBSCRIPTION s AS SELECT * FROM system.keys DELIVER TO fixer WITH (prompt
 
 CREATE SUBSCRIPTION s AS SELECT upper(repo) AS r FROM job.queued PARTITION BY repo DELIVER TO fixer WITH (prompt = 'go')
 => error: 1:33: `upper()` isn't supported
-hint: the functions are: `coalesce`
+hint: the functions are `coalesce`, `jsonb_set`, `to_jsonb`, and the aggregates `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set`
 
 CREATE SUBSCRIPTION s AS SELECT repo, number + 1 AS next FROM job.queued WHERE number > 1 PARTITION BY repo, next DELIVER TO fixer WITH (prompt = 'go')
 => CREATE SUBSCRIPTION s AS SELECT repo, number + 1 AS "next" FROM job.queued WHERE number > 1 PARTITION BY repo, "next" MAX ATTEMPTS 5 DELIVER TO fixer WITH (prompt = 'go')
@@ -170,8 +170,7 @@ SHOW TARGETS
 => SELECT * FROM system.targets
 
 SHOW EVENTS
-=> error: 1:6: expected TARGETS, TARGET TYPES, SUBSCRIPTIONS, KEYS or MCP SERVERS, found `EVENTS`
-hint: the event types are in `system.event.created`
+=> SELECT * FROM system.events
 
 DROP TARGET TYPE codex
 => error: 1:18: the target `fixer` uses the target type `codex`

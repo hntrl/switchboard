@@ -17,14 +17,14 @@ Dependencies only point inward: edge → service → core. `dialect` imports not
 | Log and `_position` | one `events` table (`position bigint`, `event`, `version`, `id`, `data jsonb`, system columns), appended by one writer, so positions have no gaps or reordering |
 | `EVENT` and versions | each version is a typed view over `events`. `UPCAST` compiles to the view for the older version, and `x@1` picks a specific view |
 | `UNIQUE` | a partial unique index per event type on the `data` expressions |
-| `SELECT`, unions, `AS OF POSITION` | compiled to Postgres SQL over the `events` table, with `_position <= n` for as-of reads on events |
+| `SELECT`, unions, `AS OF POSITION` | compiled to Postgres SQL over the `events` table, with `_position <= n` for as-of reads. A projection as of `n` is its query worked out over those events |
 | `ATTACH MCP SERVER` | our own SEP-3415 client (`events/list`, poll, stream, webhook receiver). Its cursor is written in the same transaction as each appended batch. It prefers push, then poll, then webhook |
 | Read-only MCP Events surface | our own `events/list`, `events/poll` and `events/stream` handlers over the log. A stream wakes when this process appends, and checks for other processes' appends every second |
 | Subscriptions and leases | `subscription_events` queues each key's events, and `subscription_keys` holds its position and lease. `take` first queues what the subscription hasn't read, then leases free keys with `SELECT … FOR UPDATE SKIP LOCKED`. A lock per origin keeps subscriptions that share a key from leasing it at once |
 | Lease tokens | a random `token` on `subscription_keys`, set by `take` and separate from the lease's id. On `/mcp` it says which run is asking, and gives no power over the lease |
 | Worker protocol | JSON-RPC over HTTP on the service (`subscriptions/take`, `/ack`, `/extend`, `/release`), with long-polling `take` |
 | Catalog events and live tails | catalog DDL inserts `system.*` events. Tails use `LISTEN/NOTIFY` plus position catch-up |
-| Projections | a projector per projection, applying compiled fold plans in batches and advancing its position in the same transaction. Rebuilds run blue/green |
+| Projections | the compiler turns a query into a plan: statements that bring its rows up to date with one event. A build in `projection_builds` keeps its plan and position, and `projection_rows` its rows. `Store::project` runs up to 100 events through each build in one transaction. A changed plan starts a second build, and the first goes once that has caught up. Each build keeps its own copy of the projections inside its query, so they're always at its position |
 
 ## Parser
 

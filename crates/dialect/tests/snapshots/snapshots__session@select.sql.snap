@@ -98,24 +98,24 @@ SELECT repo FROM github.pr.opened WHERE title LIKE '%fix%'
 
 SELECT repo FROM github.pr.opened WHERE at > now()
 => error: 1:46: `now()` isn't supported
-hint: the functions are: `coalesce`
+hint: the functions are `coalesce`, `jsonb_set`, `to_jsonb`, and the aggregates `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set`
 
 SELECT repo FROM github.pr.opened WHERE number IN (SELECT 1)
 => error: 1:41: a subquery isn't supported
 hint: run it first, then use its values in this query
 
 SELECT count(*) AS n FROM log
-=> error: 1:8: `count()` isn't supported
-hint: the functions are: `coalesce`
+=> SELECT count(*) AS n FROM log
 
 SELECT repo FROM github.pr.opened GROUP BY repo
-=> error: 1:35: `GROUP BY` isn't supported yet
+=> SELECT repo FROM github.pr.opened GROUP BY repo
 
 SELECT repo FROM github.pr.opened JOIN github.pr.closed ON true
-=> error: 1:35: joins aren't supported yet
+=> error: 1:60: ON takes only `=` between the two sides, joined by AND
+hint: write `a.x = b.x AND a.y = b.y`, and any other condition in WHERE
 
 SELECT repo FROM github.pr.opened AS OF POSITION 5
-=> error: 1:35: `AS OF POSITION` isn't supported yet
+=> SELECT repo FROM github.pr.opened AS OF POSITION 5
 
 SELECT * FROM log LIMIT 10 OFFSET 5
 => error: 1:28: `OFFSET` isn't supported
@@ -129,7 +129,7 @@ SELECT * FROM log ORDER BY data
 
 SELECT * FROM log ORDER BY _position LIMIT 5 WHERE _position > 1
 => error: 1:46: clauses are out of order
-hint: the order is FROM, WHERE, ORDER BY, LIMIT
+hint: the order is FROM, JOIN, AS OF POSITION, WITH, WINDOW, WHERE, GROUP BY, ORDER BY, LIMIT
 
 SELECT 1
 => error: expected `,`, AS or FROM, found the end

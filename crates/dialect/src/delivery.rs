@@ -7,9 +7,9 @@ use serde_json::{Map, Value as Json, json};
 use crate::ast::{self, DeliverTo, InsertValue, Name, OptionDef, Run, Statement};
 use crate::bind::{self, constant};
 use crate::bound::{self, View};
-use crate::catalog::{Catalog, Change};
+use crate::catalog::{Catalog, Change, EventType, Projection};
 use crate::diagnostic::{Diagnostic, Location, Result};
-use crate::print::{event_name, ident};
+use crate::print::{definition, event_name, ident};
 use crate::types::{Const, Type};
 
 /// Options as they were given, without the defaults.
@@ -130,9 +130,15 @@ impl Catalog {
 
     pub fn subscription(&self, name: &Name) -> Result<&Arc<Subscription>> {
         let known = self.subscriptions.keys();
-        self.subscriptions
-            .get(&name.value)
-            .ok_or_else(|| unknown("subscription", name, known))
+        self.subscriptions.get(&name.value).ok_or_else(|| {
+            match self.projections.contains_key(&name.value) {
+                true => Diagnostic::new(
+                    format!("`{name}` is a projection, and only subscriptions have keys"),
+                    name.at,
+                ),
+                false => unknown("subscription", name, known),
+            }
+        })
     }
 
     pub fn subscriptions(&self) -> impl Iterator<Item = &Arc<Subscription>> {
@@ -307,27 +313,6 @@ impl Catalog {
         })
     }
 
-    /// Fails if a subscription's query wouldn't bind after `changes` to event types.
-    pub fn keeps_subscriptions<'a>(
-        &self,
-        changes: impl IntoIterator<Item = &'a Change>,
-    ) -> Result<()> {
-        if self.subscriptions.is_empty() {
-            return Ok(());
-        }
-        let mut after = self.clone();
-        for change in changes {
-            after.apply(change.clone());
-        }
-        for subscription in self.subscriptions.values() {
-            subscription.bind(&after).map_err(|problem| {
-                breaks("subscription", &subscription.name, &problem.message, None)
-                    .hint("alter or drop the subscription first")
-            })?;
-        }
-        Ok(())
-    }
-
     /// The part of `view` that the catalog holds.
     pub(crate) fn rows(&self, view: View) -> Vec<Vec<Const>> {
         let text = |text: &str| Const::Text(text.to_owned());
@@ -336,6 +321,27 @@ impl Catalog {
         };
         match view {
             View::McpServers | View::Keys => Vec::new(),
+            View::Events => {
+                let row = |event: &Arc<EventType>| {
+                    let version = event.latest();
+                    vec![
+                        text(&event.name),
+                        Const::Int(version.number.into()),
+                        Const::Text(definition(event)),
+                    ]
+                };
+                self.events().map(row).collect()
+            }
+            View::Projections => {
+                let row = |projection: &Arc<Projection>| {
+                    vec![
+                        text(&projection.name),
+                        Const::Int(projection.version.into()),
+                        Const::Text(projection.query.to_string()),
+                    ]
+                };
+                self.projections.values().map(row).collect()
+            }
             View::TargetTypes => {
                 let row = |target_type: &Arc<ast::TargetType>| {
                     let definition = Statement::CreateTargetType {
@@ -495,7 +501,11 @@ fn still_fits(old: &[OptionDef], new: &[OptionDef], options: &Options) -> Result
     }
 }
 
-fn unknown<'a>(kind: &str, name: &Name, known: impl IntoIterator<Item = &'a String>) -> Diagnostic {
+pub(crate) fn unknown<'a>(
+    kind: &str,
+    name: &Name,
+    known: impl IntoIterator<Item = &'a String>,
+) -> Diagnostic {
     let printed = event_name(&name.value);
     Diagnostic::new(format!("there's no {kind} `{printed}`"), name.at).did_you_mean(
         &name.value,
@@ -504,17 +514,17 @@ fn unknown<'a>(kind: &str, name: &Name, known: impl IntoIterator<Item = &'a Stri
     )
 }
 
-fn exists(kind: &str, name: &Name) -> Diagnostic {
+pub(crate) fn exists(kind: &str, name: &Name) -> Diagnostic {
     let printed = event_name(&name.value);
     Diagnostic::new(format!("the {kind} `{printed}` already exists"), name.at)
 }
 
-fn in_use(kind: &str, name: &Name, by: &str, user: &str) -> Diagnostic {
+pub(crate) fn in_use(kind: &str, name: &Name, by: &str, user: &str) -> Diagnostic {
     let (name_, user) = (event_name(&name.value), event_name(user));
     Diagnostic::new(format!("{by} `{user}` uses the {kind} `{name_}`"), name.at)
 }
 
-fn breaks(kind: &str, name: &str, problem: &str, at: Option<Location>) -> Diagnostic {
+pub(crate) fn breaks(kind: &str, name: &str, problem: &str, at: Option<Location>) -> Diagnostic {
     let name = event_name(name);
     Diagnostic::new(
         format!("this would break the {kind} `{name}`: {problem}"),

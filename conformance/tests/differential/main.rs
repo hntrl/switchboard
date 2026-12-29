@@ -53,9 +53,15 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
     let mut generator = Generator::new(seed);
     let mut log = Log::default();
     let mut history = String::new();
-    for _ in 0..STATEMENTS {
+    // What every projection holds is read again after each change.
+    let mut reads = Vec::new();
+    let mut left = STATEMENTS;
+    while left > 0 {
         let caller = generator.caller();
-        let text = generator.statement();
+        let text = reads.pop().unwrap_or_else(|| {
+            left -= 1;
+            generator.statement()
+        });
         let mut statement = parse(&text).map_err(|e| format!("doesn't parse: {e}\n{text}"))?;
         if let Statement::CreateSubscription(new) | Statement::AlterSubscription(new) =
             &mut statement[0]
@@ -68,6 +74,12 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
             });
         }
         let expected = log.execute(caller, &statement[0]);
+        // As the server's projector would.
+        while store
+            .project()
+            .await
+            .map_err(|e| format!("{history}\n{e:?}"))?
+        {}
         let actual = store.execute(caller, &statement[0]).await;
         let difference = match (&expected, &actual) {
             (Ok(expected), Ok(actual)) => {
@@ -94,6 +106,7 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
         }
         if !matches!(actual, Ok(Outcome::Rows { .. }) | Err(_)) {
             history += &format!("-- {caller}\n{text};\n");
+            reads = generator.reads();
         }
     }
     Ok(())
@@ -102,8 +115,8 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
 fn difference(expected: &reference::Outcome, actual: &Outcome) -> Option<String> {
     let position = |position: &usize| i64::try_from(*position).expect("a short log");
     let same = match (expected, actual) {
-        (reference::Outcome::Rows(expected), Outcome::Rows { rows, .. })
-            if expected.len() == rows.len() =>
+        (reference::Outcome::Rows(expected), Outcome::Rows { rows, truncated })
+            if expected.len() == rows.len() || (*truncated && expected.len() > rows.len()) =>
         {
             let mut pairs = expected.iter().zip(rows);
             let (expected, actual) =

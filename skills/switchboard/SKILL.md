@@ -7,7 +7,7 @@ description: "How to write Switchboard's SQL dialect: events, inserts, selects, 
 
 One log, written with `INSERT` and read with `SELECT`. It looks like Postgres but it's a small
 language of its own: if it isn't here, it probably isn't supported, and the error says what
-to use instead. Projections don't run yet.
+to use instead.
 
 ## Write this / Not
 
@@ -21,13 +21,14 @@ to use instead. Projections don't run yet.
 | `UNIQUE (…)` on the event definition | read, then insert if missing | when two writers race, the second insert fails and names the existing event |
 | `RESUME KEY` / `SKIP EVENT` | `UPDATE system.keys …` | the log is append-only, and `system.keys` is a read-only view |
 | `FROM x@1` to pin a version | assuming `FROM x` returns events as written | `FROM x` reads the latest version and upcasts older events |
-
 | `'5 minutes'` compared with a column | `INTERVAL '5 minutes'` | a string takes the type of what it's compared with |
-| `FROM a.x, a.y` for both types' events | `UNION`, or expecting a join | commas are a union with the columns both share |
+| `FROM a.x, a.y` for both types' events | `UNION`, or commas as a join | commas are a union with the columns both share. To join, write `JOIN … ON` |
 | `ALTER MCP SERVER x REFRESH` | `ALTER EVENT x.…` | an attached server defines its own events |
 | `WHERE _position > 1849302` for the next page | `OFFSET` | results stop at 1000 rows and say `truncated` |
-| `x = 'a' OR x = 'b'`, `x IN ('a', 'b')` | `LIKE`, `BETWEEN`, `now()` | `coalesce` is the only function |
-| `count` the rows you get back | `count(*)`, `GROUP BY` | there are no aggregates yet |
+| `x = 'a' OR x = 'b'`, `x IN ('a', 'b')` | `LIKE`, `BETWEEN`, `now()` | the functions are `coalesce`, `jsonb_set`, `to_jsonb` and the aggregates |
+| `LATEST_BY_POSITION(state)` | `LAST(state)`, or a window function | it's the last value that isn't NULL, in log order |
+| `GROUP BY` in a projection | `PARTITION BY` | only subscriptions have keys |
+| a projection, filtered with `WHERE` | `HAVING`, a subquery, a second `JOIN` | one query does one step, and projections stack |
 
 ## Define an event
 
@@ -83,8 +84,17 @@ ORDER BY _position DESC
 LIMIT 20;
 ```
 
-`FROM system.event.created` lists the event types, each with the statement that made it in
-`definition`.
+`SHOW EVENTS` lists the event types, each with its columns in `definition`.
+
+To count or fold, use `GROUP BY` with `count`, `sum`, `min`, `max`, `latest_by_position`,
+`collect_list` or `collect_set`. Name what you select: `*` doesn't go with `GROUP BY` or `JOIN`.
+
+```sql
+SELECT branch, count(*) AS runs, max(minutes) AS longest
+FROM agent.example.run_finished
+GROUP BY branch
+ORDER BY count(*) DESC;
+```
 
 ## Attach an MCP server
 
@@ -143,6 +153,50 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
 - `ALTER TARGET x OPTIONS (…)` changes only the options you name.
 - After `MAX ATTEMPTS` failures the key parks and `system.key.parked` says why. Then
   `RESUME KEY x '<key>'` tries again, or `SKIP EVENT x '<key>' AT <_position>` moves past it.
+
+## Keep state with a projection
+
+A projection is a query whose result is kept up to date as events arrive. Read it like a table,
+by a name with no dot in it:
+
+```sql
+CREATE PROJECTION branches AS
+  SELECT branch, count(*) AS runs, latest_by_position(run) AS last_run
+  FROM agent.example.run_finished
+  GROUP BY branch;
+
+CREATE PROJECTION long_branches AS
+  SELECT b.branch, b.runs, r.minutes
+  FROM branches b JOIN agent.example.run_finished r ON r.run = b.last_run
+  WHERE r.minutes > 30;
+
+SELECT * FROM branches WHERE runs > 1;
+SELECT branch, _sources FROM branches AS OF POSITION 1;
+```
+
+- It covers the whole log, not only what comes after it.
+- It can be a moment behind. To see an event you just inserted, wait for its `_position`:
+  `SELECT … FROM branches WITH (MIN_POSITION = 1849302) WHERE …`.
+- `_sources` are the positions each row came from: `SELECT * FROM log WHERE _position IN (…)`.
+- `WINDOW SESSION (30 MINUTES)` before `WHERE` splits each group where it went quiet that long,
+  and `WINDOWSTART` is when each session began.
+- `ON` takes only `a.x = b.x AND …`. Use `LEFT JOIN` to keep rows that match nothing.
+- `GROUP BY` in a projection reads events, not another projection. `ORDER BY` and `LIMIT` go in
+  the `SELECT` that reads it.
+- `SHOW PROJECTIONS` says how far each one is. One that's `stopped` has the reason in `error`:
+  fix the query with `ALTER PROJECTION x AS SELECT …`.
+
+For a fold the aggregates can't do, write the step from one state to the next. Call it with `(*)`:
+
+```sql
+CREATE AGGREGATE streak(e agent.example.run_finished) (
+  STATE = INT,
+  INIT = 0,
+  STEP = $$ CASE WHEN e.minutes > 30 THEN 0 ELSE state + 1 END $$
+);
+
+SELECT branch, streak(*) AS quick_runs FROM agent.example.run_finished GROUP BY branch;
+```
 
 ## Example
 

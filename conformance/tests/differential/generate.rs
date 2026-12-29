@@ -18,6 +18,9 @@ const TYPES: [&str; 9] = [
     "TEXT[]",
 ];
 const ORDERED: usize = 7;
+const PROJECTIONS: [&str; 3] = ["p0", "p1", "p2"];
+const OUTPUTS: [&str; 6] = ["o0", "o1", "o2", "o3", "o4", "o5"];
+const SESSIONS: [&str; 3] = ["1 MINUTE", "12 HOURS", "60 DAYS"];
 
 type Column = (&'static str, &'static str);
 
@@ -39,6 +42,11 @@ pub struct Generator {
     /// Each subscription's key.
     subscriptions: BTreeMap<&'static str, String>,
     next_subscription: Option<(&'static str, Option<String>)>,
+    /// Each projection's columns.
+    projections: BTreeMap<&'static str, Vec<Column>>,
+    next_projection: Option<(&'static str, Option<Vec<Column>>)>,
+    aggregates: Vec<&'static str>,
+    next_aggregate: Option<&'static str>,
 }
 
 /// What an expression can use.
@@ -47,6 +55,8 @@ struct Scope<'a> {
     columns: &'a [Column],
     /// Leaves out everything that can fail on some value.
     safe: bool,
+    /// Has the columns that every event does.
+    has_events: bool,
 }
 
 impl Generator {
@@ -57,6 +67,10 @@ impl Generator {
             next: None,
             subscriptions: BTreeMap::new(),
             next_subscription: None,
+            projections: BTreeMap::new(),
+            next_projection: None,
+            aggregates: Vec::new(),
+            next_aggregate: None,
         }
     }
 
@@ -74,11 +88,25 @@ impl Generator {
             Some((name, None)) => drop(self.subscriptions.remove(name)),
             None => {}
         }
+        self.aggregates.extend(self.next_aggregate.take());
+        match self.next_projection.take() {
+            Some((name, Some(columns))) => drop(self.projections.insert(name, columns)),
+            Some((name, None)) => drop(self.projections.remove(name)),
+            None => {}
+        }
+    }
+
+    /// Reads of everything in every projection.
+    pub fn reads(&self) -> Vec<String> {
+        let names = self.projections.keys();
+        names.map(|name| format!("SELECT * FROM {name}")).collect()
     }
 
     pub fn statement(&mut self) -> String {
         self.next = None;
         self.next_subscription = None;
+        self.next_projection = None;
+        self.next_aggregate = None;
         let live: Vec<EventType> = self.events.iter().filter(|e| !e.dropped).cloned().collect();
         match self.rng.u32(0..100) {
             _ if live.len() < 2 => self.create(),
@@ -95,8 +123,10 @@ impl Generator {
                 });
                 format!("DROP EVENT {}", event.name)
             }
-            20..32 => self.delivery(&live),
-            32..60 => {
+            20..30 => self.delivery(&live),
+            30..42 => self.projection(&live),
+            42..56 => self.read_projection(&live),
+            56..80 => {
                 let event = self.pick(&live);
                 self.insert(&event)
             }
@@ -136,6 +166,7 @@ impl Generator {
         let scope = Scope {
             columns: &columns,
             safe: true,
+            has_events: true,
         };
         let expr = self.expr("TEXT", scope, 2);
         let filter = if self.chance(60) {
@@ -174,6 +205,283 @@ impl Generator {
         };
         self.next_subscription = Some((name, Some(key.clone())));
         format!("{verb} SUBSCRIPTION {name} AS {query}{key}{start}")
+    }
+
+    /// Creates a projection, alters it if it's there, or drops it. Now and then it's an
+    /// aggregate for one to use.
+    fn projection(&mut self, live: &[EventType]) -> String {
+        let name = self.pick(&PROJECTIONS);
+        match self.rng.u32(0..10) {
+            0 => {
+                self.next_projection = Some((name, None));
+                return format!("DROP PROJECTION {name}");
+            }
+            1 => {
+                let (name, step) = self.pick(&[
+                    (
+                        "steps",
+                        "jsonb_set(state, '{n}', to_jsonb(coalesce((state ->> 'n')::INT, 0) + 1))",
+                    ),
+                    (
+                        "events",
+                        "jsonb_set(jsonb_set(state, '{a}', '{}'), '{a,b}', to_jsonb(e._event))",
+                    ),
+                    (
+                        "path",
+                        "CASE WHEN e._version > 1 THEN jsonb_set(state, '{list,-1}', '7') \
+                      ELSE jsonb_set(state, '{list,9}', to_jsonb(e._position)) END",
+                    ),
+                ]);
+                self.next_aggregate = Some(name);
+                return format!(
+                    "CREATE AGGREGATE {name}(e log) (STATE = JSONB, \
+                     INIT = '{{\"list\": []}}', STEP = $$ {step} $$)"
+                );
+            }
+            _ => {}
+        }
+        let (query, columns) = match self.rng.u32(0..10) {
+            0..5 => self.grouped(live, true),
+            5..8 => self.joined(live),
+            _ => self.derived(live),
+        };
+        let verb = if self.projections.contains_key(name) {
+            "ALTER"
+        } else {
+            "CREATE"
+        };
+        self.next_projection = Some((name, Some(columns)));
+        format!("{verb} PROJECTION {name} AS {query}")
+    }
+
+    /// Something to read: events, or a projection if there's one.
+    fn source(&mut self, live: &[EventType]) -> (String, Vec<Column>) {
+        let made: Vec<_> = self.projections.clone().into_iter().collect();
+        if made.is_empty() || self.chance(40) {
+            return self.from(live);
+        }
+        let (name, columns) = self.pick(&made);
+        (name.to_owned(), columns)
+    }
+
+    /// A few of `columns` and an expression over them, as `o0` and on.
+    fn outputs(&mut self, columns: &[Column], prefix: &str) -> (Vec<String>, Vec<Column>) {
+        let mut items = Vec::new();
+        let mut outputs = Vec::new();
+        let mut columns = columns.to_vec();
+        self.rng.shuffle(&mut columns);
+        columns.truncate(3);
+        for (column, ty) in columns {
+            let name = OUTPUTS[outputs.len()];
+            items.push(format!("{prefix}{column} AS {name}"));
+            outputs.push((name, ty));
+        }
+        (items, outputs)
+    }
+
+    /// Rows as they are in a source, filtered.
+    fn derived(&mut self, live: &[EventType]) -> (String, Vec<Column>) {
+        let (from, columns) = self.source(live);
+        let scope = Scope {
+            columns: &columns,
+            safe: true,
+            has_events: false,
+        };
+        let (mut items, mut outputs) = self.outputs(&columns, "");
+        let ty = self.pick(&TYPES);
+        items.push(format!("{} AS o5", self.expr(ty, scope, 2)));
+        outputs.push(("o5", ty));
+        let filter = self.condition(scope, 2);
+        let query = format!("SELECT {} FROM {from} WHERE {filter}", items.join(", "));
+        (query, outputs)
+    }
+
+    fn joined(&mut self, live: &[EventType]) -> (String, Vec<Column>) {
+        let (left, left_columns) = self.source(live);
+        let (right, right_columns) = self.source(live);
+        let pairs = left_columns.iter().flat_map(|l| {
+            let equal = right_columns.iter().filter(move |r| l.1 == r.1);
+            equal.map(move |r| (l.0, r.0))
+        });
+        let pairs = pairs.filter(|(l, _)| {
+            let ty = left_columns.iter().find(|column| column.0 == *l);
+            ty.is_some_and(|(_, ty)| !matches!(*ty, "JSONB" | "TEXT[]"))
+        });
+        let pairs: Vec<_> = pairs.collect();
+        // A side is one event, prefix or projection.
+        if pairs.is_empty() || left.contains(',') || right.contains(',') {
+            return self.derived(live);
+        }
+        let (l, r) = self.pick(&pairs);
+        let mut on = format!("l.{l} = r.{r}");
+        if pairs.len() > 1 && self.chance(20) {
+            let (l, r) = self.pick(&pairs);
+            on += &format!(" AND r.{r} = l.{l}");
+        }
+        let kind = self.pick(&["JOIN", "LEFT JOIN", "LEFT JOIN"]);
+        let (mut items, mut outputs) = self.outputs(&left_columns, "l.");
+        for (column, ty) in right_columns.iter().take(2) {
+            let name = OUTPUTS[outputs.len()];
+            items.push(format!("r.{column} AS {name}"));
+            outputs.push((name, *ty));
+        }
+        let filter = match right_columns.first() {
+            Some((column, _)) if self.chance(30) => {
+                format!(" WHERE r.{column} IS {}NULL", self.pick(&["", "NOT "]))
+            }
+            _ => String::new(),
+        };
+        let query = format!(
+            "SELECT {} FROM {left} l {kind} {right} r ON {on}{filter}",
+            items.join(", ")
+        );
+        (query, outputs)
+    }
+
+    /// Groups of events, or of anything if it isn't for a projection.
+    fn grouped(&mut self, live: &[EventType], is_projection: bool) -> (String, Vec<Column>) {
+        let (from, columns) = if is_projection {
+            self.from(live)
+        } else {
+            self.source(live)
+        };
+        let has_events = !self.projections.keys().any(|name| *name == from);
+        let scope = Scope {
+            columns: &columns,
+            safe: true,
+            has_events,
+        };
+        let mut keys = Vec::new();
+        let mut items = Vec::new();
+        let mut outputs = Vec::new();
+        for _ in 0..self.pick(&[0, 1, 1, 1, 2]) {
+            let ty = self.pick(&TYPES[..ORDERED]);
+            let key = self.expr(ty, scope, 1);
+            if key.starts_with(|c: char| c.is_ascii_digit() || "'-TF".contains(c)) {
+                continue;
+            }
+            let name = OUTPUTS[outputs.len()];
+            items.push(format!("{key} AS {name}"));
+            keys.push(if self.chance(50) {
+                name.to_owned()
+            } else {
+                key
+            });
+            outputs.push((name, ty));
+        }
+        for _ in 0..self.rng.usize(1..=3) {
+            let name = OUTPUTS[outputs.len()];
+            let (item, ty) = self.aggregate(scope);
+            items.push(format!("{item} AS {name}"));
+            outputs.push((name, ty));
+        }
+        let mut query = format!("SELECT {}", items.join(", "));
+        let mut filter = self.chance(40).then(|| self.condition(scope, 2));
+        let mut window = String::new();
+        if has_events && self.chance(25) {
+            window = format!(" WINDOW SESSION ({})", self.pick(&SESSIONS));
+            if self.chance(60) {
+                query += ", windowstart AS o9";
+                outputs.push(("o9", "TIMESTAMPTZ"));
+                filter = Some("_occurred_at IS NOT NULL".to_owned());
+            }
+        }
+        query += &format!(" FROM {from}{window}");
+        if let Some(filter) = filter {
+            query += &format!(" WHERE {filter}");
+        }
+        if !keys.is_empty() {
+            query += &format!(" GROUP BY {}", keys.join(", "));
+        }
+        (query, outputs)
+    }
+
+    fn aggregate(&mut self, scope: Scope<'_>) -> (String, &'static str) {
+        let number = self.pick(&["INT", "BIGINT", "DOUBLE PRECISION"]);
+        let ordered = self.pick(&TYPES[..ORDERED]);
+        let (listed, list) = self.pick(&[("TEXT", "TEXT[]"), ("JSONB", "JSONB")]);
+        match self.rng.u32(0..10) {
+            0 | 1 => ("count(*)".to_owned(), "BIGINT"),
+            2 => (format!("count({})", self.expr(ordered, scope, 1)), "BIGINT"),
+            3 => {
+                let ty = match number {
+                    "DOUBLE PRECISION" => number,
+                    _ => "BIGINT",
+                };
+                (format!("sum({})", self.expr(number, scope, 1)), ty)
+            }
+            4 => (format!("min({})", self.expr(ordered, scope, 1)), ordered),
+            5 => (format!("max({})", self.expr(ordered, scope, 1)), ordered),
+            6 => (
+                format!("collect_list({})", self.expr(listed, scope, 1)),
+                list,
+            ),
+            7 => (
+                format!("collect_set({})", self.expr("TEXT", scope, 1)),
+                "TEXT[]",
+            ),
+            8 if scope.has_events && !self.aggregates.is_empty() => {
+                let name = self.pick(&self.aggregates.clone());
+                (format!("{name}(*)"), "JSONB")
+            }
+            _ if scope.has_events => {
+                let ty = self.pick(&TYPES);
+                (
+                    format!("latest_by_position({})", self.expr(ty, scope, 1)),
+                    ty,
+                )
+            }
+            _ => ("count(*)".to_owned(), "BIGINT"),
+        }
+    }
+
+    /// A SELECT that groups, joins or reads a projection, at some position.
+    fn read_projection(&mut self, live: &[EventType]) -> String {
+        let made: Vec<_> = self.projections.clone().into_iter().collect();
+        let at = match self.rng.u32(0..10) {
+            0..4 => format!(" AS OF POSITION {}", self.rng.u32(0..25)),
+            4 => " WITH (MIN_POSITION = 2)".to_owned(),
+            _ => String::new(),
+        };
+        let query = match self.rng.u32(0..12) {
+            0 => return "SELECT * FROM system.projections".to_owned(),
+            1 => return "SELECT * FROM system.events".to_owned(),
+            2..4 => self.grouped(live, false).0,
+            4 => self.joined(live).0,
+            _ if made.is_empty() => self.grouped(live, false).0,
+            _ => {
+                let (name, columns) = self.pick(&made);
+                let scope = Scope {
+                    columns: &columns,
+                    safe: true,
+                    has_events: false,
+                };
+                let filter = if self.chance(40) {
+                    format!(" WHERE {}", self.condition(scope, 2))
+                } else {
+                    String::new()
+                };
+                let ty = self.pick(&TYPES[..ORDERED]);
+                let order = if self.chance(40) {
+                    format!(" ORDER BY {} LIMIT 5", self.expr(ty, scope, 1))
+                } else {
+                    String::new()
+                };
+                format!("SELECT * FROM {name}{at}{filter}{order}")
+            }
+        };
+        if query.contains(" AS OF ") || query.contains(" WITH (") {
+            return query;
+        }
+        // The clause goes right after the FROM, before the first of these.
+        let ends = [" WINDOW ", " WHERE ", " GROUP BY "];
+        let from = query.find(" FROM ").expect("one");
+        let end = ends
+            .iter()
+            .filter_map(|word| query[from..].find(word))
+            .min();
+        let end = end.map_or(query.len(), |end| from + end);
+        format!("{}{at}{}", &query[..end], &query[end..])
     }
 
     fn pick<T: Clone>(&mut self, from: &[T]) -> T {
@@ -224,6 +532,7 @@ impl Generator {
                 let scope = Scope {
                     columns: &[*column],
                     safe: true,
+                    has_events: true,
                 };
                 part += &format!(" CHECK ({})", self.condition(scope, 1));
             }
@@ -247,6 +556,7 @@ impl Generator {
             let scope = Scope {
                 columns: &before,
                 safe: true,
+                has_events: true,
             };
             let mut items = vec!["*".to_owned()];
             let n = self.rng.usize(..columns.len());
@@ -319,6 +629,7 @@ impl Generator {
         let scope = Scope {
             columns: &columns,
             safe: self.chance(50),
+            has_events: true,
         };
         let mut items = Vec::new();
         if self.chance(30) {
@@ -430,7 +741,11 @@ impl Generator {
                 return self.pick(&columns).to_owned();
             }
             if ty == "TEXT[]" {
-                return "_in_response_to".to_owned();
+                let array = match scope.has_events {
+                    true => "_in_response_to",
+                    false => "NULL::TEXT[]",
+                };
+                return array.to_owned();
             }
             let literal = self.literal(ty);
             return match ty {

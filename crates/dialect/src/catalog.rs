@@ -13,6 +13,7 @@ use crate::types::Type;
 
 pub use crate::delivery::{Options, Subscription, Target};
 pub use crate::mcp::{Attachment, McpServer, Offer};
+pub use crate::projections::{Aggregate, Projection};
 
 const SYSTEM_EVENTS: &str = include_str!("system.sql");
 
@@ -29,6 +30,10 @@ pub struct Catalog {
     pub(crate) target_types: BTreeMap<String, Arc<TargetType>>,
     pub(crate) targets: BTreeMap<String, Arc<Target>>,
     pub(crate) subscriptions: BTreeMap<String, Arc<Subscription>>,
+    pub(crate) projections: BTreeMap<String, Arc<Projection>>,
+    pub(crate) aggregates: BTreeMap<String, Arc<Aggregate>>,
+    /// The columns of each projection that's still read as an earlier version of it.
+    pub(crate) serving: BTreeMap<String, Vec<(String, Type)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +109,10 @@ pub enum Change {
     /// The subscription as it now stands, whether it's new or was altered.
     Subscribed(Arc<Subscription>),
     Unsubscribed(Arc<Subscription>),
+    /// The projection as it now stands, whether it's new or was altered.
+    Projected(Arc<Projection>),
+    DroppedProjection(Arc<Projection>),
+    Aggregate(Arc<Aggregate>),
 }
 
 impl Default for Catalog {
@@ -115,6 +124,9 @@ impl Default for Catalog {
             target_types: BTreeMap::new(),
             targets: BTreeMap::new(),
             subscriptions: BTreeMap::new(),
+            projections: BTreeMap::new(),
+            aggregates: BTreeMap::new(),
+            serving: BTreeMap::new(),
         };
         for statement in crate::parse(SYSTEM_EVENTS).expect("system.sql parses") {
             let change = catalog.check(&statement).expect("system.sql is valid");
@@ -136,7 +148,7 @@ impl Catalog {
                 self.not_attached(event)?;
             }
             let change = self.check(statement)?;
-            self.keeps_subscriptions([&change])?;
+            self.keeps_dependents([&change])?;
             return Ok(change);
         }
         self.check(statement)
@@ -173,6 +185,10 @@ impl Catalog {
             | Statement::CreateSubscription(_)
             | Statement::AlterSubscription(_)
             | Statement::DropSubscription { .. } => self.delivery(statement),
+            Statement::CreateProjection { .. }
+            | Statement::AlterProjection { .. }
+            | Statement::DropProjection { .. }
+            | Statement::CreateAggregate(_) => self.projecting(statement),
             Statement::ResumeKey { .. }
             | Statement::SkipEvent { .. }
             | Statement::Insert(_)
@@ -220,6 +236,15 @@ impl Catalog {
             }
             Change::Unsubscribed(subscription) => {
                 self.subscriptions.remove(&subscription.name);
+            }
+            Change::Projected(projection) => {
+                self.projections.insert(projection.name.clone(), projection);
+            }
+            Change::DroppedProjection(projection) => {
+                self.projections.remove(&projection.name);
+            }
+            Change::Aggregate(aggregate) => {
+                self.aggregates.insert(aggregate.name.clone(), aggregate);
             }
         }
     }
