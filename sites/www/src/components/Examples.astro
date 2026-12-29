@@ -12,18 +12,13 @@ import Snippet from "./Snippet.astro";
 ---
 
 {examples.map(({ title, page, steps }) => (
-  <section class="band">
-    <div>
-      <h2 class="heading">{title}</h2>
-      <a href={pageUrl(page)} class="link mt-4 inline-block" aria-label={`${title}, in the docs`}>
-        In the docs
-      </a>
-    </div>
-    <div class="card" role="group" aria-label={title} tabindex="-1" data-card>
-      <div class="steps">
-        {steps.map(({ text, show }, at) => (
-          <div class:list={["step", { on: at === 0 }]}>
-            <p class="line">{text}</p>
+  <section class="band example" role="group" aria-label={title} tabindex="-1" data-example>
+    <h2 class="heading">{title}</h2>
+    {steps.map(({ text, show }, at) => (
+      <div class:list={["step", { on: at === 0 }]}>
+        <p class="line">{text}</p>
+        <div class="card">
+          <div class="show">
             {show.map(async (part) => {
               if (part === "servers") return <Servers />;
               if (part === "customers") return <Customers />;
@@ -38,46 +33,53 @@ import Snippet from "./Snippet.astro";
               return <Snippet by={part.by} code={await getSnippet(page, part.code)} />;
             })}
           </div>
-        ))}
+        </div>
       </div>
-      <div class="foot">
-        <p class="text-soft" data-progress>
-          1 of {steps.length}
-        </p>
-        <button type="button" class="button w-22" aria-disabled="true" data-back>
-          Back
-        </button>
-        <button type="button" class="button button-ink w-30" data-next>
-          Next
-        </button>
-      </div>
-      <p class="sr-only" aria-live="polite" data-said />
+    ))}
+    <div class="controls">
+      <button type="button" class="button w-22" aria-disabled="true" data-back>
+        Back
+      </button>
+      <button type="button" class="button button-ink w-30" data-next>
+        Next
+      </button>
+      <p class="ml-2 text-soft" data-progress>
+        1 of {steps.length}
+      </p>
     </div>
+    <a href={pageUrl(page)} class="link docs" aria-label={`${title}, in the docs`}>
+      In the docs
+    </a>
+    <p class="sr-only" aria-live="polite" data-said />
   </section>
 ))}
 
 <style>
-  .card {
-    min-width: 0;
-    border: 1px solid var(--color-line);
-    border-radius: 0.375rem;
-    padding: 1.25rem 1rem 1rem;
-    background: var(--color-wash);
+  .example {
+    row-gap: 0;
     outline: none;
   }
+  /* A step's line and its card are placed in the example itself, so that they can be in different columns. */
   .step {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-content: start;
-    gap: 1rem;
-    min-width: 0;
-    padding-bottom: 1.25rem;
+    display: contents;
   }
-  /* Room for two lines on a phone, so that what's below stays where it is. */
   .line {
-    min-height: 3.5rem;
+    margin-block: 1rem 1.25rem;
     font-size: 1.125rem;
     line-height: 1.75rem;
+  }
+  .card {
+    min-width: 0;
+    overflow-x: clip;
+    border: 1px solid var(--color-line);
+    border-radius: 0.375rem;
+    padding: 1.25rem 1rem;
+    background: var(--color-wash);
+  }
+  .show {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
   }
   .card :global(.by) {
     margin-bottom: 0.25rem;
@@ -94,16 +96,12 @@ import Snippet from "./Snippet.astro";
     font-size: 0.875rem;
     white-space: nowrap;
   }
-  .foot {
+  .controls {
     display: none;
     align-items: center;
     gap: 0.5rem;
-    border-top: 1px solid var(--color-line);
-    padding-top: 1rem;
+    margin-top: 1.25rem;
 
-    p {
-      margin-right: auto;
-    }
     button {
       justify-content: center;
       padding-inline: 0;
@@ -114,48 +112,75 @@ import Snippet from "./Snippet.astro";
       cursor: default;
     }
   }
+  .docs {
+    justify-self: start;
+    margin-top: 1.25rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+  }
 
   @media (width >= 40rem) {
     .card {
-      padding: 1.5rem 1.5rem 1.25rem;
-    }
-    .line {
-      min-height: 0;
+      padding: 1.5rem;
     }
     .card :global(.rows li) {
       font-size: 1rem;
     }
   }
 
-  /* Without JavaScript the steps are one after another, without what a later one repeats. */
+  /* Without JavaScript the steps are one after another, without a request that an earlier one shows. */
   @media (scripting: none) {
-    .step + .step > :global(.said:has(+ .wrote):not(:has(~ .enter))),
-    .step:has(+ .step > :global(.events)):has(> :global(.events)) {
+    .step + .step :global(.said:has(+ .wrote):not(:has(~ .enter))) {
       display: none;
     }
+    @media (width >= 64rem) {
+      .heading,
+      .docs {
+        grid-column: 1 / -1;
+      }
+      .card {
+        margin-top: 1rem;
+      }
+    }
   }
 
-  /* With JavaScript they're in the same place and one shows, so a card is as tall as its tallest. */
+  /*
+   * With JavaScript the lines are in one place and the cards in another, and a step's show. Both places are
+   * as tall as the tallest in them, so nothing moves from one step to the next.
+   */
   @media (scripting: enabled) {
-    .steps {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      overflow-x: clip;
+    .line {
+      grid-area: 2 / 1;
     }
-    .step {
-      grid-area: 1 / 1;
+    .card {
+      grid-area: 3 / 1;
     }
-    .step:not(.on) {
+    .step:not(.on) > * {
       visibility: hidden;
     }
-    .foot {
+    .controls {
       display: flex;
+    }
+    @media (width >= 64rem) {
+      .example {
+        grid-template-rows: auto auto auto 1fr;
+      }
+      .card {
+        grid-area: 1 / 2 / -1;
+      }
+      .controls {
+        margin-top: 0;
+      }
     }
   }
 
-  /* A step comes in from the side it's on, and going forward, what's new in it follows. */
+  /* A step comes in from the side it's on, as its line fades in. Going forward, what's new in it follows. */
   @media (prefers-reduced-motion: no-preference) {
-    [data-way] .on {
+    [data-way] .on .line {
+      --from: 0;
+      animation: enter 0.25s ease-out;
+    }
+    [data-way] .on .show {
       animation: enter 0.25s ease-out;
     }
     [data-way="forward"] {
@@ -168,7 +193,7 @@ import Snippet from "./Snippet.astro";
       --from: 0;
       animation: enter 0.35s 0.45s ease-out backwards;
     }
-    [data-way="forward"] .on :global(:nth-child(n + 3) .enter) {
+    [data-way="forward"] .on .show > :global(:nth-child(n + 2) .enter) {
       animation-delay: 0.9s;
     }
   }
@@ -184,21 +209,21 @@ import Snippet from "./Snippet.astro";
   /** How far a finger has to move sideways to change the step, in pixels. */
   const SWIPE = 50;
 
-  for (const card of document.querySelectorAll<HTMLElement>("[data-card]")) {
-    const steps = [...card.querySelectorAll(".step")];
+  for (const example of document.querySelectorAll<HTMLElement>("[data-example]")) {
+    const steps = [...example.querySelectorAll(".step")];
     const last = steps.length - 1;
-    const back = card.querySelector("[data-back]")!;
-    const next = card.querySelector("[data-next]")!;
+    const back = example.querySelector("[data-back]")!;
+    const next = example.querySelector("[data-next]")!;
     let now = 0;
 
     function move(to: number) {
       if (to < 0 || to > last) return;
-      card.dataset["way"] = to > now ? "forward" : "back";
+      example.dataset["way"] = to > now ? "forward" : "back";
       now = to;
       steps.forEach((step, at) => step.classList.toggle("on", at === now));
       const progress = `${now + 1} of ${steps.length}`;
-      card.querySelector("[data-progress]")!.textContent = progress;
-      card.querySelector("[data-said]")!.textContent =
+      example.querySelector("[data-progress]")!.textContent = progress;
+      example.querySelector("[data-said]")!.textContent =
         `${progress}. ${steps[now]!.querySelector(".line")!.textContent}`;
       // Not `disabled`, which would take the focus away, and the arrow keys with it.
       back.setAttribute("aria-disabled", String(now === 0));
@@ -207,15 +232,17 @@ import Snippet from "./Snippet.astro";
 
     back.addEventListener("click", () => move(now - 1));
     next.addEventListener("click", () => move(now === last ? 0 : now + 1));
-    card.addEventListener("keydown", ({ key, altKey, ctrlKey, metaKey }) => {
+    example.addEventListener("keydown", ({ key, altKey, ctrlKey, metaKey }) => {
       if (altKey || ctrlKey || metaKey) return;
       if (key === "ArrowLeft") move(now - 1);
       if (key === "ArrowRight") move(now + 1);
     });
 
     let start: Touch | undefined;
-    card.addEventListener("touchstart", ({ touches }) => (start = touches[0]), { passive: true });
-    card.addEventListener("touchend", ({ changedTouches: [end] }) => {
+    example.addEventListener("touchstart", ({ touches }) => (start = touches[0]), {
+      passive: true,
+    });
+    example.addEventListener("touchend", ({ changedTouches: [end] }) => {
       if (!start || !end) return;
       const [x, y] = [end.clientX - start.clientX, end.clientY - start.clientY];
       if (Math.abs(x) > SWIPE && Math.abs(x) > 2 * Math.abs(y)) move(x < 0 ? now + 1 : now - 1);
