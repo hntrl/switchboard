@@ -1,6 +1,7 @@
 """What the worker does with a deployment, one delivery at a time."""
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
@@ -22,17 +23,18 @@ def client(url: str) -> LangGraphClient:
 def subscription(url: str, assistant: str = "call-notes", input_map: Any = None) -> Subscription:
     target = Target("t", "langgraph", {"deployment_url": url, "assistant": assistant})
     # A live deployment outlasts a test, so each test needs threads of its own.
-    return Subscription(f"s{uuid4().hex}", {"input_map": input_map}, target)
+    name = f"s{uuid4().hex}"
+    return Subscription(name, name, {"input_map": input_map}, target)
 
 
 def lease(*events: dict[str, Any], first: int = 1, key: str = "42") -> Lease:
     positions = list(range(first, first + len(events)))
-    return Lease(str(uuid4()), key, 1, "", positions, list(events))
+    return Lease(str(uuid4()), str(uuid4()), key, 1, "", positions, list(events))
 
 
 async def runs(client: LangGraphClient, sub: Subscription, key: str = "42") -> list[Any]:
     """The key's runs, oldest first."""
-    return (await client.runs.list(str(thread_id(sub.name, key))))[::-1]
+    return (await client.runs.list(str(thread_id(sub.origin, key))))[::-1]
 
 
 async def started(client: LangGraphClient, sub: Subscription) -> bool:
@@ -43,7 +45,7 @@ async def started(client: LangGraphClient, sub: Subscription) -> bool:
 
 
 async def values(client: LangGraphClient, sub: Subscription, key: str = "42") -> Any:
-    return (await client.threads.get(str(thread_id(sub.name, key))))["values"]
+    return (await client.threads.get(str(thread_id(sub.origin, key))))["values"]
 
 
 async def test_a_key_is_a_thread_and_a_delivery_is_a_run(url: str, client: LangGraphClient) -> None:
@@ -54,7 +56,7 @@ async def test_a_key_is_a_thread_and_a_delivery_is_a_run(url: str, client: LangG
     assert [run["status"] for run in await runs(client, sub)] == ["success", "success"]
     assert (await values(client, sub))["events"] == [{"n": 1}, {"n": 2}, {"n": 3}]
     assert (await values(client, sub, "43"))["events"] == [{"n": 4}]
-    thread = await client.threads.get(str(thread_id(sub.name, "42")))
+    thread = await client.threads.get(str(thread_id(sub.origin, "42")))
     assert thread["metadata"]["switchboard_subscription"] == sub.name
     assert thread["metadata"]["switchboard_key"] == "42"
 
@@ -96,12 +98,22 @@ async def test_a_redelivery_runs_only_what_no_run_succeeded_on(
     assert (await values(client, sub))["events"] == [{"n": 1}, {"n": 2}]
 
 
+async def test_subscriptions_of_one_origin_share_a_thread_but_not_their_runs(
+    url: str, client: LangGraphClient
+) -> None:
+    sub = subscription(url)
+    current = replace(sub, name=f"{sub.name}_current")
+    await Worker().deliver(sub, lease({"n": 1}))
+    await Worker().deliver(current, lease({"n": 1}))
+    assert len(await runs(client, sub)) == 2
+
+
 async def test_an_interrupt_is_a_success_and_the_next_event_starts_a_new_run(
     url: str, client: LangGraphClient
 ) -> None:
     worker, sub = Worker(), subscription(url)
     await worker.deliver(sub, lease({"does": "ask"}))
-    thread = await client.threads.get(str(thread_id(sub.name, "42")))
+    thread = await client.threads.get(str(thread_id(sub.origin, "42")))
     assert thread["status"] == "interrupted"
     await worker.deliver(sub, lease({"n": 2}, first=2))
     assert [run["status"] for run in await runs(client, sub)] == ["success", "success"]

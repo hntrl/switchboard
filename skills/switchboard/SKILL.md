@@ -7,8 +7,7 @@ description: "How to write Switchboard's SQL dialect: events, inserts, selects, 
 
 One log, written with `INSERT` and read with `SELECT`. It looks like Postgres but it's a small
 language of its own: if it isn't here, it probably isn't supported, and the error says what
-to use instead. Projections and `DELIVER TO CURRENT`
-don't run yet.
+to use instead. Projections don't run yet.
 
 ## Write this / Not
 

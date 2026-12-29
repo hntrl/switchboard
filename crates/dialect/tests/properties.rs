@@ -368,11 +368,17 @@ fn subscription() -> impl Strategy<Value = Subscription> {
         vec(name(), 0..3),
         option::of(0..1_000_000_000u32),
         1..9u32,
-        name(),
+        prop_oneof![
+            4 => name().prop_map(DeliverTo::Target),
+            1 => Just(DeliverTo::Current(None)),
+        ],
         prop_oneof![Just(Vec::new()), settings()],
     )
         .prop_map(
-            |(name, query, partition_by, coalesce_after, max_attempts, deliver_to, options)| {
+            |(name, query, mut partition_by, coalesce_after, max_attempts, deliver_to, options)| {
+                if deliver_to == DeliverTo::Current(None) {
+                    partition_by.clear();
+                }
                 Subscription {
                     name,
                     query,

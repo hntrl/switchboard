@@ -160,6 +160,11 @@ impl Generator {
                 [] => String::new(),
                 keys => format!(" PARTITION BY {}", keys.join(", ")),
             };
+            let key = if self.chance(15) {
+                " DELIVER TO CURRENT".to_owned()
+            } else {
+                format!("{key} DELIVER TO t")
+            };
             let start = if self.chance(70) {
                 format!(" FROM POSITION {}", self.rng.u32(0..20))
             } else {
@@ -168,7 +173,7 @@ impl Generator {
             ("CREATE", key, start)
         };
         self.next_subscription = Some((name, Some(key.clone())));
-        format!("{verb} SUBSCRIPTION {name} AS {query}{key}{start} DELIVER TO t")
+        format!("{verb} SUBSCRIPTION {name} AS {query}{key}{start}")
     }
 
     fn pick<T: Clone>(&mut self, from: &[T]) -> T {

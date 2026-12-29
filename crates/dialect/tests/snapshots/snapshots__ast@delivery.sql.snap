@@ -103,7 +103,9 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
                 120,
             ),
             max_attempts: 5,
-            deliver_to: `fixer`,
+            deliver_to: Target(
+                `fixer`,
+            ),
             options: [
                 (
                     `prompt`,
@@ -137,7 +139,59 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
             partition_by: [],
             coalesce_after: None,
             max_attempts: 3,
-            deliver_to: `fixer`,
+            deliver_to: Target(
+                `fixer`,
+            ),
+            options: [],
+            from_position: None,
+        },
+    ),
+    CreateSubscription(
+        Subscription {
+            name: `watch`,
+            query: Select {
+                items: [
+                    Wildcard,
+                ],
+                from: [
+                    Log,
+                ],
+                alias: None,
+                filter: None,
+                order_by: [],
+                limit: None,
+            },
+            partition_by: [],
+            coalesce_after: None,
+            max_attempts: 5,
+            deliver_to: Current(
+                None,
+            ),
+            options: [],
+            from_position: None,
+        },
+    ),
+    CreateSubscription(
+        Subscription {
+            name: `watch`,
+            query: Select {
+                items: [
+                    Wildcard,
+                ],
+                from: [
+                    Log,
+                ],
+                alias: None,
+                filter: None,
+                order_by: [],
+                limit: None,
+            },
+            partition_by: [],
+            coalesce_after: None,
+            max_attempts: 5,
+            deliver_to: Target(
+                `current`,
+            ),
             options: [],
             from_position: None,
         },

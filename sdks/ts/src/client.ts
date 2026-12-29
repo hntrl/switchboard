@@ -17,6 +17,8 @@ export type Row = Record<string, unknown>;
 /** A key that's this worker's until `leasedUntil`, and what to deliver for it. */
 export interface Lease {
   id: string;
+  /** For the run this delivery starts: see `mcp`. */
+  token: string;
   key: string;
   attempt: number;
   leasedUntil: string;
@@ -28,6 +30,13 @@ export interface Lease {
 /** What a statement answers. A query has `rows`. */
 export type Result = { rows?: Row[]; truncated?: boolean } & Row;
 
+/** An MCP server, as harnesses take it. */
+export interface McpServer {
+  type: "http";
+  url: string;
+  headers: Record<string, string>;
+}
+
 /** A connection to the layer. Times are in seconds. */
 export class Switchboard {
   /** What `system.keys` shows for a leased key, so each process needs its own. */
@@ -37,6 +46,16 @@ export class Switchboard {
   constructor(url = "http://127.0.0.1:7922", options: { worker?: string } = {}) {
     this.#url = url;
     this.worker = options.worker ?? `${hostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
+  }
+
+  /**
+   * The layer's MCP server for one run, to mount in the harness. `token` is the lease's. What the
+   * run writes through it says which events it's in response to, and `DELIVER TO CURRENT` comes
+   * back to its key.
+   */
+  mcp({ token }: { token: string }): McpServer {
+    const url = new URL("/mcp", this.#url).href;
+    return { type: "http", url, headers: { "Switchboard-Token": token } };
   }
 
   /** Runs statements, and returns the result of each. */

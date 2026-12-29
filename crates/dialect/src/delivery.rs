@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
 
-use crate::ast::{self, InsertValue, Name, OptionDef, Statement};
+use crate::ast::{self, DeliverTo, InsertValue, Name, OptionDef, Run, Statement};
 use crate::bind::{self, constant};
 use crate::bound::{self, View};
 use crate::catalog::{Catalog, Change};
 use crate::diagnostic::{Diagnostic, Location, Result};
 use crate::print::{event_name, ident};
-use crate::types::Const;
+use crate::types::{Const, Type};
 
 /// Options as they were given, without the defaults.
 pub type Options = Map<String, Json>;
@@ -34,11 +34,28 @@ pub struct Subscription {
     pub deliver_to: String,
     pub options: Options,
     pub from_position: Option<u64>,
+    /// The key that `DELIVER TO CURRENT` delivers to, of the subscription it was first a key
+    /// of. All of this one's events go there.
+    pub origin: Option<Run>,
 }
 
 impl Subscription {
+    /// The subscription its keys belong to: itself, unless it delivers to another's run.
+    pub fn origin(&self) -> &str {
+        let origin = self.origin.as_ref();
+        origin.map_or(&self.name, |origin| &origin.subscription)
+    }
+
     /// Its query and key, against `catalog` as it is now.
     pub fn bind(&self, catalog: &Catalog) -> Result<bound::Subscription> {
+        if let Some(origin) = &self.origin {
+            let key = Const::Text(origin.key.clone());
+            let key = bound::Expr::new(bound::ExprKind::Const(key), Type::Text);
+            return Ok(bound::Subscription {
+                key: vec![key],
+                ..bind::subscription(catalog, &self.query, &[])?
+            });
+        }
         let key: Vec<Name> = self
             .partition_by
             .iter()
@@ -59,6 +76,8 @@ impl Subscription {
             "coalesce_after": self.coalesce_after.map(interval),
             "max_attempts": self.max_attempts,
             "from_position": self.from_position,
+            "origin": self.origin.as_ref().map(|origin| &origin.subscription),
+            "origin_key": self.origin.as_ref().map(|origin| &origin.key),
         })
     }
 
@@ -88,6 +107,9 @@ impl Subscription {
             deliver_to: text("deliver_to")?,
             options: data["options"].as_object()?.clone(),
             from_position: data["from_position"].as_u64(),
+            origin: text("origin")
+                .zip(text("origin_key"))
+                .map(|(subscription, key)| Run { subscription, key }),
         })
     }
 }
@@ -170,12 +192,19 @@ impl Catalog {
                     return Err(exists("subscription", &new.name)
                         .hint("`ALTER SUBSCRIPTION … AS SELECT …` changes it"));
                 }
-                self.subscribed(new)
+                Ok(Change::Subscribed(Arc::new(self.subscribed(new)?)))
             }
             Statement::AlterSubscription(new) => {
                 let current = self.subscription(&new.name)?;
-                let after = bind::subscription(self, &new.query, &new.partition_by)?;
-                if after.key != current.bind(self)?.key {
+                let after = self.subscribed(new)?;
+                if after.origin != current.origin {
+                    return Err(Diagnostic::new(
+                        "`ALTER SUBSCRIPTION` can't change which key `DELIVER TO CURRENT` is",
+                        new.name.at,
+                    )
+                    .hint("drop the subscription, and create it from the run it should go to"));
+                }
+                if after.bind(self)?.key != current.bind(self)?.key {
                     return Err(Diagnostic::new(
                         "`ALTER SUBSCRIPTION` can't change PARTITION BY: each key keeps its \
                          position",
@@ -183,7 +212,7 @@ impl Catalog {
                     )
                     .hint("create another subscription for the new keys"));
                 }
-                self.subscribed(new)
+                Ok(Change::Subscribed(Arc::new(after)))
             }
             Statement::DropSubscription { subscription } => {
                 let subscription = self.subscription(subscription)?;
@@ -238,7 +267,7 @@ impl Catalog {
         Ok(Change::TargetType(new))
     }
 
-    fn subscribed(&self, new: &ast::Subscription) -> Result<Change> {
+    fn subscribed(&self, new: &ast::Subscription) -> Result<Subscription> {
         bind::subscription(self, &new.query, &new.partition_by)?;
         for (n, name) in new.partition_by.iter().enumerate() {
             if new.partition_by[..n].contains(name) {
@@ -248,18 +277,34 @@ impl Catalog {
                 ));
             }
         }
-        let target = self.target(&new.deliver_to)?;
+        let (target, inherited, origin) = match &new.deliver_to {
+            DeliverTo::Target(target) => (self.target(target)?, Options::new(), None),
+            DeliverTo::Current(None) => {
+                return Err(Diagnostic::new(
+                    "`DELIVER TO CURRENT` works only in a run that a subscription started",
+                    new.name.at,
+                )
+                .hint("name a target: `SHOW TARGETS` lists them"));
+            }
+            DeliverTo::Current(Some(run)) => {
+                let running = self.subscription(&run.subscription.as_str().into())?;
+                let origin = running.origin.as_ref().unwrap_or(run);
+                let target = &self.targets[&running.deliver_to];
+                (target, running.options.clone(), Some(origin.clone()))
+            }
+        };
         let defs = &self.target_types[&target.ty].subscription_options;
-        Ok(Change::Subscribed(Arc::new(Subscription {
+        Ok(Subscription {
             name: new.name.value.clone(),
             query: new.query.clone(),
             partition_by: new.partition_by.iter().map(|n| n.value.clone()).collect(),
             coalesce_after: new.coalesce_after,
             max_attempts: new.max_attempts,
             deliver_to: target.name.clone(),
-            options: options(defs, Options::new(), &new.options, new.name.at)?,
+            options: options(defs, inherited, &new.options, new.name.at)?,
             from_position: new.from_position,
-        })))
+            origin,
+        })
     }
 
     /// Fails if a subscription's query wouldn't bind after `changes` to event types.
@@ -324,6 +369,10 @@ impl Catalog {
                     let target = &self.targets[&subscription.deliver_to];
                     let defs = &self.target_types[&target.ty].subscription_options;
                     let quiet = subscription.coalesce_after;
+                    let origin = |part: fn(&Run) -> &String| {
+                        let origin = subscription.origin.as_ref();
+                        origin.map_or(Const::Null, |origin| text(part(origin)))
+                    };
                     vec![
                         text(&subscription.name),
                         Const::Text(subscription.query.to_string()),
@@ -332,6 +381,8 @@ impl Catalog {
                         Const::Int(subscription.max_attempts.into()),
                         text(&subscription.deliver_to),
                         Const::Json(filled(defs, &subscription.options)),
+                        origin(|origin| &origin.subscription),
+                        origin(|origin| &origin.key),
                     ]
                 };
                 self.subscriptions.values().map(row).collect()

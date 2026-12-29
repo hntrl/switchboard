@@ -10,7 +10,9 @@ async fn one_claim_wins_and_positions_have_no_gaps() {
     let log = fresh_log(&url, "swb_writers").await.expect("a fresh log");
     let define = "CREATE EVENT a.claimed VERSION 1 (thread TEXT, UNIQUE (thread));
                   CREATE EVENT a.noted VERSION 1 (n INT)";
-    sql::run(&log, "setup", define).await.expect("defined");
+    sql::run(&log, "setup", None, define)
+        .await
+        .expect("defined");
 
     let writers: Vec<_> = (0..16)
         .map(|n| {
@@ -18,9 +20,9 @@ async fn one_claim_wins_and_positions_have_no_gaps() {
             tokio::spawn(async move {
                 let caller = format!("writer-{n}");
                 let claim = "INSERT INTO a.claimed (thread) VALUES ('17.5')";
-                let claimed = sql::run(&log, &caller, claim).await.is_ok();
+                let claimed = sql::run(&log, &caller, None, claim).await.is_ok();
                 let note = format!("INSERT INTO a.noted (n) VALUES ({n}), ({n})");
-                sql::run(&log, &caller, &note).await.expect("noted");
+                sql::run(&log, &caller, None, &note).await.expect("noted");
                 claimed
             })
         })
@@ -31,7 +33,7 @@ async fn one_claim_wins_and_positions_have_no_gaps() {
     }
     assert_eq!(claims, 1);
 
-    let read = sql::run(&log, "reader", "SELECT _position FROM log").await;
+    let read = sql::run(&log, "reader", None, "SELECT _position FROM log").await;
     let Ok([Outcome::Rows { rows, .. }]) = read.as_deref() else {
         panic!("{read:?}");
     };

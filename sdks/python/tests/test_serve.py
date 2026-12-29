@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 import pytest
 
 from switchboard_sdk import Lease, LeaseEnded, StatementFailed, Subscription, Switchboard, serve
@@ -171,3 +172,32 @@ async def test_the_client_says_what_was_refused(layer: Switchboard) -> None:
     await layer.ack(lease)
     with pytest.raises(LeaseEnded):
         await layer.extend(lease, 60)
+
+
+async def test_a_runs_own_statements_come_back_to_its_key(layer: Switchboard) -> None:
+    await layer.run_statement("CREATE EVENT job.checked VERSION 1 (n INT)")
+    await layer.run_statement(subscribe("s"))
+    delivered: list[Any] = []
+
+    async def deliver(subscription: Subscription, lease: Lease) -> None:
+        if subscription.name == "s":
+            server = layer.mcp(token=lease.token)
+            sql = (
+                "CREATE SUBSCRIPTION watch AS SELECT n FROM job.checked DELIVER TO CURRENT;"
+                "INSERT INTO job.checked (n) VALUES (2)"
+            )
+            params = {"name": "switchboard_run_statement", "arguments": {"sql": sql}}
+            request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+            accept = {"Accept": "application/json, text/event-stream"}
+            async with httpx.AsyncClient(headers=server["headers"] | accept) as http:
+                answer = (await http.post(server["url"], json=request)).json()
+            assert not answer["result"]["isError"]
+        delivered.append((subscription.name, subscription.origin, lease.key, lease.events[0]["n"]))
+
+    async with serving(layer, deliver):
+        await queue(layer, "a", 1)
+        await until(lambda: asyncio.sleep(0, len(delivered) == 2))
+    assert delivered == [("s", "s", "a", 1), ("watch", "s", "a", 2)]
+    [checked] = await layer.select("SELECT _appended_by, _in_response_to FROM job.checked")
+    [job] = await layer.select("SELECT _id FROM job.queued")
+    assert checked == {"_appended_by": "box", "_in_response_to": [job["_id"]]}

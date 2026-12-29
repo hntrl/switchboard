@@ -20,6 +20,9 @@ use tokio_util::sync::CancellationToken;
 /// Names the caller, recorded as `_appended_by` and `leased_by`. It's taken on trust.
 const CALLER_HEADER: &str = "switchboard-caller";
 
+/// A lease's token. The statements that come with it are its run's.
+const TOKEN_HEADER: &str = "switchboard-token";
+
 /// The caller when the header doesn't say. Requests stand alone, so the client's own name,
 /// sent once on connect, isn't known here.
 const ANONYMOUS: &str = "anonymous";
@@ -77,4 +80,10 @@ fn caller(headers: &HeaderMap) -> &str {
     let name = headers.get(CALLER_HEADER);
     let name = name.and_then(|value| value.to_str().ok());
     name.filter(|name| !name.is_empty()).unwrap_or(ANONYMOUS)
+}
+
+fn token(headers: &HeaderMap) -> Option<&str> {
+    let token = headers.get(TOKEN_HEADER)?;
+    // One that isn't text is no lease's either.
+    Some(token.to_str().unwrap_or_default())
 }

@@ -161,7 +161,10 @@ impl Display for Subscription {
         if let Some(position) = self.from_position {
             write!(f, " FROM POSITION {position}")?;
         }
-        write!(f, " DELIVER TO {}", resource(&self.deliver_to))?;
+        match &self.deliver_to {
+            DeliverTo::Target(target) => write!(f, " DELIVER TO {}", resource(target))?,
+            DeliverTo::Current(_) => f.write_str(" DELIVER TO CURRENT")?,
+        }
         if !self.options.is_empty() {
             write!(f, " WITH {}", settings(&self.options))?;
         }

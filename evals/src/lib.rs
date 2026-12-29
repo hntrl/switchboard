@@ -37,17 +37,17 @@ pub fn answer(reply: &str) -> &str {
 pub async fn grade(url: &str, task: &Task, answer: &str) -> Result<()> {
     let log = fresh_log(url, &format!("swb_eval_{}", task.name)).await?;
     if !task.setup.is_empty() {
-        sql::run(&log, "setup", task.setup).await?;
+        sql::run(&log, "setup", None, task.setup).await?;
     }
-    let mut outcomes = sql::run(&log, "agent", answer).await?;
+    let mut outcomes = sql::run(&log, "agent", None, answer).await?;
     if let Some(refused) = task.refused {
         ensure!(
-            sql::run(&log, "rival", refused).await.is_err(),
+            sql::run(&log, "rival", None, refused).await.is_err(),
             "this should have been refused: {refused}"
         );
     }
     if let Some(check) = task.check {
-        outcomes = sql::run(&log, "check", check).await?;
+        outcomes = sql::run(&log, "check", None, check).await?;
     }
     let Some(Outcome::Rows { rows, .. }) = outcomes.pop() else {
         anyhow::bail!("the last statement returned no rows");

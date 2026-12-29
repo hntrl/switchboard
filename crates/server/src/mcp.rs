@@ -69,7 +69,13 @@ impl Tools {
         Parameters(request): Parameters<RunStatement>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        match sql::run(&self.listeners, &caller(&context), &request.sql).await {
+        let headers = context
+            .extensions
+            .get::<Parts>()
+            .map(|parts| &parts.headers);
+        let caller = headers.map_or(ANONYMOUS, crate::caller);
+        let token = headers.and_then(crate::token);
+        match sql::run(&self.listeners, caller, token, &request.sql).await {
             Ok(outcomes) => {
                 let results: Vec<Value> = outcomes.iter().map(sql::to_json).collect();
                 CallToolResult::structured(json!({ "results": results }))
@@ -181,12 +187,4 @@ fn check_name(context: &RequestContext<RoleServer>, params: &Value) -> Result<()
 fn refused(error: rpc::Error) -> ErrorData {
     let data = (!error.data.is_null()).then_some(error.data);
     ErrorData::new(ErrorCode(error.code), error.message, data)
-}
-
-fn caller(context: &RequestContext<RoleServer>) -> String {
-    context
-        .extensions
-        .get::<Parts>()
-        .map_or(ANONYMOUS, |parts| crate::caller(&parts.headers))
-        .to_owned()
 }

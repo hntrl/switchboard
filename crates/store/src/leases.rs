@@ -8,6 +8,7 @@ use deadpool_postgres::Transaction;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use switchboard_compiler as compiler;
+use switchboard_dialect::ast::Run;
 use switchboard_dialect::bound::Select;
 use tokio_postgres::types::ToSql;
 
@@ -29,6 +30,8 @@ const FORGET_AFTER: &str = "interval '1 hour'";
 #[derive(Debug, Clone)]
 pub struct Lease {
     pub id: String,
+    /// For the run the delivery starts. It shows which delivery that is, and can't end it.
+    pub token: String,
     pub key: String,
     /// 1 the first time these events are delivered.
     pub attempt: i32,
@@ -37,6 +40,16 @@ pub struct Lease {
     pub positions: Vec<i64>,
     /// What the subscription's query selects from each, in `_position` order.
     pub events: Vec<Map<String, Value>>,
+}
+
+/// What a lease's token stands for.
+#[derive(Debug, Clone)]
+pub struct Running {
+    pub run: Run,
+    /// Whom the run works for.
+    pub target: String,
+    /// The ids of the events that were delivered.
+    pub events: Vec<String>,
 }
 
 impl Store {
@@ -55,28 +68,40 @@ impl Store {
         let problem = self.route(&tx, subscription).await?;
         // Read once its row is held, so an ALTER can't come between it and the queue.
         let definition = subscriptions::subscription(&self.catalog, &tx, subscription).await?;
+        let origin = definition.origin().to_owned();
+        // Subscriptions that share keys take turns here, so each sees what the last one leased.
+        let sql = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
+        tx.execute(sql, &[&origin]).await?;
         let folded = self.catalog.current(&tx).await?;
+        let sharing = folded.catalog.subscriptions();
+        let sharing = sharing.filter(|other| other.origin() == origin);
+        let sharing: Vec<&str> = sharing.map(|other| other.name.as_str()).collect();
         let query = definition.bind(&folded.catalog)?.query;
         saw(&tx, worker, &definition.deliver_to).await?;
         let quiet = definition.coalesce_after.map(f64::from);
         let taken = tx
             .query(
                 "UPDATE subscription_keys AS held SET lease = gen_random_uuid()::text, \
+                 token = gen_random_uuid()::text, \
                  leased_by = $2, leased_until = clock_timestamp() + $3 * interval '1 second', \
                  error = NULL \
-                 FROM (SELECT key FROM subscription_keys WHERE subscription = $1 \
+                 FROM (SELECT key FROM subscription_keys AS waiting WHERE subscription = $1 \
                  AND next IS NOT NULL AND lease IS NULL AND NOT parked \
                  AND ($4::float8 IS NULL \
                  OR last_event <= clock_timestamp() - $4 * interval '1 second') \
+                 AND NOT EXISTS (SELECT FROM subscription_keys AS shared \
+                 WHERE shared.subscription = ANY($6) AND shared.key = waiting.key \
+                 AND shared.lease IS NOT NULL) \
                  ORDER BY next LIMIT $5 FOR UPDATE SKIP LOCKED) AS free \
                  WHERE held.subscription = $1 AND held.key = free.key \
-                 RETURNING held.key, lease, leased_until, attempts",
+                 RETURNING held.key, lease, leased_until, attempts, token",
                 &[
                     &subscription,
                     &worker,
                     &duration.as_secs_f64(),
                     &quiet,
                     &i64::from(limit),
+                    &sharing,
                 ],
             )
             .await?;
@@ -86,6 +111,7 @@ impl Store {
             let attempts: i32 = row.get(3);
             let lease = Lease {
                 id: row.get(1),
+                token: row.get(4),
                 key: row.get(0),
                 attempt: attempts + 1,
                 leased_until: row.get(2),
@@ -118,6 +144,28 @@ impl Store {
             ))),
             _ => Ok(leases),
         }
+    }
+
+    /// The run that `token` was given to, while its lease lasts.
+    pub async fn running(&self, token: &str) -> Result<Running> {
+        let mut client = self.connection().await?;
+        let tx = client.transaction().await?;
+        let sql = "SELECT subscription, key, ARRAY(SELECT events.id \
+                   FROM subscription_events AS delivered JOIN events USING (position) \
+                   WHERE delivered.subscription = held.subscription AND delivered.key = held.key \
+                   AND position <= leased_through ORDER BY position) \
+                   FROM subscription_keys AS held WHERE token = $1 AND lease IS NOT NULL";
+        let row = tx.query_opt(sql, &[&token]).await?;
+        let row = row.ok_or(Error::LeaseEnded)?;
+        let definition = subscriptions::subscription(&self.catalog, &tx, row.get(0)).await?;
+        Ok(Running {
+            run: Run {
+                subscription: row.get(0),
+                key: row.get(1),
+            },
+            target: definition.deliver_to.clone(),
+            events: row.get(2),
+        })
     }
 
     /// Moves the key past the events `lease` delivered, and frees it.

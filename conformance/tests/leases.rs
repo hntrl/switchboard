@@ -44,7 +44,11 @@ CREATE SUBSCRIPTION each AS SELECT * FROM job.queued WHERE wanted
   PARTITION BY k MAX ATTEMPTS 3 DELIVER TO pool;
 CREATE SUBSCRIPTION bursts AS SELECT * FROM job.queued WHERE wanted
   PARTITION BY k COALESCE AFTER 1 SECOND MAX ATTEMPTS 3 DELIVER TO pool;
+INSERT INTO job.queued (_id, k, wanted, poison) VALUES ('first', 'a', TRUE, FALSE);
 ";
+/// Made by a run of `each` on key `a`, so what it delivers shares that key's lease.
+const SHARES: &str = "CREATE SUBSCRIPTION shares AS SELECT * FROM job.queued
+  WHERE wanted AND k = 'b' MAX ATTEMPTS 3 DELIVER TO CURRENT";
 
 #[tokio::test]
 async fn leases_hold_through_faults() {
@@ -127,6 +131,15 @@ async fn case(url: &str, seed: u64) -> Result<(), String> {
         done: CancellationToken::new(),
     });
     world.sql("setup", SETUP).await.expect("setup runs");
+    let (log, _) = world.log();
+    let store = log.store();
+    let taken = store
+        .take("setup", "each", 1, Duration::from_secs(60))
+        .await;
+    let run = taken.expect("takes").remove(0);
+    let shares = sql::run(&log, "setup", Some(&run.token), SHARES).await;
+    shares.expect("defined");
+    store.release(&run.id, None).await.expect("released");
 
     let writers = (0..WRITERS).map(|n| tokio::spawn(write(world.clone(), n, rng.fork())));
     let writers: Vec<_> = writers.collect();
@@ -173,7 +186,7 @@ impl World {
     }
 
     async fn sql(&self, caller: &str, text: &str) -> Result<Vec<Outcome>, Error> {
-        let ran = sql::run(&self.log().0, caller, text).await;
+        let ran = sql::run(&self.log().0, caller, None, text).await;
         ran.map_err(|failure| failure.error)
     }
 
@@ -246,7 +259,7 @@ async fn work(world: Arc<World>, n: u64, mut rng: Rng) {
     let mut life = 0;
     while !world.done.is_cancelled() {
         let name = format!("worker-{n}.{life}");
-        let subscription = rng.choice(["each", "bursts"]).expect("not empty");
+        let subscription = rng.choice(["each", "bursts", "shares"]).expect("not empty");
         let take = json!({
             "subscription": subscription, "limit": rng.u32(1..4), "lease": LEASE, "wait": 0.05,
         });
@@ -381,7 +394,7 @@ async fn crash(world: Arc<World>, mut rng: Rng) {
 
 async fn check(world: &World) -> Result<(), String> {
     let events = world.rows("SELECT * FROM job.queued").await;
-    let appended = usize::try_from(WRITERS).expect("small") * EVENTS_EACH;
+    let appended = usize::try_from(WRITERS).expect("small") * EVENTS_EACH + 1;
     let ids: BTreeSet<_> = events
         .iter()
         .map(|event| (event["_appended_by"].to_string(), event["_id"].to_string()))
@@ -403,11 +416,19 @@ async fn check(world: &World) -> Result<(), String> {
         let lane = lanes.entry((delivery.subscription, delivery.key.clone()));
         lane.or_default().push(delivery);
     }
-    for subscription in ["each", "bursts"] {
+    let sharing = ["each", "shares"].map(|name| lanes.get(&(name, "a".to_owned())));
+    let mut sharing: Vec<_> = sharing.into_iter().flatten().flatten().cloned().collect();
+    sharing.sort_by_key(|delivery| delivery.granted);
+    check_holders(&sharing)?;
+    for subscription in ["each", "bursts", "shares"] {
         let mut queued: BTreeMap<String, Vec<(i64, bool)>> = BTreeMap::new();
         for event in events.iter().filter(|event| event["wanted"] == true) {
-            let key = event["k"].as_str().unwrap_or_default().to_owned();
-            let queue = queued.entry(key).or_default();
+            let key = match event["k"].as_str() {
+                Some("b") if subscription == "shares" => "a",
+                _ if subscription == "shares" => continue,
+                key => key.unwrap_or_default(),
+            };
+            let queue = queued.entry(key.to_owned()).or_default();
             queue.push((position(event), event["poison"] == true));
         }
         for (key, queue) in queued {
@@ -425,9 +446,8 @@ async fn check(world: &World) -> Result<(), String> {
     }
 }
 
-/// Checks one key's deliveries, in the order they were granted, against its events: each
-/// one's position, and whether it's poison.
-fn check_lane(subscription: &str, queue: &[(i64, bool)], lane: &[Delivery]) -> Result<(), String> {
+/// Checks that nobody got a key while someone else held it.
+fn check_holders(lane: &[Delivery]) -> Result<(), String> {
     for (one, next) in lane.iter().zip(lane.iter().skip(1)) {
         if one.end == End::None && next.granted < one.until {
             return Err(format!(
@@ -436,11 +456,18 @@ fn check_lane(subscription: &str, queue: &[(i64, bool)], lane: &[Delivery]) -> R
             ));
         }
     }
+    Ok(())
+}
+
+/// Checks one key's deliveries, in the order they were granted, against its events: each
+/// one's position, and whether it's poison.
+fn check_lane(subscription: &str, queue: &[(i64, bool)], lane: &[Delivery]) -> Result<(), String> {
+    check_holders(lane)?;
     // Where the key may be: past which event. An answer that got lost leaves both.
     let mut past = BTreeSet::from([0]);
     for delivery in lane {
         let last = *delivery.positions.last().ok_or("an empty delivery")?;
-        if subscription == "each" && delivery.positions.len() != 1 {
+        if subscription != "bursts" && delivery.positions.len() != 1 {
             return Err(format!("{:?} came at once", delivery.positions));
         }
         // A poison event may have been skipped. Nothing else may be missing.

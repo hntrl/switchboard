@@ -115,6 +115,8 @@ impl View {
                 ("max_attempts", Type::Int),
                 ("deliver_to", Type::Text),
                 ("options", Type::Jsonb),
+                ("origin", Type::Text),
+                ("origin_key", Type::Text),
                 ("error", Type::Text),
             ],
             Self::Keys => &[

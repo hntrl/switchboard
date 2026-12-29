@@ -16,7 +16,7 @@ async fn log(database: &str) -> Arc<Listeners> {
 }
 
 async fn run(log: &Listeners, text: &str) -> Vec<Map<String, Value>> {
-    let outcomes = sql::run(log, "test", text).await;
+    let outcomes = sql::run(log, "test", None, text).await;
     let outcomes = outcomes.unwrap_or_else(|failure| panic!("{text}: {failure}"));
     match outcomes.into_iter().last() {
         Some(Outcome::Rows { rows, .. }) => rows,

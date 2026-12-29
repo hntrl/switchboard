@@ -1,21 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 
 import { type Deliver, LeaseEnded, StatementFailed, Switchboard, serve } from "../src/index.js";
+import * as testing from "./testing.js";
+import { callTool, until } from "./testing.js";
 
-const SERVER = fileURLToPath(new URL("../../../../target/debug/serve", import.meta.url));
-
-/** A connection to a server on a fresh log. `cargo xtask sdks` builds it. */
+/** A server with an event and two targets. */
 async function connect(t: TestContext, database: string): Promise<Switchboard> {
-  const server = spawn(SERVER, [`swb_ts_${database}`], { stdio: ["pipe", "pipe", "inherit"] });
-  t.after(() => server.stdin.end());
-  const [url] = (await once(createInterface(server.stdout), "line")) as [string];
-  const layer = new Switchboard(url);
+  const layer = await testing.connect(t, database);
   await layer.runStatement(
     `CREATE EVENT job.queued VERSION 1 (k TEXT, n INT);
      CREATE TARGET TYPE shell VERSION 1
@@ -35,14 +28,6 @@ const queue = (layer: Switchboard, k: string, n: number) =>
 
 const key = async (layer: Switchboard, k = "a") =>
   (await layer.select(`SELECT * FROM system.keys WHERE key = '${k}'`))[0];
-
-async function until<T>(check: () => T | Promise<T>): Promise<NonNullable<T>> {
-  for (const end = Date.now() + 20_000; Date.now() < end; await sleep(50)) {
-    const value = await check();
-    if (value) return value;
-  }
-  throw new Error("timed out");
-}
 
 /** Serves while `body` runs, and returns once everything's been given back. */
 async function serving(
@@ -165,4 +150,30 @@ test("the client says what was refused", async (t) => {
   assert.ok(lease);
   await layer.ack(lease);
   await assert.rejects(layer.extend(lease, 60), LeaseEnded);
+});
+
+test("a run's own statements come back to its key", async (t) => {
+  const layer = await connect(t, "token");
+  await layer.runStatement("CREATE EVENT job.checked VERSION 1 (n INT)");
+  await layer.runStatement(subscribe("s"));
+  const delivered: unknown[] = [];
+  const deliver: Deliver = async ({ name, origin }, { key, token, events }) => {
+    if (name === "s") {
+      const sql = `CREATE SUBSCRIPTION watch AS SELECT n FROM job.checked DELIVER TO CURRENT;
+                   INSERT INTO job.checked (n) VALUES (2)`;
+      assert.equal((await callTool(layer.mcp({ token }), sql)).isError, false);
+    }
+    delivered.push([name, origin, key, events[0]?.n]);
+  };
+  await serving(layer, deliver, {}, async () => {
+    await queue(layer, "a", 1);
+    await until(() => delivered.length === 2);
+  });
+  assert.deepEqual(delivered, [
+    ["s", "s", "a", 1],
+    ["watch", "s", "a", 2],
+  ]);
+  const [checked] = await layer.select("SELECT _appended_by, _in_response_to FROM job.checked");
+  const [job] = await layer.select("SELECT _id FROM job.queued");
+  assert.deepEqual(checked, { _appended_by: "box", _in_response_to: [job?._id] });
 });

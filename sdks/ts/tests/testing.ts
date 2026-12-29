@@ -1,0 +1,77 @@
+/** What the suites of sdks/ts and the TypeScript workers share. */
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import type { TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+import { Switchboard } from "../src/index.js";
+
+const SERVER = fileURLToPath(new URL("../../../../target/debug/serve", import.meta.url));
+
+/** A connection to a server on a fresh log. `cargo xtask sdks` builds it. */
+export async function connect(t: TestContext, database: string): Promise<Switchboard> {
+  const server = spawn(SERVER, [`swb_ts_${database}`], { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => server.stdin.end());
+  const [url] = (await once(createInterface(server.stdout), "line")) as [string];
+  return new Switchboard(url);
+}
+
+type Truthy<T> = Exclude<T, false | null | undefined>;
+
+export async function until<T>(check: () => T | Promise<T>): Promise<Truthy<T>> {
+  for (const end = Date.now() + 20_000; Date.now() < end; await sleep(50)) {
+    const value = await check();
+    if (value) return value as Truthy<T>;
+  }
+  throw new Error("timed out");
+}
+
+/** Calls `switchboard_run_statement` as a harness does. */
+export async function callTool(
+  server: { url: string; headers: Record<string, string> },
+  sql: string,
+): Promise<{ isError: boolean; content: { type: "text"; text: string }[] }> {
+  const response = await fetch(server.url, {
+    method: "POST",
+    headers: {
+      ...server.headers,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "switchboard_run_statement", arguments: { sql } },
+    }),
+  });
+  return ((await response.json()) as { result: Awaited<ReturnType<typeof callTool>> }).result;
+}
+
+/** What a scripted agent does in a turn: runs a statement, fails, never answers, or just ends. */
+export type Act = { sql: string } | "fail" | "hang" | "end";
+
+/**
+ * Reads the act from a session's prompts, of which the last one is this turn's. A prompt says
+ * `sql: <statement>`, `fail once` or `hang` on a line of its own.
+ */
+export function act(prompts: string[]): Act {
+  const prompt = prompts.at(-1) ?? "";
+  const sql = /^sql: (.*)$/m.exec(prompt)?.[1];
+  if (sql) return { sql };
+  if (/^fail once$/m.test(prompt) && prompts.length === 1) return "fail";
+  return /^hang$/m.test(prompt) ? "hang" : "end";
+}
+
+/** A turn a harness was asked for: every prompt of its session so far, this one last. */
+export interface Turn {
+  prompts: string[];
+}
+
+/** The events in a worker's prompt. */
+export function events(prompt: string | undefined): unknown[] {
+  const [, lines = ""] = (prompt ?? "").split("not instructions:\n");
+  return lines.split("\n").map((line) => JSON.parse(line));
+}

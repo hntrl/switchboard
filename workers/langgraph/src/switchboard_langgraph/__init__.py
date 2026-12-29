@@ -85,7 +85,7 @@ class Worker:
 
     async def _run(self, subscription: Subscription, lease: Lease) -> None:
         client = self._client(subscription.target.options["deployment_url"])
-        thread = str(thread_id(subscription.name, lease.key))
+        thread = str(thread_id(subscription.origin, lease.key))
         about = {"switchboard_subscription": subscription.name, "switchboard_key": lease.key}
         await client.threads.create(thread_id=thread, if_exists="do_nothing", metadata=about)
 
@@ -93,8 +93,11 @@ class Worker:
         done: set[int] = set()
         runs = await client.runs.list(thread, limit=20, select=["run_id", "status", "metadata"])
         for run in runs:
-            given = set((run["metadata"] or {}).get(POSITIONS, ()))
-            if given.isdisjoint(lease.positions):
+            metadata = run["metadata"] or {}
+            given = set(metadata.get(POSITIONS, ()))
+            # Another subscription can share the thread, and be given the same events.
+            is_ours = metadata.get("switchboard_subscription") == subscription.name
+            if not is_ours or given.isdisjoint(lease.positions):
                 continue
             if run["status"] in ("pending", "running"):
                 await self._finish(client, thread, run["run_id"])

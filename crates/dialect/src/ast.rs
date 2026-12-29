@@ -111,9 +111,24 @@ pub struct Subscription {
     /// In seconds.
     pub coalesce_after: Option<u32>,
     pub max_attempts: u32,
-    pub deliver_to: Name,
+    pub deliver_to: DeliverTo,
     pub options: Vec<(Name, InsertValue)>,
     pub from_position: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeliverTo {
+    Target(Name),
+    /// `CURRENT`: back to the run that issues the statement. The text can't say which that is,
+    /// so whoever runs the statement fills it in.
+    Current(Option<Run>),
+}
+
+/// A delivery that's in progress, by the subscription and the key it's for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub subscription: String,
+    pub key: String,
 }
 
 /// How many times a key is delivered before it parks, unless `MAX ATTEMPTS` says.
