@@ -1,8 +1,7 @@
 ---
 /**
  * The art in the hero. Switchboard starts an agent with a line, and the agent is orange while it works.
- * Then it may reach another one, or report back. It's a still image without JavaScript, or with reduced
- * motion.
+ * Then it may reach another one. It's a still image without JavaScript, or with reduced motion.
  */
 import {
   CELL,
@@ -98,8 +97,8 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
   } from "../lib/ensemble.ts";
 
   /** How long a line takes to fade, and an agent to change color, in milliseconds. */
-  const FADE = 1600;
-  const TURN = 500;
+  const FADE = 500;
+  const TURN = 200;
 
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   const { random } = Math;
@@ -109,7 +108,6 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
 
   interface Line {
     from: Dot;
-    to: Dot;
     path: SVGPathElement;
     /** When it starts, arrives and has faded. */
     start: number;
@@ -134,7 +132,7 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
     let work: Work[] = [];
     /** Milliseconds it has run for. It doesn't count the time it's out of view. */
     let now = 0;
-    let next = within(400, 1200);
+    let next = within(100, 400);
 
     function add(parent: SVGGElement, d: string): SVGPathElement {
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
@@ -147,23 +145,21 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
       const path = add(drawn, connect(from, to, ensemble, random));
       path.setAttribute("pathLength", "1");
       path.style.strokeDasharray = "1 1";
-      const arrive = start + within(1300, 2400);
-      const end = arrive + within(2500, 6500) + FADE;
-      lines.push({ from, to, path, start, arrive, end });
+      const arrive = start + within(400, 800);
+      const end = arrive + within(800, 2000) + FADE;
+      lines.push({ from, path, start, arrive, end });
       for (const each of work) if (each.agent === from) each.end = Math.max(each.end, end);
-      if (to === switchboard) return;
       const agent = { agent: to, path: add(colored, outline(to)), start: arrive };
-      work.push({ ...agent, end: end + within(0, 3000) });
+      work.push({ ...agent, end: end + within(0, 1000) });
     }
 
-    /** Someone at work reaches another agent or reports back, or Switchboard starts someone. */
+    /** Someone at work reaches another agent, or Switchboard starts someone. */
     function advance() {
       const spoken = lines.map(({ from }) => from);
       const ready = work.filter(({ agent, start }) => start < now && !spoken.includes(agent));
       const from = (random() < 0.7 && pick(ready, random)?.agent) || switchboard;
       const busy = work.map(({ agent }) => agent);
-      const back = from !== switchboard && random() < 0.3;
-      const to = back ? switchboard : pickAgent(ensemble, from, busy, random);
+      const to = pickAgent(ensemble, from, busy, random);
       if (to) draw(from, to, now);
     }
 
@@ -186,7 +182,7 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
       opened = true;
       drawn.replaceChildren();
       colored.replaceChildren();
-      for (const [from, to] of getOpening(ensemble, random)) draw(from, to, -within(2500, 4500));
+      for (const [from, to] of getOpening(ensemble, random)) draw(from, to, -within(500, 1000));
       show();
     }
 
@@ -199,7 +195,7 @@ const drawings = (Object.keys(layouts) as Size[]).map((size) => {
       before = time;
       if (now > next) {
         if (lines.length < most) advance();
-        next = now + within(500, 2100);
+        next = now + within(200, 700);
       }
       show();
       frame = requestAnimationFrame(step);
