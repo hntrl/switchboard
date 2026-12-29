@@ -3,9 +3,9 @@
 Runs Codex on Switchboard events. Each key of a subscription is a thread, and each delivery is a turn.
 
 ```sh
-(cd sdks/ts && npm ci && npm run build)
-cd workers/codex && npm ci && npm run build    # not on npm
-node dist/src/main.js --url http://127.0.0.1:7922
+pnpm --filter "@switchboard/codex..." install    # not on npm
+pnpm --filter "@switchboard/codex..." build
+node workers/codex/dist/src/main.js --url http://127.0.0.1:7922
 ```
 
 Then, in the dialect:

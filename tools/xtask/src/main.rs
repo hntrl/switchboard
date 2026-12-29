@@ -101,16 +101,9 @@ fn sdks(names: &[&str]) -> Result<()> {
     )?;
     for name in names {
         match *name {
-            "ts" => npm(&root.join("sdks/ts"), "test")?,
-            "codex" => {
-                npm(&root.join("sdks/ts"), "build")?;
-                npm(&root.join("workers/codex"), "test")?;
-            }
-            "claude" => {
-                npm(&root.join("sdks/ts"), "build")?;
-                npm(&root.join("workers/codex"), "build")?;
-                npm(&root.join("workers/claude"), "test")?;
-            }
+            "ts" => typescript(&root, "@switchboard/sdk")?,
+            "codex" => typescript(&root, "@switchboard/codex")?,
+            "claude" => typescript(&root, "@switchboard/claude")?,
             "python" => python(&root, "sdks/python")?,
             "langgraph" => python(&root, "workers/langgraph")?,
             _ => bail!("there's no suite `{name}`\n\n{USAGE}"),
@@ -119,12 +112,13 @@ fn sdks(names: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Installs a TypeScript package and runs one of its scripts. Leaves out the optional
-/// dependencies, which are the harnesses' binaries: the suites run on stand-ins.
-fn npm(package: &Path, script: &str) -> Result<()> {
-    let npm = |args: &[&str]| run(Command::new("npm").args(args).current_dir(package));
-    npm(&["ci", "--omit=optional", "--no-audit", "--no-fund"])?;
-    npm(&["run", script])
+/// Builds what a TypeScript package depends on in the workspace, and tests it. Leaves out the
+/// optional dependencies, which are the harnesses' binaries: the suites run on stand-ins.
+fn typescript(root: &Path, package: &str) -> Result<()> {
+    let pnpm = |args: &[&str]| run(Command::new("pnpm").args(args).current_dir(root));
+    pnpm(&["install", "--frozen-lockfile", "--no-optional"])?;
+    pnpm(&["--filter", &format!("{package}^..."), "run", "build"])?;
+    pnpm(&["--filter", package, "run", "test"])
 }
 
 /// Checks and tests a Python package, in an environment they all share.

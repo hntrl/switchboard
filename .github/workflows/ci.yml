@@ -23,6 +23,7 @@ jobs:
       SWITCHBOARD_DATABASE_URL: postgres://postgres:switchboard@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v6
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:

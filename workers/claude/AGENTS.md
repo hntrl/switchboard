@@ -38,7 +38,7 @@ or the SDK's version, run both on the real binaries. They still use the scripted
 need no API key:
 
 ```sh
-(cd workers/codex && npm ci && npx tsc)
-cd workers/claude && npm ci && npx tsc
-SWITCHBOARD_LIVE=1 node --test dist/tests/contract.test.js dist/tests/chain.test.js
+pnpm --filter "@switchboard/claude..." install
+pnpm --filter "@switchboard/claude..." build
+SWITCHBOARD_LIVE=1 pnpm --filter @switchboard/claude test
 ```
