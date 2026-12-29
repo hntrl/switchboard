@@ -73,7 +73,7 @@ CREATE EVENT system.key.parked VERSION 1 (
 CREATE EVENT system.query.failed VERSION 1 (
   subscription TEXT NOT NULL, position BIGINT NOT NULL, event TEXT NOT NULL,
   key TEXT, error TEXT NOT NULL
-) DESCRIPTION 'A subscription''s query failed on the event at `position`, so it was skipped. `key` is NULL if it failed before there was one.';
+) DESCRIPTION 'A subscription''s query failed on the event at `position`, or a `NOT NULL` option got NULL from it, so it was skipped. `key` is NULL if it failed before there was one.';
 
 CREATE EVENT system.projection.created VERSION 1 (
   name TEXT NOT NULL, version INT NOT NULL, definition TEXT NOT NULL

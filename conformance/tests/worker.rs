@@ -672,7 +672,7 @@ async fn an_option_can_come_from_the_event() {
             "CREATE TARGET TYPE agent VERSION 1
              SUBSCRIPTION OPTIONS (about TEXT NOT NULL, share DOUBLE PRECISION DEFAULT 5, note TEXT);
              CREATE TARGET agents TYPE agent;
-             INSERT INTO job.queued (k, n) VALUES ('a', 1), ('a', NULL), (NULL, 3);
+             INSERT INTO job.queued (k, n) VALUES ('a', 1), (NULL, 3), ('a', NULL);
              CREATE SUBSCRIPTION fed AS SELECT n FROM job.queued MAX ATTEMPTS 1
              FROM POSITION 1 DELIVER TO agents WITH (about = k, share = n, note = 'hi')",
         )
@@ -684,6 +684,7 @@ async fn an_option_can_come_from_the_event() {
     ] {
         let lease = service.take_from("fed", 1, 0.0).await.remove(0);
         assert_eq!(lease["origin"], "fed");
+        assert_eq!(lease["attempt"], 1);
         assert_eq!(lease["options"]["about"], options["about"]);
         assert_eq!(
             lease["options"]["share"].as_f64(),
@@ -692,10 +693,31 @@ async fn an_option_can_come_from_the_event() {
         assert_eq!(lease["options"]["note"], options["note"]);
         service.on("subscriptions/ack", &lease).await.expect("acks");
     }
-    let none = [] as [Value; 0];
-    assert_eq!(service.take_from("fed", 1, 0.0).await, none);
-    assert_eq!(service.take_from("fed", 1, 0.0).await, none);
-    let parked = "SELECT error FROM system.key.parked";
-    let error = "the option `about` has to be set, and its column is NULL";
-    assert_eq!(service.sql(parked).await, [json!({ "error": error })]);
+    // A NULL that a required option can't take skips that event, and only that one.
+    let failed = |name: &str| {
+        format!(
+            "SELECT position, key, error FROM system.query.failed WHERE subscription = '{name}'"
+        )
+    };
+    let nulls = "SELECT _position FROM job.queued WHERE k IS NULL";
+    let skipped = |at: &Value| {
+        let error = "the option `about` has to be set, and its column is NULL";
+        json!({ "position": at["_position"], "key": "", "error": error })
+    };
+    let at = service.sql(nulls).await;
+    assert_eq!(service.sql(&failed("fed")).await, [skipped(&at[0])]);
+
+    // NULL and an empty string are the same key, so one batch can have both.
+    service
+        .sql(
+            "INSERT INTO job.queued (k, n) VALUES ('', 4), (NULL, 5), ('', 6);
+             CREATE SUBSCRIPTION batches AS SELECT n FROM job.queued WHERE n > 2 PARTITION BY k
+             COALESCE AFTER 1 SECOND FROM POSITION 1 DELIVER TO agents WITH (about = k)",
+        )
+        .await;
+    let lease = service.take_from("batches", 1, 5.0).await.remove(0);
+    assert_eq!(lease["events"], json!([{ "n": 4 }, { "n": 6 }]));
+    let at = service.sql(nulls).await;
+    let all: Vec<Value> = at.iter().map(skipped).collect();
+    assert_eq!(service.sql(&failed("batches")).await, all);
 }

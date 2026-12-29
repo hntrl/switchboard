@@ -128,7 +128,7 @@ LIMIT 20;
 | `system.key.parked` | `subscription`, `key`, `positions`, `error`, `attempts` |
 | `system.query.failed` | `subscription`, `position`, `event`, `key`, `error` |
 
-`system.query.failed` means that a subscription skipped the event at `position`, of the type `event`, because its query [failed on it](sql/subscriptions.md#events-the-query-fails-on). `key` is NULL if the `WHERE` or `PARTITION BY` failed. If it fails on a `system.query.failed` event itself, that's skipped without another.
+`system.query.failed` means that a subscription skipped the event at `position`, of the type `event`, because its query [failed on it](sql/subscriptions.md#events-the-query-fails-on), or it had NULL for a `NOT NULL` option. `key` is NULL if the `WHERE` or `PARTITION BY` failed. If it fails on a `system.query.failed` event itself, that's skipped without another.
 
 `_appended_by` is whoever ran the statement, except for `system.key.parked` and `system.query.failed`, which are by `switchboard`.
 

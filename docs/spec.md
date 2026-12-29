@@ -294,7 +294,7 @@ CREATE SUBSCRIPTION ticket_comments AS
 ```
 
 - **A column** is found as in `PARTITION BY`: an output of the query first, then a column of the event. It has to have the option's type, which is checked on create.
-- **NULL** in the column is as if the option weren't set, so its default applies. If it's `NOT NULL` without one, the delivery is a failed attempt.
+- **NULL** in the column is as if the option weren't set, so its default applies. If it's `NOT NULL` without one, the event is skipped, as when the query fails on it (see Failure).
 - **With `COALESCE AFTER`** a delivery can hold several events, so an option can only use a `PARTITION BY` column, which has the same value in all of them.
 - **The layer gives an option no meaning.** The lease carries the values, and what they do is up to the worker.
 
@@ -352,6 +352,7 @@ A key keeps queueing events while it's parked. `SKIP EVENT` takes any event that
 
 **A query that fails on an event skips it.** The `WHERE`, `PARTITION BY` or `SELECT` can fail on a value, such as a cast of text that isn't a number. Trying again wouldn't help, so the layer inserts `system.query.failed` and moves past that event, in one transaction. Everything else still goes out, including the rest of a coalesced batch, and it isn't a failed attempt.
 
+- **A NULL that an option can't take** is treated the same way: when a `NOT NULL` option without a default gets its value from a column, and that's NULL in the event.
 - **It's recorded once** for each subscription and event. `key` is NULL if the `WHERE` or `PARTITION BY` failed, because the event has no key yet.
 - **A failure can't cause another.** When a query fails on a `system.query.failed` event, that event is skipped and nothing is inserted.
 - **An `ALTER` applies the new query to events that are waiting.** One that it fails on is skipped the same way.
@@ -570,7 +571,8 @@ CREATE EVENT system.key.parked VERSION 1 (
   subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL, error TEXT, attempts INT
 );
 
--- a subscription's query failed on the event at `position`, which was skipped
+-- a subscription's query failed on the event at `position`, or a NOT NULL option got NULL from it,
+-- so it was skipped
 CREATE EVENT system.query.failed VERSION 1 (
   subscription TEXT NOT NULL, position BIGINT NOT NULL, event TEXT NOT NULL, key TEXT, error TEXT NOT NULL
 );

@@ -1,7 +1,7 @@
 //! Leases: a key goes to one worker at a time, until it acks or its lease ends.
 //!
 //! Nothing here writes to the log except parking a key, and skipping an event that the
-//! subscription's query fails on.
+//! subscription's query fails on or that leaves a required option NULL.
 
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use switchboard_compiler as compiler;
 use switchboard_dialect::ast::Run;
 use switchboard_dialect::bound;
-use switchboard_dialect::catalog::Subscription;
+use switchboard_dialect::catalog::{Catalog, Subscription};
 use tokio_postgres::types::ToSql;
 
 use crate::error::{Error, Result};
@@ -98,7 +98,7 @@ impl Store {
     }
 
     /// Leases what [`Self::take`] does, once its events are queued. Also returns the keys whose
-    /// next delivery has an event that the query fails on.
+    /// next delivery has an event that can't be delivered.
     async fn lease(
         &self,
         tx: &Transaction<'_>,
@@ -154,35 +154,24 @@ impl Store {
             let positions = next_batch(tx, &definition, &lease.key).await?;
             let sql = "UPDATE subscription_keys SET leased_through = $2 WHERE lease = $1";
             tx.execute(sql, &[&lease.id, &positions.last()]).await?;
-            let (events, values) = match deliver(tx, &bound, &positions).await? {
-                Ok(delivered) => delivered,
-                Err(_) => {
-                    failing.push(lease.key);
-                    continue;
-                }
+            let delivered = deliver(tx, &folded.catalog, &definition, &bound, &positions);
+            let Ok((events, set, options)) = delivered.await? else {
+                failing.push(lease.key);
+                continue;
             };
-            let mut set = definition.options.clone();
-            set.extend(values);
-            let catalog = &folded.catalog;
-            match catalog.delivery_options(&definition.deliver_to, &set) {
-                Ok(options) => {
-                    let sql = "UPDATE subscription_keys SET options = $2 WHERE lease = $1";
-                    tx.execute(sql, &[&lease.id, &Value::Object(set)]).await?;
-                    leases.push(Lease {
-                        options,
-                        positions,
-                        events,
-                        ..lease
-                    });
-                }
-                // The query works, and an ALTER of the target or its type may help.
-                Err(problem) => fail(tx, &lease.id, &problem).await?,
-            }
+            let sql = "UPDATE subscription_keys SET options = $2 WHERE lease = $1";
+            tx.execute(sql, &[&lease.id, &Value::Object(set)]).await?;
+            leases.push(Lease {
+                options,
+                positions,
+                events,
+                ..lease
+            });
         }
         Ok((leases, failing))
     }
 
-    /// Takes the events that the query fails on out of the next delivery of each of `keys`.
+    /// Takes the events that can't be delivered out of the next delivery of each of `keys`.
     async fn skip_failing(
         &self,
         mut writer: Writer<'_>,
@@ -205,7 +194,8 @@ impl Store {
             let positions = next_batch(&writer.tx, definition, key).await?;
             let mut parts = vec![&positions[..]];
             while let Some(part) = parts.pop() {
-                let Err(problem) = deliver(&writer.tx, &bound, part).await? else {
+                let delivered = deliver(&writer.tx, &folded.catalog, definition, &bound, part);
+                let Err(problem) = delivered.await? else {
                     continue;
                 };
                 let [position] = part else {
@@ -443,24 +433,35 @@ async fn next_batch(
     Ok(waiting.iter().map(|row| row.get(0)).collect())
 }
 
-/// What `subscription` selects at `positions`, with the options that get their value
-/// there, or why it can't.
+/// What `subscription` selects at `positions`, with the options that are set for them and then
+/// all options, or why one of the events can't be delivered.
 async fn deliver(
     tx: &Transaction<'_>,
+    catalog: &Catalog,
+    definition: &Subscription,
     subscription: &bound::Subscription,
     positions: &[i64],
-) -> Result<Result<(Vec<Object>, Object), String>> {
+) -> Result<Result<(Vec<Object>, Object, Value), String>> {
     let params: &[&(dyn ToSql + Sync)] = &[&positions];
     tx.batch_execute("SAVEPOINT deliver").await?;
     let found = tx.query(&compiler::deliver(subscription), params).await;
     match found.map_err(Error::from) {
         Ok(found) => {
             let query = &subscription.query;
-            let options = match found.last().map(|row| row.get(query.outputs.len())) {
-                Some(Value::Object(options)) => options,
-                _ => Map::new(),
-            };
-            Ok(Ok((statements::rows(query, &found)?, options)))
+            let mut set = definition.options.clone();
+            let mut options = Value::Null;
+            // Each is checked, because NULL and an empty string are the same key.
+            for row in &found {
+                set.clone_from(&definition.options);
+                if let Value::Object(values) = row.get(query.outputs.len()) {
+                    set.extend(values);
+                }
+                options = match catalog.delivery_options(&definition.deliver_to, &set) {
+                    Ok(options) => options,
+                    Err(problem) => return Ok(Err(problem)),
+                };
+            }
+            Ok(Ok((statements::rows(query, &found)?, set, options)))
         }
         Err(Error::Rejected(problem)) => {
             tx.batch_execute("ROLLBACK TO SAVEPOINT deliver; RELEASE SAVEPOINT deliver")

@@ -50,7 +50,7 @@ A duration is a whole number of `SECONDS`, `MINUTES`, `HOURS` or `DAYS`.
 | `NULL`, or not set | the type's default |
 
 - A column's type has to be the option's. To turn a number into text, select it as `number::TEXT AS n` and use `n`.
-- NULL in the column counts as not set. If the option is `NOT NULL` and has no default, that delivery is a failed attempt.
+- NULL in the column counts as not set. If the option is `NOT NULL` and has no default, the event is [skipped](#events-the-query-fails-on).
 - With `COALESCE AFTER`, a delivery can hold several events, so the column has to be one of `PARTITION BY`.
 
 The types of the four workers here all have the option [`thread_id`](../../workers/overview.md#threads), which says which thread or session a delivery goes to.
@@ -69,7 +69,7 @@ A key over 512 bytes is cut to its first 100 characters and a hash.
 
 ### Events the query fails on
 
-If the `SELECT`, `WHERE` or `PARTITION BY` fails on an event, such as a cast of text that isn't a number, that event is skipped. The others still go out, including the rest of its batch. Each one skipped is recorded as a [`system.query.failed`](../system-objects.md#events) event, with its position and the error:
+If the `SELECT`, `WHERE` or `PARTITION BY` fails on an event, such as a cast of text that isn't a number, that event is skipped. So is one with NULL in a column that a `NOT NULL` option without a default uses. The others still go out, including the rest of its batch. Each one skipped is recorded as a [`system.query.failed`](../system-objects.md#events) event, with its position and the error:
 
 ```sql title="What was skipped, and why?"
 SELECT subscription, position, event, key, error FROM system.query.failed;
