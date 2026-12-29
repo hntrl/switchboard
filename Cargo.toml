@@ -22,6 +22,10 @@ serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sqlparser = "=0.64.0"
 sqllogictest = "0.29.1"
 strsim = "0.11.1"
+switchboard-compiler = { path = "crates/compiler" }
+switchboard-dialect = { path = "crates/dialect" }
+switchboard-server = { path = "crates/server" }
+switchboard-store = { path = "crates/store" }
 tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "time"] }
 tokio-postgres = "0.7.19"
 

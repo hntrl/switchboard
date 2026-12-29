@@ -1316,6 +1316,11 @@ dependencies = [
 [[package]]
 name = "switchboard-compiler"
 version = "0.0.0"
+dependencies = [
+ "insta",
+ "serde_json",
+ "switchboard-dialect",
+]
 
 [[package]]
 name = "switchboard-conformance"

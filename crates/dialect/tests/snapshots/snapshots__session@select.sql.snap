@@ -75,8 +75,8 @@ SELECT repo FROM github.pr.opened WHERE title
 => error: 1:41: expected a condition, got TEXT
 
 SELECT _id FROM log WHERE data->>'number' = 5
-=> error: 1:45: expected TEXT, got INT
-hint: cast it: `(…)::TEXT`
+=> error: 1:27: expected INT, got TEXT
+hint: cast it: `(…)::INT`
 
 SELECT _id FROM log WHERE data->'number' > 5
 => error: 1:44: expected JSONB, got INT

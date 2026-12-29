@@ -69,17 +69,15 @@ CREATE EVENT agent.a.x VERSION 1 (n INT DEFAULT 5)
 CREATE EVENT agent.a.x VERSION 1 (repo TEXT, UNIQUE (repo))
 => CREATE EVENT agent.a.x VERSION 1 (repo TEXT, UNIQUE (repo))
 
-CREATE EVENT agent.a.x VERSION 1 (body JSONB, UNIQUE (body))
-=> error: 1:14: the event `agent.a.x` already exists
-hint: to change it, use `ALTER EVENT agent.a.x ADD VERSION …`
+CREATE EVENT agent.a.y VERSION 1 (body JSONB, UNIQUE (body))
+=> error: 1:55: UNIQUE can't use `body`: JSONB has no key order
+hint: declare the part you need as its own column
 
-CREATE EVENT agent.a.x VERSION 1 (n INT CHECK (n))
-=> error: 1:14: the event `agent.a.x` already exists
-hint: to change it, use `ALTER EVENT agent.a.x ADD VERSION …`
+CREATE EVENT agent.a.y VERSION 1 (n INT CHECK (n))
+=> error: 1:48: expected a condition, got INT
 
-CREATE EVENT agent.a.x VERSION 1 (n INT CHECK (_position > 1))
-=> error: 1:14: the event `agent.a.x` already exists
-hint: to change it, use `ALTER EVENT agent.a.x ADD VERSION …`
+CREATE EVENT agent.a.y VERSION 1 (n INT CHECK (_position > 1))
+=> error: 1:48: there's no column `_position`
 
 CREATE TABLE notes (body TEXT)
 => error: 1:1: `CREATE TABLE` isn't supported

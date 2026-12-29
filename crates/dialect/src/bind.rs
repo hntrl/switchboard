@@ -710,12 +710,12 @@ fn not_null_literal(expr: &ast::Expr) -> Result<()> {
 }
 
 /// Converts `exprs` to one type: the first that isn't a bare string or NULL, widened to hold
-/// the others.
+/// the others. Text beside another type is the side to cast, so the other type wins.
 fn unify(exprs: Vec<(Expr, Option<Location>)>) -> Result<Vec<Expr>> {
     let mut common: Option<Type> = None;
     for (expr, _) in exprs.iter().filter(|(expr, _)| !is_untyped(expr)) {
         common = match common {
-            Some(ty) if !ty.widens_to(expr.ty) => Some(ty),
+            Some(ty) if ty != Type::Text && !ty.widens_to(expr.ty) => Some(ty),
             _ => Some(expr.ty),
         };
     }

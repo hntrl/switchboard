@@ -36,11 +36,11 @@ CREATE EVENT agent.a.x VERSION 1 (n INT DEFAULT 5)
 
 CREATE EVENT agent.a.x VERSION 1 (repo TEXT, UNIQUE (repo))
 
-CREATE EVENT agent.a.x VERSION 1 (body JSONB, UNIQUE (body))
+CREATE EVENT agent.a.y VERSION 1 (body JSONB, UNIQUE (body))
 
-CREATE EVENT agent.a.x VERSION 1 (n INT CHECK (n))
+CREATE EVENT agent.a.y VERSION 1 (n INT CHECK (n))
 
-CREATE EVENT agent.a.x VERSION 1 (n INT CHECK (_position > 1))
+CREATE EVENT agent.a.y VERSION 1 (n INT CHECK (_position > 1))
 
 CREATE TABLE notes (body TEXT)
 
