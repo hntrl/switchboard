@@ -1,86 +1,74 @@
 ---
-import Board from "../components/Board.astro";
 import CopyPrompt from "../components/CopyPrompt.astro";
+import Ensemble from "../components/Ensemble.astro";
 import Examples from "../components/Examples.astro";
 import Features from "../components/Features.astro";
-import Strands from "../components/Strands.astro";
 import Base from "../layouts/Base.astro";
 import { GITHUB, pageUrl, siteUrl } from "../lib/links.ts";
 
 const description =
-  "When something happens, the right agent starts on its own. A check fails and Codex fixes it. Codex pushes and Claude reviews. Each can look up what happened before.";
+  "When something happens, Switchboard starts the agent that should handle it. Every agent can look up what happened before.";
+
+const links = [
+  { label: "Docs", href: siteUrl("/docs/") },
+  { label: "Why Switchboard", href: pageUrl("guide/why-switchboard") },
+  { label: "SQL reference", href: pageUrl("reference/sql/overview") },
+  { label: "start.md, for agents", href: siteUrl("/start.md") },
+  { label: "GitHub", href: GITHUB },
+  { label: "Apache-2.0", href: `${GITHUB}/blob/main/LICENSE` },
+];
 ---
 
 <Base title="Switchboard: build event-driven agents" {description} home>
-  <main id="main">
-    <div class="bg-paper pb-20 lg:pb-28">
-      <section class="relative">
-        <Strands />
-        <div class="relative mx-auto max-w-[72rem] px-5 pt-10 pb-68 md:h-[33.5rem] md:pt-10 md:pb-0 lg:h-[50.25rem] lg:px-8 lg:pt-14">
-          <h1 class="max-w-[7ch] font-display text-[min(4.375rem,18vw)] leading-[0.88] font-extrabold tracking-[-0.01em] md:text-[5.25rem] lg:text-[8.5rem] lg:leading-[0.86]">
-            Build <span class="whitespace-nowrap">event-driven</span> agents
-          </h1>
-          <p class="mt-5 max-w-[27rem] text-lg leading-7 md:max-w-[20rem] md:text-base md:leading-6 lg:mt-7 lg:max-w-[27rem] lg:text-xl lg:leading-8">
-            When something happens, the right agent starts on its own. A check fails and Codex fixes
-            it. Codex pushes and Claude reviews. Each can look up what happened before.
-          </p>
-          <div class="mt-6 flex flex-wrap gap-3 lg:mt-8">
-            <a href={pageUrl("guide/getting-started")} class="button button-ink">
-              Get started
-            </a>
-            <CopyPrompt />
-          </div>
-        </div>
-      </section>
-      <div class="mx-auto max-w-[72rem] px-5 lg:px-8">
-        <Board />
-        <div class="mt-10 grid gap-6 lg:mt-14 lg:grid-cols-2 lg:gap-14">
-          <h2 class="heading max-w-[14ch]">Kill a worker and its event comes back</h2>
-          <div>
-            <p class="max-w-[34rem] text-lg leading-7.5">
-              A worker takes an event on a lease and runs the agent on it. If the worker dies before
-              it's done, the lease runs out and the next worker gets the same event. The ones behind
-              it wait their turn, and the other agents keep going.
-            </p>
-            <p class="mt-4 text-[0.9375rem] text-soft">
-              This one is a simulation in your browser, with leases of a few seconds.
-            </p>
-          </div>
+  <main id="main" class="mx-auto max-w-[72rem] overflow-x-clip px-5 lg:px-8">
+    <section class="flex flex-col gap-10 pt-10 pb-20 md:min-h-[calc(100svh-3.5rem)] md:max-h-[56rem] md:flex-row md:items-center md:justify-between md:gap-6 md:py-12">
+      <div>
+        <h1 class="font-display text-[4rem] leading-[0.92] font-bold lg:text-[5rem] min-[75rem]:text-[5.75rem]">
+          Build <br />
+          <span class="whitespace-nowrap">event-driven</span>
+          <br /> agents
+        </h1>
+        <p class="mt-6 max-w-[25rem] text-lg leading-7.5">{description}</p>
+        <div class="mt-8 flex flex-wrap gap-3">
+          <a href={pageUrl("guide/getting-started")} class="button button-ink">
+            Get started
+          </a>
+          <CopyPrompt />
         </div>
       </div>
-    </div>
-    <Examples />
-    <Features />
-    <section class="bg-ink text-paper">
-      <div class="mx-auto grid max-w-[72rem] gap-6 px-5 py-16 lg:grid-cols-2 lg:gap-14 lg:px-8 lg:py-24">
-        <h2 class="heading max-w-[14ch]">Switchboard is pre-alpha</h2>
-        <div>
-          <p class="max-w-[34rem] text-lg leading-7.5">
-            There are no releases, so you build it from source, and an update can leave an old log
-            unreadable. There's no access control either. Anyone who can reach the server can read
-            the log and start your agents, so keep it on your own machine.
-          </p>
-          <a
-            href={pageUrl("guide/getting-started")}
-            class="button mt-7 border-paper bg-paper text-ink"
-          >
-            Build it and try it
-          </a>
-        </div>
+      <div class="flex-none max-md:self-center">
+        <Ensemble />
       </div>
     </section>
+    <section class="band">
+      <h2 class="heading">What is Switchboard?</h2>
+      <div class="grid gap-6 text-xl leading-8.5 lg:text-2xl lg:leading-9.5">
+        <p>
+          Once you have more than one agent, something has to decide who starts when, keep them from
+          redoing each other's work, and remember what's been done.
+        </p>
+        <p>
+          Switchboard does that for an ensemble, which is a group of agents working together. An
+          agent says what happened. Switchboard starts whichever one should act on it next, and
+          keeps it all on record.
+        </p>
+      </div>
+    </section>
+    <Examples />
+    <Features />
+    <section class="band">
+      <h2 class="heading">It's early</h2>
+      <p class="text-lg leading-7.5">
+        Switchboard is pre-alpha. You build it from source, and an update can leave your old data
+        unreadable. There's no access control either, so keep it on your own machine.
+      </p>
+    </section>
   </main>
-  <footer class="bg-ink text-paper">
-    <div class="mx-auto flex max-w-[72rem] flex-wrap gap-x-6 gap-y-2 border-t border-paper/25 px-5 py-8 text-sm lg:px-8">
-      <a href={siteUrl("/start.md")} class="hover:underline">
-        start.md, for agents
+  <footer class="mx-auto flex max-w-[72rem] flex-wrap gap-x-6 gap-y-2 px-5 pt-8 pb-10 text-[0.9375rem] lg:px-8">
+    {links.map(({ label, href }) => (
+      <a {href} class="hover:text-red">
+        {label}
       </a>
-      <a href={GITHUB} class="hover:underline">
-        GitHub
-      </a>
-      <a href={`${GITHUB}/blob/main/LICENSE`} class="hover:underline">
-        Apache-2.0
-      </a>
-    </div>
+    ))}
   </footer>
 </Base>

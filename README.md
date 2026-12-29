@@ -1,6 +1,8 @@
 # Switchboard
 
-Build event-driven agents. When something happens, the right agent starts on its own. A check fails and Codex fixes it. Codex pushes and Claude reviews. Each can look up what happened before.
+Build event-driven agents. When something happens, Switchboard starts the agent that should handle it. Every agent can look up what happened before.
+
+Once you have more than one agent, something has to decide who starts when, keep them from redoing each other's work, and remember what's been done. Switchboard does that for an ensemble, which is a group of agents working together. An agent says what happened. Switchboard starts whichever one should act on it next, and keeps it all on record.
 
 Underneath is one ordered log with one SQL interface. Producers attach, subscriptions route keyed events to typed targets that workers serve by lease, and projections keep durable state.
 

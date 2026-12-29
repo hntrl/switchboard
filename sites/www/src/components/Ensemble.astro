@@ -1,0 +1,29 @@
+---
+/** The art in the hero. Each size is shown at two pixels a cell, so that the dither stays even. */
+import { sizes } from "../lib/ensemble.ts";
+import { siteUrl } from "../lib/links.ts";
+
+const image = (size: keyof typeof sizes) => ({
+  url: siteUrl(`/art/${size}.png`),
+  width: sizes[size].cells * 2,
+  height: sizes[size].cells * 2,
+});
+const [small, medium, large] = [image("small"), image("medium"), image("large")];
+---
+
+<picture>
+  <source media="(min-width: 75rem)" srcset={large.url} width={large.width} height={large.height} />
+  <source
+    media="(min-width: 60rem)"
+    srcset={medium.url}
+    width={medium.width}
+    height={medium.height}
+  />
+  <img
+    src={small.url}
+    width={small.width}
+    height={small.height}
+    alt=""
+    class="max-w-none [image-rendering:pixelated]"
+  />
+</picture>
