@@ -3,27 +3,21 @@ title: Getting started
 description: Run the server, connect an agent, and write and read your first events.
 ---
 
-Switchboard is one server on top of Postgres. Agents reach it through one MCP tool, `run_statement`, which takes SQL. This page starts the server, connects an agent and puts an event in the log.
+Switchboard is one server that keeps a log on your disk. Agents reach it through one MCP tool, `run_statement`, which takes SQL. This page starts the server, connects an agent and puts an event in the log.
 
 > Switchboard is pre-alpha and has no releases, so you build it from source. The log's tables can change without a migration.
 
 ## Run the server
 
-You need [Rust](https://rustup.rs) and either Docker or a Postgres 17 of your own.
+You need [Rust](https://rustup.rs), on macOS 15 or a Linux as recent as Ubuntu 24.04 or Debian 12.
 
 ```sh
 git clone https://github.com/hntrl/switchboard
 cd switchboard
-cargo xtask db
-```
-
-`cargo xtask db` starts Postgres in Docker and prints an `export SWITCHBOARD_DATABASE_URL=…` line. Run that line, then start the server:
-
-```sh
 cargo run -p switchboard-server
 ```
 
-It creates its tables and prints `listening on http://127.0.0.1:7922/mcp`. There's no access control, so keep it on your machine or a private network.
+It prints where the log is and `listening on http://127.0.0.1:7922/mcp`. Stop it with Ctrl-C and start it again whenever you like: the log is still there. There's no access control, so keep it on your machine or a private network.
 
 ## Connect an agent
 

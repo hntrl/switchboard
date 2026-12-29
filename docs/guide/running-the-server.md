@@ -3,13 +3,14 @@ title: Running the server
 description: The server's options, what it stores, and what to put in front of it.
 ---
 
-Switchboard is one process and one Postgres database. There are no releases yet, so you run it from a checkout, as in [Getting started](getting-started.md).
+Switchboard is one program and one data directory. There are no releases yet, so you run it from a checkout, as in [Getting started](getting-started.md).
 
 ## Options
 
 | option | variable | |
 | --- | --- | --- |
-| `--database-url` | `SWITCHBOARD_DATABASE_URL` | the Postgres database that holds the log. Required |
+| `--data-dir` | `SWITCHBOARD_DATA_DIR` | the [data directory](#the-data-directory), which holds the log |
+| `--database-url` | `SWITCHBOARD_DATABASE_URL` | a Postgres 17 database to use instead, for a managed one |
 | `--listen` | `SWITCHBOARD_LISTEN` | the address to listen on, `127.0.0.1:7922` by default |
 | `--allow-host` | | another `Host` to answer to, besides loopback. Repeat it for more |
 | `--allow-origin` | `SWITCHBOARD_ALLOW_ORIGIN` | an origin whose web pages can [read the log](#let-a-web-page-read-it), such as `http://localhost:5173`. Repeat it for more, or separate them with commas. None by default |
@@ -20,11 +21,30 @@ For example, to build it once and run the binary:
 
 ```sh
 cargo build --release -p switchboard-server
-SWITCHBOARD_DATABASE_URL=postgres://switchboard@db.internal/switchboard \
-  target/release/switchboard-server --listen 0.0.0.0:7922 --allow-host switchboard.internal
+target/release/switchboard-server --data-dir /srv/switchboard \
+  --listen 0.0.0.0:7922 --allow-host switchboard.internal
 ```
 
-The server creates its tables when it starts. It's pre-alpha, so a newer version may not read an older version's tables, and there are no migrations.
+The binary is all you need to copy to another machine with the same system.
+
+## The data directory
+
+Everything the server keeps is in one folder, which it creates on the first start. Unless you pass `--data-dir`, that's:
+
+| system | data directory |
+| --- | --- |
+| Linux | `~/.local/share/switchboard`, or `switchboard` in `$XDG_DATA_HOME` |
+| macOS | `~/Library/Application Support/switchboard` |
+
+The log is in a Postgres that comes with the server and runs only while it does. It has no public port, and doesn't touch a Postgres that you have installed. What it says goes to `postgres.log` in the folder.
+
+- **One server at a time.** A second one on the same folder is refused.
+- **Not as root.** Postgres won't run as root, so the server won't either. In a container, set a `USER` that owns the folder, and keep the folder on a volume.
+- **A newer version may not read it.** It's pre-alpha, so the log's tables can change, and there are no migrations.
+
+## Stop it
+
+Ctrl-C or SIGTERM lets calls that are under way finish, for up to 5 seconds, then stops everything. A crash or a `kill -9` loses nothing that was written: start the server again and it recovers. If its Postgres dies, the server exits with an error, so have whatever runs it start it again.
 
 ## Keep it private
 
@@ -46,7 +66,7 @@ The server answers only to a `Host` it knows. That stops web pages from reaching
 | `/live` | web pages and other UIs, which [follow a query](projections.md#show-it-on-a-web-page) |
 | `/webhooks/mcp` | attached MCP servers that deliver by webhook |
 
-Workers connect to the server, never the other way round, so a worker can run on a laptop or behind a firewall. The only connections the server makes itself are to Postgres and to the MCP servers you attach.
+Workers connect to the server, never the other way round, so a worker can run on a laptop or behind a firewall. The only connections the server makes to other machines are to the MCP servers you attach, and to Postgres if you pass `--database-url`.
 
 ## Let a web page read it
 
@@ -75,7 +95,7 @@ Each delivery is signed, and one with a bad signature is refused. Servers that s
 
 ## Look after it
 
-- **Back up the database.** The log is the only thing that can't be rebuilt. Projections come from it, and sessions live with your workers.
+- **Back up the data directory.** Stop the server first, then copy the whole folder. With `--database-url`, back up that database instead. The log is the only thing that can't be rebuilt. Projections come from it, and sessions live with your workers.
 - **Watch the disk.** Nothing is ever removed.
 - **Restart whenever you need to.** Listeners and projections go on from where they were. Workers reconnect by themselves, though a lease that runs out in the meantime counts as a failed attempt.
 
