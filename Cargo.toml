@@ -12,12 +12,16 @@ publish = false
 anyhow = "1.0.105"
 async-trait = "0.1.95"
 cargo_metadata = "0.23.1"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6.10", features = ["derive"] }
 insta = { version = "1.49.0", features = ["glob"] }
 libtest-mimic = "0.8.2"
+# Rows and payloads keep the order they were written in.
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # Pinned exactly: its AST changes between releases, so upgrades are deliberate.
 sqlparser = "=0.64.0"
 sqllogictest = "0.29.1"
+strsim = "0.11.1"
 tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "time"] }
 tokio-postgres = "0.7.19"
 
@@ -27,3 +31,7 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 dbg_macro = "deny"
 todo = "deny"
+
+# Line tables are enough for backtraces, and keep target/ small.
+[profile.dev]
+debug = "line-tables-only"

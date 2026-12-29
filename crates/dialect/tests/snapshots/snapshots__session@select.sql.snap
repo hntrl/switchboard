@@ -1,0 +1,142 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: output
+input_file: crates/dialect/tests/inputs/session/select.sql
+---
+CREATE EVENT github.pr.opened VERSION 1 (repo TEXT, number INT, title TEXT, open BOOLEAN, at TIMESTAMPTZ, body JSONB, tags TEXT[]);
+CREATE EVENT github.pr.closed VERSION 1 (repo TEXT, number BIGINT, reason TEXT);
+=> CREATE EVENT github.pr.opened VERSION 1 (repo TEXT, number INT, title TEXT, open BOOLEAN, at TIMESTAMPTZ, body JSONB, tags TEXT[]);
+CREATE EVENT github.pr.closed VERSION 1 (repo TEXT, number BIGINT, reason TEXT)
+
+SELECT * FROM log
+=> SELECT * FROM log
+
+SELECT _position, _event, data->>'repo' AS repo FROM log WHERE _event = 'github.pr.opened' AND _position > 100 LIMIT 20
+=> SELECT _position, _event, data ->> 'repo' AS repo FROM log WHERE (_event = 'github.pr.opened') AND (_position > 100) LIMIT 20
+
+SELECT repo, data->'title' AS title FROM github.*
+=> SELECT repo, data -> 'title' AS title FROM github.*
+
+SELECT repo, data FROM github.pr.opened, github.pr.closed
+=> SELECT repo, data FROM github.pr.opened, github.pr.closed
+
+SELECT number FROM github.*
+=> error: 1:8: there's no column `number`
+
+SELECT p.repo FROM github.pr.opened AS p WHERE p.number IN (1, 2) ORDER BY p.at DESC
+=> SELECT p.repo FROM github.pr.opened AS p WHERE p.number IN (1, 2) ORDER BY p.at DESC
+
+SELECT CASE WHEN open THEN 'open' ELSE 'closed' END AS state, coalesce(title, repo) AS label, number * 1.5 AS more FROM github.pr.opened
+=> SELECT CASE WHEN open THEN 'open' ELSE 'closed' END AS state, coalesce(title, repo) AS label, number * 1.5 AS more FROM github.pr.opened
+
+SELECT _id FROM log WHERE 'e1' = ANY(_in_response_to)
+=> SELECT _id FROM log WHERE 'e1' = ANY(_in_response_to)
+
+SELECT repo FROM github.pr.opened WHERE at > '2026-01-01'
+=> SELECT repo FROM github.pr.opened WHERE at > '2026-01-01'
+
+SELECT data FROM github.pr.opened
+=> error: 1:8: there's no column `data`
+
+SELECT title FROM github.pr.opened, log
+=> error: `log` is already every event: read it alone
+
+SELECT repo FROM gitlab.*
+=> error: 1:18: there are no events under `gitlab.*`
+
+SELECT repo FROM github.pr.opend
+=> error: 1:18: there's no event `github.pr.opend`
+hint: did you mean `github.pr.opened`?
+
+SELECT repos FROM github.pr.opened
+=> error: 1:8: there's no column `repos`
+hint: did you mean `repo`?
+
+SELECT x.repo FROM github.pr.opened
+=> error: 1:8: `x` isn't an alias here
+hint: write `repo` alone; to read inside JSONB, use `->>`
+
+SELECT number + 1 FROM github.pr.opened
+=> error: 1:8: this output needs a name
+hint: write `number + 1 AS <name>`
+
+SELECT repo, title AS repo FROM github.pr.opened
+=> error: 1:14: two outputs are named `repo`
+hint: name one of them with AS
+
+SELECT repo FROM github.pr.opened WHERE number = '5'
+=> error: 1:50: expected INT, got a string
+
+SELECT repo FROM github.pr.opened WHERE title = NULL
+=> error: 1:49: comparing with NULL is never true
+hint: use `IS NULL` or `IS NOT NULL`
+
+SELECT repo FROM github.pr.opened WHERE title
+=> error: 1:41: expected a condition, got TEXT
+
+SELECT _id FROM log WHERE data->>'number' = 5
+=> error: 1:45: expected TEXT, got INT
+hint: cast it: `(…)::TEXT`
+
+SELECT _id FROM log WHERE data->'number' > 5
+=> error: 1:44: expected JSONB, got INT
+hint: read JSONB as text with `->>`, then cast it: `(data->>'key')::INT`
+
+SELECT data->>'number'::INT AS number FROM log
+=> error: 1:15: `->>` needs a string or a number after it
+hint: `::` binds first: write `(data->>'key')::INT`
+
+SELECT _id FROM log WHERE data->'severity' = 'high'
+=> error: 1:46: 'high' isn't JSON (expected value at line 1 column 1): a JSON string needs its own double quotes
+
+SELECT repo FROM github.pr.opened WHERE number BETWEEN 1 AND 2
+=> error: 1:41: `BETWEEN` isn't supported
+hint: use `x >= low AND x <= high`
+
+SELECT repo FROM github.pr.opened WHERE title LIKE '%fix%'
+=> error: 1:41: `LIKE` isn't supported
+
+SELECT repo FROM github.pr.opened WHERE at > now()
+=> error: 1:46: `now()` isn't supported
+hint: the functions are: `coalesce`
+
+SELECT repo FROM github.pr.opened WHERE number IN (SELECT 1)
+=> error: 1:41: a subquery isn't supported
+hint: run it first, then use its values in this query
+
+SELECT count(*) AS n FROM log
+=> error: 1:8: `count()` isn't supported
+hint: the functions are: `coalesce`
+
+SELECT repo FROM github.pr.opened GROUP BY repo
+=> error: 1:35: `GROUP BY` isn't supported yet
+
+SELECT repo FROM github.pr.opened JOIN github.pr.closed ON true
+=> error: 1:35: joins aren't supported yet
+
+SELECT repo FROM github.pr.opened AS OF POSITION 5
+=> error: 1:35: `AS OF POSITION` isn't supported yet
+
+SELECT * FROM log LIMIT 10 OFFSET 5
+=> error: 1:28: `OFFSET` isn't supported
+hint: page with `WHERE _position > <last seen> LIMIT n`
+
+SELECT * FROM log ORDER BY 1
+=> error: 1:28: ORDER BY needs a column, not a constant
+
+SELECT * FROM log ORDER BY data
+=> error: 1:28: JSONB has no order
+
+SELECT * FROM log ORDER BY _position LIMIT 5 WHERE _position > 1
+=> error: 1:46: clauses are out of order
+hint: the order is FROM, WHERE, ORDER BY, LIMIT
+
+SELECT 1
+=> error: expected `,`, AS or FROM, found the end
+
+SELECT DISTINCT repo FROM github.*
+=> error: 1:8: `DISTINCT` isn't supported
+
+WITH x AS (SELECT 1) SELECT * FROM x
+=> error: 1:1: `WITH` queries aren't supported
+hint: run the inner query first, then use its values

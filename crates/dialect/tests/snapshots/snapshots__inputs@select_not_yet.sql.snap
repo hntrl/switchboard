@@ -1,7 +1,0 @@
----
-source: crates/dialect/tests/snapshots.rs
-assertion_line: 12
-expression: output
-input_file: crates/dialect/tests/inputs/select_not_yet.sql
----
-error: 1:1: this statement isn't supported yet

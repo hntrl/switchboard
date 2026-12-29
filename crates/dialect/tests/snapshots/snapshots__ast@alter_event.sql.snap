@@ -1,0 +1,47 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: "format!(\"{statements:#?}\")"
+input_file: crates/dialect/tests/inputs/ast/alter_event.sql
+---
+[
+    AddVersion {
+        event: `agent.triage.pr_triaged`,
+        schema: Schema {
+            version: 2,
+            columns: [
+                ColumnDef {
+                    name: `repo`,
+                    ty: Text,
+                    not_null: false,
+                    check: None,
+                },
+                ColumnDef {
+                    name: `draft`,
+                    ty: Boolean,
+                    not_null: false,
+                    check: None,
+                },
+            ],
+            unique: [],
+            description: None,
+        },
+        upcast: Some(
+            Upcast {
+                from: 1,
+                items: [
+                    Wildcard,
+                    Expr {
+                        expr: Literal(
+                            Bool(
+                                false,
+                            ),
+                        ),
+                        alias: Some(
+                            `draft`,
+                        ),
+                    },
+                ],
+            },
+        ),
+    },
+]

@@ -1,6 +1,5 @@
 # Blocks the dialect can't parse yet: `<file>#<n> | <first line>`. Delete a line when its
 # block parses; the drift test fails until you do.
-docs/spec.md#1 | CREATE EVENT agent.triage.pr_triaged VERSION 1 (
 docs/spec.md#2 | ATTACH MCP SERVER github URL 'https://mcp.github.com';          -- every event type it offers
 docs/spec.md#3 | -- one LangGraph thread per call
 docs/spec.md#4 | -- inside a Codex run fixing PR 9945
@@ -9,5 +8,3 @@ docs/spec.md#6 | CREATE TARGET TYPE IF NOT EXISTS codex VERSION 1
 docs/spec.md#7 | -- Codex, while fixing the check:
 docs/spec.md#8 | -- PR state: an ordered reduce, applied in _position order
 docs/spec.md#9 | CREATE AGGREGATE pr_lifecycle(e github.*) (
-docs/spec.md#10 | -- catalog: one per DDL statement
-skills/switchboard/SKILL.md#1 | CREATE EVENT agent.example.note_taken VERSION 1 (
