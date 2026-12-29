@@ -3,31 +3,31 @@ import { resolve } from "node:path";
 
 import { markdownUrl, resolveLink } from "./links.ts";
 import { fenceTitle } from "./markdown.ts";
-import { sections } from "./navigation.ts";
+import { type Section, sections } from "./navigation.ts";
 
 export interface Page {
   id: string;
-  /** Its name in the sidebar. */
-  label: string;
-  section: string;
+  section: Section;
   title: string;
   description: string | undefined;
   entry: CollectionEntry<"docs">;
 }
 
-/** Every page, in the sidebar's order. */
+/** Every page, in the order of the header and its sidebars. */
 export async function getPages(): Promise<Page[]> {
   const entries = new Map((await getCollection("docs")).map((entry) => [entry.id, entry]));
   const pages = sections.flatMap((section) =>
-    section.pages.map(({ id, label }) => {
-      const entry = entries.get(id);
-      if (!entry) throw new Error(`navigation.ts lists ${id}, which isn't in docs/`);
-      entries.delete(id);
-      const title = entry.data.title ?? /^# (.+)$/m.exec(entry.body ?? "")?.[1];
-      if (!title) throw new Error(`docs/${id}.md has no title`);
-      const { description } = entry.data;
-      return { id, label, section: section.title, title, description, entry };
-    }),
+    section.groups
+      .flatMap(({ pages }) => pages)
+      .map(({ id }) => {
+        const entry = entries.get(id);
+        if (!entry) throw new Error(`navigation.ts lists ${id}, which isn't in docs/`);
+        entries.delete(id);
+        const title = entry.data.title ?? /^# (.+)$/m.exec(entry.body ?? "")?.[1];
+        if (!title) throw new Error(`docs/${id}.md has no title`);
+        const { description } = entry.data;
+        return { id, section, title, description, entry };
+      }),
   );
   if (entries.size > 0) throw new Error(`not in navigation.ts: ${[...entries.keys()].join(", ")}`);
   return pages;
