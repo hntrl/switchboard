@@ -30,7 +30,8 @@ Dependencies only point inward: edge → service → core. `dialect` imports not
 
 The front end is `sqlparser-rs`, the SQL parser the Rust ecosystem shares.
 
-- **Its tokens and expressions, our statements.** `sqlparser` tokenizes the text and parses each expression. Our own parser reads the statements around them, `SELECT` and `INSERT` included, so what the grammar allows is written in one place, and an error can say what we'd accept instead of what Postgres would.
+- **Our dialect of it.** `Switchboard` implements `sqlparser`'s `Dialect`. It keeps every Postgres setting, and its `parse_statement` hook reads our statements into our own AST. A `sqlparser` upgrade means checking its list of settings again: a dialect that leaves one out gets `sqlparser`'s default, not Postgres's.
+- **Its expressions, our clauses.** `sqlparser` tokenizes the text and parses expressions, orderings, values, names and types. The hook puts the clauses of `SELECT` and `INSERT` together itself, because ours come between the standard ones and `sqlparser` has no hook there: `a.b@1`, `a.*`, `AS OF POSITION`, `WITH (MIN_POSITION = …)`, `WINDOW SESSION` and `IN RESPONSE TO`. So an error can say what we'd accept instead of what Postgres would.
 - **Single source of truth.** `docs/spec.md` carries a normative EBNF of our additions. A corpus test makes every statement in the spec, `SKILL.md` and the site's pages parse, and makes every listed counter-example fail with its documented diagnostic.
 - **Diagnostics for agents** are our own layer on top of `sqlparser`'s errors: spans, expected tokens, and a "did you mean" table built from the `SKILL.md` "Not" column (`KEY BY` → `PARTITION BY`). The evals measure them.
 

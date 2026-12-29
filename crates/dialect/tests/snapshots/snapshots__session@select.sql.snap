@@ -127,6 +127,13 @@ SELECT * FROM log ORDER BY 1
 SELECT * FROM log ORDER BY data
 => error: 1:28: JSONB has no order
 
+SELECT * FROM log ORDER BY _position USING <
+=> error: 1:28: `ORDER BY … USING` isn't supported
+hint: use `ASC` or `DESC`
+
+SELECT * FROM log ORDER BY _position NULLS BIG
+=> error: 1:44: expected FIRST or LAST, found `BIG`
+
 SELECT * FROM log ORDER BY _position LIMIT 5 WHERE _position > 1
 => error: 1:46: clauses are out of order
 hint: the order is FROM, JOIN, AS OF POSITION, WITH, WINDOW, WHERE, GROUP BY, ORDER BY, LIMIT

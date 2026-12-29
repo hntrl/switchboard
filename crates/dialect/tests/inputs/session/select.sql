@@ -71,6 +71,10 @@ SELECT * FROM log ORDER BY 1
 
 SELECT * FROM log ORDER BY data
 
+SELECT * FROM log ORDER BY _position USING <
+
+SELECT * FROM log ORDER BY _position NULLS BIG
+
 SELECT * FROM log ORDER BY _position LIMIT 5 WHERE _position > 1
 
 SELECT 1
