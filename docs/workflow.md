@@ -57,6 +57,12 @@ sites/www publishes docs/spec.md and the pages in docs/guide, docs/reference, do
 
 A page's `sql` blocks run in order on a fresh log, with the workers' target types already there. A fence can have a title (`sql title="…"`), and `sql error` marks a statement that must not parse.
 
+`swb docs` bundles the same pages, and skills/switchboard/SKILL.md ends with a list of them. After adding, renaming or removing a page, write that list again:
+
+```sh
+UPDATE_SKILL=1 cargo test -p switchboard-cli
+```
+
 ## Drift ratchet
 
 The drift test parses every `sql` code block in docs/spec.md, skills/switchboard/SKILL.md and the site's pages with the dialect. Blocks of the spec and the skill that it can't parse yet are listed in crates/dialect/tests/drift.pending, one per line as `<file>#<n> | <first line of the block>`. The test fails on a non-pending block that fails, a pending block that now parses, or a stale entry. Landing a statement means deleting its entries.

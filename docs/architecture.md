@@ -62,7 +62,7 @@ switchboard/
     architecture.md              # this page
     invariants.md                # owners table, layering rules, review bar. Status: normative
     workflow.md                  # inner loop, finish gate, local Postgres
-    guide/  reference/  workers/ # the docs site's pages, which explain the spec
+    {guide,reference,workers,cli}/ # the docs site's pages, which explain the spec
   Cargo.toml                     # workspace
   crates/{dialect,compiler,store,mcp-events,server,cli}/
   sdks/{ts,python}/              # thin worker SDKs (protocol client only)
