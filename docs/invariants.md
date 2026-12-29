@@ -18,6 +18,8 @@ Each thing below has exactly one owner. Before adding a helper, parser, table or
 | The `sql` MCP tool and the worker protocol | switchboard-server (crates/server) | a protocol call that writes events |
 | The CLI (`swb`) | switchboard-cli (crates/cli) | logic another crate should own; the CLI is a client |
 | Conformance | switchboard-conformance (conformance/) | state shared between .slt files |
+| What a statement should do, without SQL | switchboard-reference (reference/) | code shared with the compiler or the store |
+| Evals | switchboard-evals (evals/) | a model client; the agent is a command |
 | Repo checks | xtask (tools/xtask) | .sh scripts, or check logic in CI YAML |
 
 ## Layering rules
@@ -32,7 +34,8 @@ Dependencies point inward: edge, then service, then core.
 | switchboard-mcp-events | dialect, compiler, store |
 | switchboard-server | dialect, compiler, store, mcp-events |
 | switchboard-cli | anything |
-| switchboard-conformance, xtask | anything |
+| switchboard-reference | dialect |
+| switchboard-conformance, switchboard-evals, xtask | anything |
 
 | rule | enforced by |
 | --- | --- |
@@ -54,10 +57,13 @@ All of these run inside `cargo xtask gate`.
 | The layer never calls a harness. Only MCP listeners make outbound calls | `cargo xtask boundaries` (no path deps into sdks/ or workers/) and `cargo deny check` (HTTP clients only in mcp-events) |
 | Keys and leases exist only on subscriptions | binder errors on `PARTITION BY` in projections and on key statements against projections (not built yet) |
 | `WITH (…)` on a subscription holds only target-type options | binder check against `SUBSCRIPTION OPTIONS` (not built yet) |
-| Only the layer writes `system.*` | the insert path rejects `system.*` inserts from callers (not built yet) |
+| Only the layer writes `system.*` | the binder refuses DDL and inserts on `system.*`; conformance `log/insert.slt` and `events/define.slt` |
+| Positions have no gaps and appear in order | one writer at a time, under an advisory lock held until commit (`events::Writer`) |
+| The compiled SQL does what the dialect says | the differential suite: generated statements on Postgres and on the reference interpreter |
+| A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |
 | Ack writes nothing | a conformance test checks that ack inserts zero rows (not built yet) |
 | One canonical thing: one parser, one catalog, one insert path | now: `cargo deny check` keeps sqlparser in the dialect, bans other parsers and keeps the Postgres driver in store and conformance. Workers using the SDK, never Postgres, is a review-bar rule: workers aren't in the Cargo workspace |
-| Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md and SKILL.md, with a ratchet for pending blocks. Binding each block and running it in conformance come with the statements |
+| Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md and SKILL.md, with a ratchet for pending blocks. The conformance `docs` test then runs each one that parses |
 | Harness concepts (threads, sessions) live only in workers/ | review bar. Not tool-enforced yet |
 | Pre-alpha, zero back-compat | review bar: no migration shims. Dev databases are dropped and recreated |
 

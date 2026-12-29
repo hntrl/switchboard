@@ -25,7 +25,8 @@ cargo test -p switchboard-dialect -- name     # inner loop
 cargo insta review                            # accept dialect snapshot changes
 cargo xtask conformance subscriptions/        # .slt scenarios on real Postgres
 cargo xtask gate                              # finish: fmt, clippy, boundaries, deny, every suite
-cargo xtask repro <seed>                      # replay a randomized failure (SWITCHBOARD_SEED=<n>)
+cargo xtask repro <seed>                      # replay a differential failure (SWITCHBOARD_SEED=<n>)
+cargo run -p switchboard-server               # the sql tool, at http://127.0.0.1:7922/mcp
 ```
 
 Run the gate once at the end. CI runs the same command. Wait for green CI and review
@@ -33,6 +34,8 @@ before merging.
 
 - **Drift ratchet:** a statement that lands deletes its lines from
   crates/dialect/tests/drift.pending; the drift test fails on stale entries.
+- **Changed the compiler, store or binder?** Run the differential suite with more cases
+  (docs/workflow.md), and teach reference/ and its generator any new construct.
 - **Snapshots:** the gate never writes snapshots; accept changes with `cargo insta review`.
 
 ## Invariants
@@ -49,7 +52,7 @@ before merging.
 - **Pre-alpha, zero back-compat:** no compat layers, deprecated flags or migration shims.
   Delete the old path and sweep callers, docs and tests in one commit. Dev databases are
   dropped and recreated.
-- **Languages:** Rust in crates/, conformance/ and tools/ (xtask); TypeScript and Python only
+- **Languages:** Rust in crates/, conformance/, reference/, evals/ and tools/ (xtask); TypeScript and Python only
   in sdks/ and workers/. No new .sh or heavy CI YAML.
 - **Three-round review stop:** if a PR keeps hitting the same class of edge case past round
   3, stop patching and simplify the approach.

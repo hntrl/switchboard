@@ -63,10 +63,12 @@ INSERT INTO agent.triage.pr_triaged (repo, number, severity, reason)
 VALUES ('langchain-ai/langgraph', 9945, 'high', 'touches checkpoint serialization');
 ```
 
-- **Versions use upcasters.** `ALTER EVENT … ADD VERSION 2 (…) UPCAST FROM 1 AS SELECT *, false AS draft`. Stored events keep the version they were written with. `FROM x` reads at the latest version and upcasts older events as they're read; `FROM x@1` pins version 1. Additive changes don't need an `UPCAST`, and breaking ones are refused without one.
-- **`UNIQUE` is the concurrency tool.** When two writers race on the same decision, such as two threads both claiming a Slack message, the second insert fails and the error names the existing event. The general form, Dynamic Consistency Boundaries (fail if anything matching a query arrived after the position I read), is deferred until something needs it.
-- **Naming.** Attached servers' events are `<server>.<event>`. Agents' own types go under `agent.<id>.*` by convention.
-- **Unions.** `log` is every event, with system columns plus a `data` JSON column. A prefix such as `github.*` is the union of the types under it, with their shared columns plus `data`.
+- **Versions use upcasters.** `ALTER EVENT … ADD VERSION 2 (…) UPCAST FROM 1 AS SELECT *, false AS draft`. Stored events keep the version they were written with. `FROM x` reads at the latest version and upcasts older events as they're read; `FROM x@1` returns only events written at version 1 or earlier, as version 1. Versions are consecutive, and an `UPCAST` reads the version just before its own. New nullable columns don't need an `UPCAST`; any other change is refused without one.
+- **Upcasts can't fail later.** `ALTER EVENT` runs the `UPCAST` on every stored event, and is refused if one fails or leaves a `NOT NULL` column NULL. In an `UPCAST`, a named item wins over `*`, and columns it leaves out are NULL.
+- **`DROP EVENT` keeps history.** The type's events stay in `log`. Creating the name again starts at a higher version, and the new type doesn't read the old one's events.
+- **`UNIQUE` is the concurrency tool.** When two writers race on the same decision, such as two threads both claiming a Slack message, the second insert fails and the error names the existing event's `_id` and `_position`. It covers every version of the type, so it can't use a column an `UPCAST` computes. It can't use `JSONB` or array columns, and a key with a NULL in it never collides. The general form, Dynamic Consistency Boundaries (fail if anything matching a query arrived after the position I read), is deferred until something needs it.
+- **Naming.** An event name has a namespace: at least two segments, joined by dots. Unquoted names fold to lower case. `system.*` is reserved for the layer, and declared columns can't start with `_`. Attached servers' events are `<server>.<event>`. Agents' own types go under `agent.<id>.*` by convention.
+- **Unions.** `log` is every event, with system columns plus a `data` JSON column. A prefix such as `github.*` is the union of the types under it, at any depth, with their shared columns plus `data`. `FROM x, y` is the union of those two, not a join. A column is shared when every type has it with the same type. `data` is the payload as it was written, before any `UPCAST`.
 
 ### System columns
 
@@ -81,7 +83,61 @@ Set by the layer on every event:
 | `_appended_by` | the caller identity on the inserting connection |
 | `_in_response_to` | ids from `INSERT … IN RESPONSE TO (ids)` |
 
+The `sql` tool takes the caller identity from the `Switchboard-Caller` header, and records `anonymous` without one. It's a name, not a credential.
+
+A repeated `(_appended_by, _id)` returns the existing event, marked `duplicate`, and adds nothing, whatever the rest of the row says. A writer sets `_id` and `_occurred_at` as columns, and `_in_response_to` only with `IN RESPONSE TO`. Everything else is the layer's.
+
 Provenance is the last two columns, and both are plain insert-time facts. Following `_in_response_to` back is a recursive query. Reads can replay from any position, including `0`, and retention is unbounded. That's what makes perfect memory possible.
+
+### Writing and reading
+
+- **An `INSERT` is all or nothing.** It holds literals, never expressions. `NULL` and a column left out are the same thing.
+- **Results are always in a total order.** `_position` breaks every tie, and is the whole order without an `ORDER BY`. Text sorts and compares by its bytes. NULLs sort last, or first with `DESC`.
+- **A `SELECT` returns at most 1000 rows**, and says `truncated` when there were more. Page with `WHERE _position > <last>`.
+- **An expression in a `SELECT` needs a name** (`AS`), and no two outputs share one.
+- **Types.** `TEXT`, `INT`, `BIGINT`, `DOUBLE PRECISION`, `BOOLEAN`, `TIMESTAMPTZ`, `INTERVAL`, `JSONB`, and arrays of the first five. A string literal takes the type of what it's compared with. Numbers widen; anything else needs a cast. Timestamps are kept to the microsecond and shown in UTC, and intervals in whole seconds, as `PT90S`. Numbers inside `JSONB` are 64-bit integers or doubles.
+- **Text is run statement by statement.** Nothing runs unless all of it parses. Then each statement takes effect on its own, and the first that fails stops the rest.
+
+### Grammar
+
+Keywords are case-insensitive. `expr` is as in Postgres, limited to what's listed.
+
+```ebnf
+statement    = create_event | alter_event | drop_event | insert | select ;
+create_event = "CREATE" "EVENT" event schema ;
+alter_event  = "ALTER" "EVENT" event "ADD" schema
+               [ "UPCAST" "FROM" version "AS" "SELECT" items ] ;
+drop_event   = "DROP" "EVENT" event ;
+schema       = "VERSION" version "(" [ element { "," element } ] ")" [ "DESCRIPTION" string ] ;
+element      = column type { "NOT" "NULL" | "CHECK" "(" expr ")" }
+             | "UNIQUE" "(" column { "," column } ")" ;
+
+insert       = "INSERT" "INTO" event [ "IN" "RESPONSE" "TO" "(" string { "," string } ")" ]
+               "(" column { "," column } ")" "VALUES" row { "," row } ;
+row          = "(" value { "," value } ")" ;
+value        = literal | "ARRAY" "[" [ literal { "," literal } ] "]" ;
+
+select       = "SELECT" items "FROM" source { "," source } [ "AS" alias ]
+               [ "WHERE" expr ] [ "ORDER" "BY" order { "," order } ] [ "LIMIT" integer ] ;
+items        = item { "," item } ;
+item         = "*" | expr [ "AS" name ] ;
+source       = "log" | event [ "@" version ] | event "." "*" ;
+order        = expr [ "ASC" | "DESC" ] [ "NULLS" ( "FIRST" | "LAST" ) ] ;
+
+expr         = literal | [ alias "." ] column | "(" expr ")" | "-" expr | "NOT" expr
+             | expr ( "+" | "-" | "*" | "/" | "%" ) expr
+             | expr ( "=" | "<>" | "<" | "<=" | ">" | ">=" ) expr
+             | expr ( "AND" | "OR" ) expr
+             | expr ( "->" | "->>" ) ( string | integer )
+             | expr "IS" [ "NOT" ] "NULL"
+             | expr [ "NOT" ] "IN" "(" expr { "," expr } ")"
+             | expr "=" "ANY" "(" expr ")"
+             | "CASE" [ expr ] { "WHEN" expr "THEN" expr } [ "ELSE" expr ] "END"
+             | "CAST" "(" expr "AS" type ")" | expr "::" type
+             | "coalesce" "(" expr { "," expr } ")" ;
+```
+
+`GROUP BY`, joins, `AS OF POSITION` and `WITH (MIN_POSITION)` aren't in the grammar yet, and neither are the statements in the sections below.
 
 ## Attaching MCP Events servers
 

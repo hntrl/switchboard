@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "conformance", "reference", "tools/xtask"]
+members = ["crates/*", "conformance", "evals", "reference", "tools/xtask"]
 exclude = ["crates/dialect/fuzz"]
 
 [workspace.package]
@@ -30,6 +30,7 @@ sqlparser = "=0.64.0"
 sqllogictest = "0.29.1"
 strsim = "0.11.1"
 switchboard-compiler = { path = "crates/compiler" }
+switchboard-conformance = { path = "conformance" }
 switchboard-dialect = { path = "crates/dialect" }
 switchboard-reference = { path = "reference" }
 switchboard-server = { path = "crates/server" }

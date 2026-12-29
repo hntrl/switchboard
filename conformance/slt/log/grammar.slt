@@ -1,0 +1,41 @@
+# Corners of the grammar in docs/spec.md.
+
+statement ok
+create event Agent.One VERSION 1 (Name TEXT, tags TEXT[], UNIQUE (name)) DESCRIPTION 'x'
+
+statement ok
+INSERT INTO agent.one (name, tags) VALUES ('a', ARRAY[]), ('b', ARRAY['x'])
+
+query TT
+SELECT o.name AS who, tags FROM agent.one AS o ORDER BY who DESC NULLS LAST
+----
+b ["x"]
+a []
+
+query T
+SELECT name FROM agent.one WHERE 'x' = ANY(tags)
+----
+b
+
+statement error needs a name
+SELECT 1 + 1 FROM agent.one
+
+# `@2` reads what was written at versions 1 and 2, and `@1` only version 1.
+statement ok
+ALTER EVENT agent.one ADD VERSION 2 (name TEXT, tags TEXT[], n INT)
+
+statement ok
+INSERT INTO agent.one (name, n) VALUES ('c', 1)
+
+query TT
+SELECT name, _version FROM agent.one@1
+----
+a 1
+b 1
+
+query TI
+SELECT name, n FROM agent.one@2
+----
+a NULL
+b NULL
+c 1

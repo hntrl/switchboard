@@ -1749,6 +1749,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-evals"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "switchboard-conformance",
+ "switchboard-server",
+ "switchboard-store",
+ "tokio",
+]
+
+[[package]]
 name = "switchboard-mcp-events"
 version = "0.0.0"
 

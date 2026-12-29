@@ -32,7 +32,7 @@ Scenarios are sqllogictest files at conformance/slt/<area>/<name>.slt. Each file
 cargo xtask conformance subscriptions/        # files matching the filter; no filter runs all
 ```
 
-The engine passes SQL straight to Postgres until the dialect has statements; then it goes through the `sql` path.
+Statements go through the `sql` tool's own path. Each named `connection` in a file is another caller: `caller-1`, `caller-2` and so on, in order of first use. `statement count` counts the events an insert added, so not duplicates.
 
 ## Drift ratchet
 
@@ -48,4 +48,32 @@ In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo 
 
 ## Randomized suites
 
-Every randomized suite prints its seed as `SWITCHBOARD_SEED=<n>`. Replay a failure with `cargo xtask repro <n>`. Until a randomized suite exists, repro is a stub.
+**Differential.** Generated logs and queries run on the store and on the reference interpreter (reference/), which must agree. A failure prints the statements and `SWITCHBOARD_SEED=<n>`; replay it with `cargo xtask repro <n>`. After changing the compiler, the store or the binder, run more than the gate does:
+
+```sh
+SWITCHBOARD_CASES=500 cargo test -p switchboard-conformance --test differential -- --nocapture
+```
+
+**Properties.** crates/dialect/tests/properties.rs checks that printed statements parse back and that no text panics. proptest shrinks a failure and saves it beside the test; commit that file.
+
+**Fuzzing.** The same property under cargo-fuzz, which needs nightly. It isn't part of the gate.
+
+```sh
+cd crates/dialect && cargo +nightly fuzz run parse
+```
+
+## Evals
+
+evals/ asks an agent to write the dialect from SKILL.md alone, runs its SQL, and grades the result. The agent is any command that reads a prompt on stdin. The gate only checks that the tasks can be done.
+
+```sh
+cargo run -p switchboard-evals -- claude -p
+```
+
+## Running it
+
+```sh
+cargo run -p switchboard-server            # http://127.0.0.1:7922/mcp
+```
+
+It needs `SWITCHBOARD_DATABASE_URL` and creates its tables. Point an MCP client at the URL, with a `Switchboard-Caller` header to name the caller.
