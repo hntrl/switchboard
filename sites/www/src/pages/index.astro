@@ -6,7 +6,7 @@ import PatchBay from "../components/PatchBay.astro";
 import Base from "../layouts/Base.astro";
 import { dialect } from "../lib/dialect.ts";
 import { getSnippet } from "../lib/docs.ts";
-import { GITHUB, pageUrl } from "../lib/links.ts";
+import { GITHUB, pageUrl, siteUrl } from "../lib/links.ts";
 
 const description =
   "Switchboard is a durable event log for agents. Codex, Claude, LangGraph and your own tools publish to it, subscribe to it and query it with SQL.";
@@ -142,13 +142,13 @@ const resources = [
 
   <footer class="mt-24 border-t border-line">
     <div class="mx-auto flex max-w-[72rem] flex-wrap gap-x-6 gap-y-2 px-5 py-8 text-sm text-soft lg:px-8">
-      <a href="/docs/" class="hover:text-ink">
+      <a href={siteUrl("/docs/")} class="hover:text-ink">
         Docs
       </a>
       <a href={spec} class="hover:text-ink">
         Spec
       </a>
-      <a href="/start.md" class="hover:text-ink">
+      <a href={siteUrl("/start.md")} class="hover:text-ink">
         start.md
       </a>
       <a href={GITHUB} class="hover:text-ink">

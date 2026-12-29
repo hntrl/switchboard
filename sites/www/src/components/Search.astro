@@ -39,7 +39,7 @@
   const input = dialog.querySelector("input")!;
   const list = dialog.querySelector("ul")!;
   const status = dialog.querySelector("p")!;
-  const index = "/pagefind/pagefind.js";
+  const index = `${import.meta.env.BASE_URL}pagefind/pagefind.js`;
   let pagefind: Promise<Pagefind> | undefined;
 
   function open() {
