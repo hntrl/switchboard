@@ -29,6 +29,8 @@ const { title, description, markdown, home = false } = Astro.props;
     {description && <meta property="og:description" content={description} />}
     <meta property="og:type" content="website" />
     <meta property="og:url" content={new URL(Astro.url.pathname, Astro.site)} />
+    <meta property="og:image" content={new URL(siteUrl("/social.png"), Astro.site)} />
+    <meta name="twitter:card" content="summary_large_image" />
     <Font cssVariable="--face-display" preload />
     <Font cssVariable="--face-text" preload />
     <Font cssVariable="--face-mono" preload />

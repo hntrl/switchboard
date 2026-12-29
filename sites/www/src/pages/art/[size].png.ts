@@ -1,11 +1,12 @@
 import type { APIRoute } from "astro";
 
-import { drawEnsemble, PALETTE, sizes } from "../../lib/ensemble.ts";
+import { drawDots, getEnsemble, layouts, PALETTE, type Size } from "../../lib/ensemble.ts";
 import { encodePng } from "../../lib/png.ts";
 
-/** The homepage's art, drawn when the site is built. */
-export const getStaticPaths = () =>
-  Object.entries(sizes).map(([size, props]) => ({ params: { size }, props }));
+/** The dots of the homepage's art, drawn when the site is built. */
+export const getStaticPaths = () => Object.keys(layouts).map((size) => ({ params: { size } }));
 
-export const GET: APIRoute<(typeof sizes)["large"]> = ({ props }) =>
-  new Response(new Uint8Array(encodePng(props.cells, drawEnsemble(props), PALETTE)));
+export const GET: APIRoute = ({ params }) => {
+  const ensemble = getEnsemble(params["size"] as Size);
+  return new Response(new Uint8Array(encodePng(ensemble.width, drawDots(ensemble), PALETTE)));
+};
