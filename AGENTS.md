@@ -52,8 +52,8 @@ before merging.
 - **Pre-alpha, zero back-compat:** no compat layers, deprecated flags or migration shims.
   Delete the old path and sweep callers, docs and tests in one commit. Dev databases are
   dropped and recreated.
-- **Languages:** Rust in crates/, conformance/, reference/, evals/ and tools/ (xtask); TypeScript and Python only
-  in sdks/ and workers/. No new .sh or heavy CI YAML.
+- **Languages:** Rust in crates/, conformance/, reference/, evals/ and tools/ (xtask);
+  TypeScript and Python only in sdks/ and workers/. No new .sh or heavy CI YAML.
 - **Three-round review stop:** if a PR keeps hitting the same class of edge case past round
   3, stop patching and simplify the approach.
 - **Measure first:** benchmark take/append/fold before optimizing; no speculative caches.
