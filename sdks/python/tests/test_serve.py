@@ -87,6 +87,31 @@ async def test_it_follows_the_catalog(layer: Switchboard) -> None:
     assert delivered == []
 
 
+async def test_a_subscription_never_gets_options_its_target_had_before_it(
+    layer: Switchboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, first, paths = layer.run_statement, [True], []
+
+    # The catalog changes while the worker is reading it.
+    async def run_statement(sql: str) -> list[dict[str, Any]]:
+        results = await run(sql)
+        reads = "FROM system.targets " in sql or "FROM system.subscriptions " in sql
+        if reads and first:
+            first.clear()
+            await run("ALTER TARGET box OPTIONS (path = '/c')")
+            await run(subscribe("s"))
+            await queue(layer, "a", 1)
+        return results
+
+    async def deliver(subscription: Subscription, _: Lease) -> None:
+        paths.append(subscription.target.options["path"])
+
+    monkeypatch.setattr(layer, "run_statement", run_statement)
+    async with serving(layer, deliver):
+        await until(lambda: asyncio.sleep(0, paths))
+    assert paths == ["/c"]
+
+
 async def test_a_raise_is_a_failed_attempt_and_parks_the_key(layer: Switchboard) -> None:
     attempts: list[int] = []
 

@@ -73,6 +73,31 @@ test("it follows the catalog", async (t) => {
   assert.deepEqual(delivered, []);
 });
 
+test("a subscription never gets options its target had before it", async (t) => {
+  const layer = await connect(t, "options");
+  const run = layer.runStatement.bind(layer);
+  let isFirst = true;
+  // The catalog changes while the worker is reading it.
+  layer.runStatement = async (sql) => {
+    const results = await run(sql);
+    if (isFirst && /FROM system\.(targets|subscriptions) /.test(sql)) {
+      isFirst = false;
+      await run("ALTER TARGET box OPTIONS (path = '/c')");
+      await run(subscribe("s"));
+      await queue(layer, "a", 1);
+    }
+    return results;
+  };
+  const paths: unknown[] = [];
+  const deliver: Deliver = async ({ target }) => {
+    paths.push(target.options.path);
+  };
+  await serving(layer, deliver, {}, async () => {
+    await until(() => paths.length > 0);
+  });
+  assert.deepEqual(paths, ["/c"]);
+});
+
 test("a rejection is a failed attempt, and parks the key", async (t) => {
   const layer = await connect(t, "fails");
   const attempts: number[] = [];

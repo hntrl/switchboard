@@ -99,6 +99,8 @@ async def _last_change(layer: Switchboard, since: int) -> int | None:
 async def _subscriptions(
     layer: Switchboard, type: str, targets: Collection[str] | None
 ) -> dict[str, Subscription]:
+    # Before the targets, so none is paired with options its target had before it was made.
+    rows = await _all(layer, "SELECT name, options, deliver_to, origin FROM system.subscriptions")
     served = {
         row["name"]: Target(**row)
         for row in await _all(layer, "SELECT name, type, options FROM system.targets")
@@ -111,9 +113,7 @@ async def _subscriptions(
             options=row["options"],
             target=served[row["deliver_to"]],
         )
-        for row in await _all(
-            layer, "SELECT name, options, deliver_to, origin FROM system.subscriptions"
-        )
+        for row in rows
         if row["deliver_to"] in served
     }
 

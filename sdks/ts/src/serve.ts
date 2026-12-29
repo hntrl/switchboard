@@ -107,6 +107,9 @@ async function subscriptions(
   layer: Switchboard,
   { type, targets }: ServeOptions,
 ): Promise<Map<string, Subscription>> {
+  // Before the targets, so none is paired with options its target had before it was made.
+  const query = "SELECT name, options, deliver_to, origin FROM system.subscriptions";
+  const rows = await all(layer, query);
   const served = new Map<unknown, Target>();
   for (const row of await all(layer, "SELECT name, type, options FROM system.targets")) {
     const target = row as unknown as Target;
@@ -115,8 +118,7 @@ async function subscriptions(
     }
   }
   const found = new Map<string, Subscription>();
-  const query = "SELECT name, options, deliver_to, origin FROM system.subscriptions";
-  for (const row of await all(layer, query)) {
+  for (const row of rows) {
     const target = served.get(row.deliver_to);
     const name = row.name as string;
     const origin = (row.origin as string | null) ?? name;
