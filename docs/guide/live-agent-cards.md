@@ -70,7 +70,7 @@ To show that on a page, [follow the query](projections.md#show-it-on-a-web-page)
 
 ## Run the example
 
-[examples/live-agents](../../examples/live-agents/README.md) has the whole thing: the SQL, a page of cards, and a script that starts a few agents. Their model is a script too, so you don't need a key. With Postgres running as in [Getting started](getting-started.md), start the server and let the page read it:
+[examples/live-agents](../../examples/live-agents/README.md) has the whole thing: the SQL, a page of cards, and a script that starts a few agents. Their model is a script too, so you don't need a key. From a checkout, as in [Getting started](getting-started.md), start the server and let the page read it:
 
 ```sh
 cargo run -p switchboard-server -- --allow-origin http://localhost:5173

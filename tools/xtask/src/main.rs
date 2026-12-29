@@ -11,12 +11,21 @@ const USAGE: &str = "usage: cargo xtask <command>
   gate                  fmt, clippy, boundaries, deny, then every test suite
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files
-  sdks [name]           run the suites of sdks/ and workers/: ts, python, langgraph, codex, claude, pi
+  sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents
   site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
 
-/// The suites that aren't Rust. `codex` and `pi` build on `ts`, and `claude` on `ts` and `codex`.
-const SDKS: &[&str] = &["ts", "python", "langgraph", "codex", "claude", "pi"];
+/// The suites that aren't Rust. `codex`, `pi` and `live-agents` build on `ts`, and `claude` on `ts`
+/// and `codex`.
+const SDKS: &[&str] = &[
+    "ts",
+    "python",
+    "langgraph",
+    "codex",
+    "claude",
+    "pi",
+    "live-agents",
+];
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -102,6 +111,12 @@ fn sdks(names: &[&str]) -> Result<()> {
             "pi" => typescript(&root, "workers/pi", "@switchboard/pi")?,
             "python" => python(&root, "sdks/python")?,
             "langgraph" => python(&root, "workers/langgraph")?,
+            // The Python SDK's suite runs its agents.
+            "live-agents" => {
+                let example = "examples/live-agents";
+                typescript(&root, example, "@switchboard/live-agents")?;
+                python_lint(&root, example)?;
+            }
             _ => bail!("there's no suite `{name}`\n\n{USAGE}"),
         }
     }
@@ -145,18 +160,24 @@ fn site() -> Result<()> {
     pnpm(&["--filter", "@switchboard/www", "run", "check"])
 }
 
-/// Checks and tests a Python package, in the environment uv.lock describes.
+/// Checks and tests a Python package.
 fn python(root: &Path, package: &str) -> Result<()> {
-    let uv = |args: &[&str]| {
-        run(Command::new("uv")
-            .args(["run", "--locked", "--all-packages"])
-            .args(args)
-            .current_dir(root))
-    };
-    uv(&["ruff", "format", "--check", package])?;
-    uv(&["ruff", "check", package])?;
-    uv(&["mypy", &format!("{package}/src")])?;
-    uv(&["pytest", "-q", package])
+    python_lint(root, package)?;
+    uv(root, &["mypy", &format!("{package}/src")])?;
+    uv(root, &["pytest", "-q", package])
+}
+
+fn python_lint(root: &Path, directory: &str) -> Result<()> {
+    uv(root, &["ruff", "format", "--check", directory])?;
+    uv(root, &["ruff", "check", directory])
+}
+
+/// Runs a command in the environment uv.lock describes.
+fn uv(root: &Path, args: &[&str]) -> Result<()> {
+    run(Command::new("uv")
+        .args(["run", "--locked", "--all-packages"])
+        .args(args)
+        .current_dir(root))
 }
 
 /// Which workspace crates each crate may depend on. Dependencies only point inward.

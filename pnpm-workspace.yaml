@@ -3,6 +3,7 @@ packages:
   - workers/codex
   - workers/claude
   - workers/pi
+  - examples/live-agents
   - sites/www
 allowBuilds:
   # It only prints a warning.
