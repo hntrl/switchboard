@@ -2,6 +2,7 @@
 import { type Options, getSessionInfo, query } from "@anthropic-ai/claude-agent-sdk";
 import {
   type Deliver,
+  type Delivery,
   type Lease,
   type Subscription,
   type Switchboard,
@@ -41,7 +42,7 @@ export class Worker {
   async #run(
     id: string,
     { target }: Subscription,
-    lease: Lease,
+    lease: Delivery,
     signal: AbortSignal,
   ): Promise<void> {
     const { repo_path, allowed_tools, permission_mode, model } = target.options;
@@ -73,6 +74,7 @@ export class Worker {
     try {
       let completed = false;
       for await (const message of run) {
+        if (message.type === "system" && message.subtype === "init") await lease.ack();
         if (message.type !== "result") continue;
         if (message.is_error) {
           throw new Error("errors" in message ? message.errors.join("; ") : message.result);

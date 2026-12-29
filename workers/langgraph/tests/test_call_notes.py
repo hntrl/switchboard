@@ -54,9 +54,11 @@ async def test_a_transcript_reaches_its_calls_thread(layer_url: str, url: str) -
         client = get_client(url=url, api_key=None)
         for call, said in {"42": ["hello", "hello again"], "43": ["hi"]}.items():
             thread = str(uuid5(uuid5(NAMESPACE_URL, "switchboard:call_notes"), call))
+            runs = await client.runs.list(thread)
+            assert len(runs) == len(said)
+            await client.runs.join(thread, runs[0]["run_id"])
             events = (await client.threads.get(thread))["values"]["events"]
             assert [event["text"] for event in events] == said
-            assert len(await client.runs.list(thread)) == len(said)
 
 
 async def called_type(layer: Switchboard) -> None:

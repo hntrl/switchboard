@@ -72,7 +72,7 @@ for await (const line of createInterface(process.stdin)) {
   appendFileSync(join(home, "turns.jsonl"), `${JSON.stringify({ prompts, ...asked })}\n`);
 
   print({ type: "system", subtype: "init", cwd, tools: [TOOL], mcp_servers: [] });
-  const next = act(prompts);
+  const next = await act(prompts);
   const say = (content: object) =>
     print({ type: "assistant", message: { role: "assistant", content: [content] } });
   if (next === "fail") {
@@ -80,7 +80,6 @@ for await (const line of createInterface(process.stdin)) {
     result({ subtype: "success", is_error: true, result: "API Error: 400 the model refused" });
     process.exit(1);
   }
-  if (next === "hang") await new Promise((resolve) => setTimeout(resolve, 60_000));
   if (typeof next === "object" && server) {
     say({ type: "tool_use", id: "t1", name: TOOL, input: { sql: next.sql } });
     const answer = String(tools).split(",").includes(TOOL)

@@ -6,6 +6,7 @@ import process from "node:process";
 import { Codex, type CodexOptions, type ThreadOptions } from "@openai/codex-sdk";
 import {
   type Deliver,
+  type Delivery,
   type Lease,
   type Subscription,
   type Switchboard,
@@ -52,7 +53,7 @@ export class Worker {
   async #run(
     id: string,
     { target }: Subscription,
-    lease: Lease,
+    lease: Delivery,
     signal: AbortSignal,
   ): Promise<void> {
     const known = await this.#threads.get(id);
@@ -66,6 +67,7 @@ export class Worker {
       if (event.type === "thread.started" && event.thread_id !== known) {
         await this.#threads.set(id, event.thread_id);
       }
+      if (event.type === "turn.started") await lease.ack();
       if (event.type === "turn.failed") throw new Error(event.error.message);
       completed ||= event.type === "turn.completed";
     }

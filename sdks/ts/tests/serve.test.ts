@@ -61,8 +61,9 @@ async function serving(
 test("it follows the catalog", async (t) => {
   const layer = await connect(t, "catalog");
   const delivered: unknown[] = [];
-  const deliver: Deliver = async ({ name, target }, { options, events }) => {
+  const deliver: Deliver = async ({ name, target }, { options, events, ack }) => {
     delivered.push([name, options.command, target.options.path, events[0]?.n]);
+    await ack();
   };
   const next = () => until(() => delivered.shift());
   await serving(layer, deliver, { targets: ["box"] }, async () => {
@@ -101,8 +102,9 @@ test("a subscription never gets options its target had before it", async (t) => 
     return results;
   };
   const paths: unknown[] = [];
-  const deliver: Deliver = async ({ target }) => {
+  const deliver: Deliver = async ({ target }, { ack }) => {
     paths.push(target.options.path);
+    await ack();
   };
   await serving(layer, deliver, {}, async () => {
     await until(() => paths.length > 0);
@@ -114,7 +116,7 @@ test("a rejection is a failed attempt, and parks the key", async (t) => {
   const layer = await connect(t, "fails");
   const attempts: number[] = [];
   const deliver: Deliver = async (_, lease) => {
-    if (lease.key !== "a") return;
+    if (lease.key !== "a") return lease.ack();
     attempts.push(lease.attempt);
     throw new TypeError("no such file");
   };
@@ -130,11 +132,58 @@ test("a rejection is a failed attempt, and parks the key", async (t) => {
   assert.match(JSON.stringify(parked), /TypeError: no such file/);
 });
 
+test("ending without an ack is a failed attempt", async (t) => {
+  const layer = await connect(t, "forgets");
+  await layer.runStatement(subscribe("s"));
+  await serving(
+    layer,
+    async () => {},
+    {},
+    async () => {
+      await queue(layer, "a", 1);
+      await until(async () => (await key(layer))?.status === "parked");
+    },
+  );
+  const [parked] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'");
+  assert.match(JSON.stringify(parked), /without an ack/);
+});
+
+test("the key goes on after the ack, and the run keeps its token", async (t) => {
+  const layer = await connect(t, "acks");
+  await layer.runStatement("CREATE EVENT job.done VERSION 1 (n INT)");
+  await layer.runStatement(subscribe("s"));
+  const attempts: number[] = [];
+  const answers: boolean[] = [];
+  const tokens: string[] = [];
+  const deliver: Deliver = async (_, { attempt, token, events, ack }) => {
+    attempts.push(attempt);
+    tokens.push(token);
+    await ack();
+    if (events[0]?.n !== 1) return;
+    await until(() => tokens.length === 2);
+    // Longer than its lease was.
+    await sleep(2500);
+    const sql = "INSERT INTO job.done (n) VALUES (1)";
+    answers.push((await callTool(layer.mcp({ token }), sql)).isError);
+    throw new Error("a run that fails isn't delivered again");
+  };
+  await serving(layer, deliver, { lease: 1 }, async () => {
+    await queue(layer, "a", 1);
+    await queue(layer, "a", 2);
+    await until(() => answers.length > 0);
+  });
+  assert.deepEqual([attempts, answers], [[1, 1], [false]]);
+  assert.deepEqual((await key(layer))?.lag, 0);
+  const late = await callTool(layer.mcp({ token: tokens[0] ?? "" }), "SELECT 1 FROM job.done");
+  assert.equal(late.isError, true, "the token ended with the run");
+});
+
 test("a long delivery keeps its lease", async (t) => {
   const layer = await connect(t, "long");
   const done: number[] = [];
   const deliver: Deliver = async (_, lease) => {
     await sleep(2500);
+    await lease.ack();
     done.push(lease.attempt);
   };
   await layer.runStatement(subscribe("s"));
@@ -178,6 +227,28 @@ test("stopping gives the key back", async (t) => {
   assert.deepEqual([freed?.leased_by, freed?.attempts, freed?.lag], [null, 0, 1]);
 });
 
+test("stopping lets an ack through, and waits for the run", async (t) => {
+  const layer = await connect(t, "drains");
+  await layer.runStatement(subscribe("s"));
+  const stop = new AbortController();
+  const ack = layer.ack.bind(layer);
+  layer.ack = async (lease) => {
+    stop.abort();
+    await sleep(100);
+    await ack(lease);
+  };
+  let ran = false;
+  const deliver: Deliver = async (_, lease, signal) => {
+    await lease.ack();
+    await sleep(500, undefined, { signal });
+    ran = true;
+  };
+  await queue(layer, "a", 1);
+  await serve(layer, deliver, { type: "shell", signal: stop.signal });
+  assert.equal(ran, true);
+  assert.equal((await key(layer))?.lag, 0);
+});
+
 test("the client says what was refused", async (t) => {
   const layer = await connect(t, "refused");
   await assert.rejects(layer.runStatement("SELECT * FROM nope"), StatementFailed);
@@ -186,6 +257,8 @@ test("the client says what was refused", async (t) => {
   const [lease] = await layer.take("s", { lease: 60 });
   assert.ok(lease);
   await layer.ack(lease);
+  await layer.extend(lease, 60);
+  await layer.release(lease);
   await assert.rejects(layer.extend(lease, 60), LeaseEnded);
 });
 
@@ -213,7 +286,7 @@ test("a run's own statements come back to its key", async (t) => {
   const delivered: unknown[] = [];
   const threads = new Set<string>();
   const deliver: Deliver = async ({ name }, lease) => {
-    const { key, token, events } = lease;
+    const { key, token, events, ack } = lease;
     if (name === "s") {
       const sql = `CREATE SUBSCRIPTION watch AS SELECT n FROM job.checked DELIVER TO CURRENT;
                    INSERT INTO job.checked (n) VALUES (2)`;
@@ -221,6 +294,7 @@ test("a run's own statements come back to its key", async (t) => {
     }
     threads.add(await threadId(lease));
     delivered.push([name, key, events[0]?.n]);
+    await ack();
   };
   await serving(layer, deliver, {}, async () => {
     await queue(layer, "a", 1);

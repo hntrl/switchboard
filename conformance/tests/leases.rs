@@ -351,6 +351,12 @@ async fn deliver(world: &World, rng: &mut Rng, delivery: &mut Delivery, poisoned
         Some(Err(_)) => End::None,
         None => End::MaybeAcked,
     };
+    // Its run ends badly, maybe after someone else got the key. That's nothing to the key.
+    if delivery.end == End::Acked && rng.bool() {
+        sleep(Duration::from_millis(rng.u64(..20))).await;
+        let params = json!({ "lease": delivery.lease, "error": "the run died" });
+        world.call(&worker, "subscriptions/release", params).await;
+    }
     true
 }
 

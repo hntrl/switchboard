@@ -24,7 +24,7 @@ class StatementFailed(Exception):
 
 @dataclass(frozen=True)
 class Lease:
-    """A key that's this worker's until `leased_until`, and what to deliver for it."""
+    """A key that's this worker's until it's acked or `leased_until`, and what to deliver for it."""
 
     id: str
     token: str

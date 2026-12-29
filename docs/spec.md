@@ -270,7 +270,7 @@ CREATE SUBSCRIPTION support_threads AS
 A key is the `PARTITION BY` value, such as call 42. It's the unit of:
 
 - **Order:** a key's events are delivered one at a time, in log order.
-- **Exclusivity:** a key's lease goes to one worker at a time, so two workers can't both start a session for call 42.
+- **Exclusivity:** a key's lease goes to one worker at a time, so two workers can't both start a run for the same event.
 - **Identity:** a worker gives each key a harness session of its own, unless an option says which to use (see Threads).
 - **Failure:** a bad event parks only its key, and the other keys keep flowing.
 
@@ -305,20 +305,22 @@ Workers consume through a small non-SQL protocol, wrapped by the worker SDK. The
 | call | effect |
 | --- | --- |
 | `subscriptions/take (subscription, limit, lease, wait)` | returns the head event (or coalesced batch) of up to `limit` unleased keys, and locks those keys. Blocks up to `wait` |
-| `subscriptions/ack (lease)` | advances the key past the delivered events and unlocks it. Writes nothing else |
-| `subscriptions/extend (lease, duration)` | pushes the deadline out, for long runs |
-| `subscriptions/release (lease, error)` | unlocks without advancing. With an `error`, it counts as a failed attempt |
-| lease expiry | unlocks without advancing, and counts as a failed attempt |
+| `subscriptions/ack (lease)` | advances the key past the delivered events and unlocks it. The run's token goes on. Inserts no event |
+| `subscriptions/extend (lease, duration)` | pushes the deadline out: the lease's before the ack, and the token's after it |
+| `subscriptions/release (lease, error)` | before the ack, unlocks without advancing. With an `error`, it counts as a failed attempt. After the ack, ends the token |
+| expiry | before the ack, unlocks without advancing, and counts as a failed attempt. After it, ends the token |
 
 Each call is one JSON-RPC request, POSTed to `/worker`. The `Switchboard-Caller` header names the worker, and `leased_by` shows it, so each process needs its own. Times are in seconds: `lease` and `duration` up to a day, and `wait` up to 30. `limit` goes up to 100.
 
-`take` returns `{"leases": [{lease, token, key, origin, options, attempt, leased_until, positions, events}]}`, where `origin` is the subscription the key belongs to, `options` has a value for every option the target type declares, `events` holds what the subscription's query selects, and `positions` where each one is in the log. `ack`, `extend` and `release` fail with code `-32001` once the lease has ended. An `ack` that arrives late still counts, unless the key has been freed already.
+`take` returns `{"leases": [{lease, token, key, origin, options, attempt, leased_until, positions, events}]}`, where `origin` is the subscription the key belongs to, `options` has a value for every option the target type declares, `events` holds what the subscription's query selects, and `positions` where each one is in the log. `ack`, `extend` and `release` fail with code `-32001` once the lease has ended, or its token after an ack. An `ack` that arrives late still counts, unless the key has been freed already, and a repeated one changes nothing.
 
-Delivery is at-least-once: ack after the work. A worker that acks immediately gets at-most-once. To make a side effect happen at most once, the agent records its intent as an event with a `UNIQUE` constraint, for example `agent.<id>.slack_post.requested` with `UNIQUE (in_reply_to)`. Whatever performs the post subscribes to that request. A redelivered run's second insert is rejected.
+**An ack means the harness has the events**, not that its run is over. Once a harness has accepted a run, recovering it is the harness's business: the layer doesn't watch the run, and a run that fails afterwards isn't delivered again. The key's next events can go out while it's still going.
+
+Delivery is at-least-once: ack after the harness accepts, never before. A worker that dies in between leaves events that are delivered again, though a run has started on them. To make a side effect happen at most once, the agent records its intent as an event with a `UNIQUE` constraint, for example `agent.<id>.slack_post.requested` with `UNIQUE (in_reply_to)`. Whatever performs the post subscribes to that request. A redelivered run's second insert is rejected.
 
 ### Lease tokens and `DELIVER TO CURRENT`
 
-Every lease carries a **token**. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. The agent inside Codex, Claude or Pi then talks to the layer on its own connection, and that gives two things:
+Every lease carries a **token**, which belongs to the run it starts and lasts until that run ends. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. The agent inside Codex, Claude or Pi then talks to the layer on its own connection, and that gives two things:
 
 - **Provenance.** The mounted tool adds `IN RESPONSE TO (leased event ids)` to the agent's inserts, after any ids the agent names itself, and `_appended_by` is the run's target. Every delivery of a key has the same name, so an `_id` the agent repeats on a redelivery is a duplicate. The layer's insert path never looks at leases.
 - **`DELIVER TO CURRENT`.** This resolves the token to the run's own target, key and options, so later events come back to the same session:
@@ -333,7 +335,7 @@ CREATE SUBSCRIPTION watch_9945 AS
 
 Such a subscription has one key, the run's own, so it takes no `PARTITION BY`. It starts with the options the run was delivered with, and its own `WITH` replaces the ones it names. Each has its own lease, so the thread takes their deliveries in turn, as with any two subscriptions that share one. `origin` and `origin_key` in `system.subscriptions` say whose key it is, and stay the same when a run it starts creates another one. It goes on until someone drops it.
 
-A token is the `Switchboard-Token` header of a request to `/mcp`. It works while its lease lasts, and it can't ack, extend or release that lease. It's checked at the start of each call: once the lease has ended, a call with the token is refused, so a run that lost its key can't go on writing as if it still had it.
+A token is the `Switchboard-Token` header of a request to `/mcp`. It outlives the ack, for as long as the worker extends it, and it can't ack, extend or release anything itself. It's checked at the start of each call. A call is refused once the run has ended, or once the lease has ended without an ack, so a run that lost its key can't go on writing as if it still had it. If the worker dies, the token runs out.
 
 ### Failure
 
@@ -392,7 +394,7 @@ A target type changes by being created again with a higher `VERSION`, which has 
 1. **Connect** to the layer (workers dial in), and declare its target type.
 2. **Watch the catalog.** Every DDL statement inserts a catalog event. The worker tails `system.subscription.*` and `system.target.*` for the targets it serves. A tail has no lease, so every instance sees every change.
 3. **Open a tunnel per subscription** that delivers to one of its targets. A tunnel is a leased consume loop, and instances of the same target split the keys between them. On `altered`, the worker reloads; on `dropped`, it closes the tunnel.
-4. **Deliver.** For each lease: run the harness on its thread, with the lease token, then ack.
+4. **Deliver.** For each lease: start a run on its thread, with the lease token, and ack as soon as the harness has accepted it. Stay until the run ends if it uses the token, or if the worker is what makes the thread's runs take turns.
 
 ```python
 async def deliver(sub, lease):
@@ -400,23 +402,26 @@ async def deliver(sub, lease):
     async with turns.take(thread):                                             # one turn at a time
         session = sessions.get(thread) or codex.start_thread()                 # worker-local state
         sessions.put(thread, session.id)
-        await codex.run(session, lease.options["prompt"], lease.events,
-                        cwd=sub.target.options["repo_path"],
-                        mcp={"switchboard": layer.mcp(token=lease.token)})
+        turn = await codex.start_turn(session, lease.options["prompt"], lease.events,
+                                      cwd=sub.target.options["repo_path"],
+                                      mcp={"switchboard": layer.mcp(token=lease.token)})
+        await lease.ack()                                                      # Codex has the events
+        await turn.end()
 
 await serve(layer, deliver, type="codex")
 ```
 
-`serve` is the SDK's, and does steps 2 and 3. When `deliver` returns, the SDK acks. When it raises, that's a failed attempt, with the exception as its `error`. The lease is extended for as long as `deliver` runs. If it's lost anyway, `deliver` is cancelled, because another worker may have the key. A worker that's stopped gives its keys back, which isn't a failed attempt.
+`serve` is the SDK's, and does steps 2 and 3. When `deliver` raises or returns without an ack, that's a failed attempt, with the exception as its `error`. The lease, and after the ack the token, is extended for as long as `deliver` runs. If the lease is lost before the ack, `deliver` is cancelled, because another worker may have the key. Nothing cancels it after the ack. A worker that's stopped gives back the keys it hasn't acked, which isn't a failed attempt, and waits for the runs it has.
 
-| target type | thread | one delivery |
-| --- | --- | --- |
-| `codex` | a Codex thread. Codex picks its id, so the worker keeps a map from ours | one turn, with the events and `prompt`, in `repo_path` |
-| `claude` | a Claude Agent SDK session with that id, created if missing | one query, with the events and `prompt`, in `repo_path`, using the target's `allowed_tools` and `permission_mode` |
-| `pi` | a Pi session with that id, created if missing | one prompt, with the events and `prompt`, in `repo_path`, using the target's `tools` |
-| `langgraph` | the thread with that id, created if missing | a run on `assistant`, with `multitask_strategy: "enqueue"` |
+| target type | thread | one delivery | accepted when |
+| --- | --- | --- | --- |
+| `codex` | a Codex thread. Codex picks its id, so the worker keeps a map from ours | one turn, with the events and `prompt`, in `repo_path` | the turn starts |
+| `claude` | a Claude Agent SDK session with that id, created if missing | one query, with the events and `prompt`, in `repo_path`, using the target's `allowed_tools` and `permission_mode` | the session starts |
+| `pi` | a Pi session with that id, created if missing | one prompt, with the events and `prompt`, in `repo_path`, using the target's `tools` | the agent starts |
+| `langgraph` | the thread with that id, created if missing | a run on `assistant`, with `multitask_strategy: "enqueue"` | the deployment has created the run |
 
 - **`input_map` is a template of a LangGraph run's input.** `"$*"` stands for all of the delivery's events, and `"$name"` for a column of the newest one. Anything else is itself. Without an `input_map`, the input is `{"events": [...]}`.
+- **A redelivery can find a run already started**, when a worker died before its ack. The `langgraph` worker checks: each run's metadata has the positions it was given. The other harnesses have nothing to check, so there the run's repeated.
 - **Sessions are worker state.** Where the harness accepts a caller-chosen id, nothing is stored.
 - **There's no result event.** What matters about a run, the agent writes itself as its own events, and they carry `_in_response_to`. Chaining subscribes to those, or to world facts such as the PR push arriving from the attached GitHub server.
 
@@ -445,7 +450,7 @@ A thread is where a run's history is: a LangGraph thread, or a session of Codex,
 | any other text | `uuid5(uuid5(NAMESPACE_URL, "switchboard:"), text)`, the same in every subscription, so several can share one |
 | not set | `uuid5(uuid5(NAMESPACE_URL, "switchboard:<origin>"), key)`, the key's own |
 
-A lease is on a key, so deliveries of two keys can reach one thread at the same time. LangGraph queues runs itself. Codex, Claude and Pi don't, so their workers hold a delivery back until the thread is free. That holds within one worker process: two processes that serve the same target can still open one session at once, when several keys or subscriptions share it.
+A lease is on a key and ends with the ack, so a thread can get a delivery while it still has a run going. LangGraph queues runs itself. Codex, Claude and Pi don't, so their workers hold a delivery back until the thread is free. That holds within one worker process: two processes that serve the same target can still open one session at once, since a key's next event can go to the other process while a run is going.
 
 ## Projections
 

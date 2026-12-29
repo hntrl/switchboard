@@ -41,7 +41,7 @@ const subscribe = (prompt: string) =>
 const fail = (layer: Switchboard, pr: number, name: string) =>
   layer.runStatement(`INSERT INTO check.failed (pr, name) VALUES (${pr}, '${name}')`);
 
-/** Waits until nothing is queued or leased. */
+/** Waits until nothing is queued or leased. The last runs may still be going. */
 const settled = (layer: Switchboard, keys: number) =>
   until(async () => {
     const rows = await layer.select("SELECT lag, status FROM system.keys");
@@ -64,8 +64,7 @@ test("a key is a session, and a delivery is a prompt", async (t) => {
   await fail(layer, 2, "lint");
   await settled(layer, 2);
 
-  const [first, second, other] = turns;
-  assert.equal(turns.length, 3);
+  const [first, second, other] = await until(() => turns.length === 3 && turns);
   assert.ok(first?.prompts[0]?.startsWith("Fix it.\n"));
   assert.deepEqual(events(first?.prompts[0]), [{ pr: 1, name: "lint" }]);
   assert.equal(second?.prompts.length, 2, "it's the same session");
@@ -98,14 +97,17 @@ test("a run's statements are its own, and CURRENT is its session", async (t) => 
   ]);
 });
 
-test("a failed run is tried again in its session", async (t) => {
-  const { layer, turns } = await serving(t, "retry");
+test("a run that fails once it's started isn't tried again", async (t) => {
+  const { layer, turns } = await serving(t, "fails");
   await layer.runStatement(subscribe("fail once"));
   await fail(layer, 1, "lint");
-  const again = await until(() => turns[1]);
-  assert.equal(again.prompts.length, 2);
-  assert.match(again.prompts[1] ?? "", /This is attempt 2 /);
   await settled(layer, 1);
+  await fail(layer, 1, "test");
+  const next = await until(() => turns[1]);
+  assert.deepEqual(events(next.prompts[1]), [{ pr: 1, name: "test" }], "the next one goes on");
+  await settled(layer, 1);
+  const parked = await layer.select("SELECT error FROM system.key.parked");
+  assert.deepEqual(parked, []);
 });
 
 test("a target it can't serve is a failed attempt", async (t) => {
@@ -144,12 +146,13 @@ test("a repository's own extensions run once the user trusts it", async (t) => {
   assert.equal(existsSync(ran), true);
 });
 
-test("stopping the worker stops the run, and gives the key back", async (t) => {
+test("stopping the worker waits for a run that has started", async (t) => {
   const { layer, turns, stop } = await serving(t, "stop");
-  await layer.runStatement(subscribe("hang"));
+  await layer.runStatement(subscribe("slowly\nsql: INSERT INTO check.failed (pr) VALUES (2)"));
   await fail(layer, 1, "lint");
   await until(() => turns.length > 0);
   await stop();
-  const [key] = await layer.select("SELECT status, lag, attempts FROM system.keys");
-  assert.deepEqual(key, { status: "idle", lag: 1, attempts: 0 });
+  const keys = await layer.select("SELECT key, lag FROM system.keys");
+  assert.deepEqual(keys[0], { key: "1", lag: 0 });
+  assert.equal((await layer.select("SELECT pr FROM check.failed WHERE pr = 2")).length, 1);
 });

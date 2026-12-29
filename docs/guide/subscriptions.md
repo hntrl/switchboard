@@ -56,7 +56,7 @@ CREATE SUBSCRIPTION follow_tickets AS
 
 It's a column of the event, or text such as `'daily-triage'` for one thread that gets everything. A UUID is the id of the session itself. Any other text gets a UUID of its own, the same in every subscription, so two that say `'daily-triage'` share a session. When the column is NULL, the event goes to its key's own session.
 
-Only a key's own deliveries are sure to come one at a time. When several keys or subscriptions share a thread, LangGraph queues their runs, and a Codex, Claude or Pi worker runs them in turn. Two worker processes don't know of each other's turns, so run one for a target whose threads are shared.
+LangGraph queues the runs of a thread, and a Codex, Claude or Pi worker runs them in turn, whichever keys and subscriptions they come from. Two worker processes don't know of each other's turns and can open the same session at once, so run one for each of those targets.
 
 ## Wait for a burst to end
 
@@ -70,7 +70,7 @@ An agent that writes the kind of event it's subscribed to wakes itself up. The `
 
 ## When a delivery fails
 
-A failed delivery is tried again with the same events. After 5 failures, or your `MAX ATTEMPTS`, the key parks. Its later events wait behind it, and the other keys go on.
+A delivery fails when its run can't be started: the target is misconfigured, the harness refuses, or the worker dies first. It's tried again with the same events. A run that fails later [isn't](agent-runs.md#when-a-run-fails). After 5 failures, or your `MAX ATTEMPTS`, the key parks. Its later events wait behind it, and the other keys go on.
 
 ```sql title="Which keys are stuck?"
 SELECT subscription, key, attempts, lag
@@ -107,7 +107,7 @@ CREATE SUBSCRIPTION supervise AS
 
 ## Do it at most once
 
-Delivery is at least once. If a worker dies halfway through, the next one gets the same events, and the agent may already have done something. For anything that mustn't happen twice, such as sending an email, record the intent first under a `UNIQUE` constraint:
+Delivery is at least once. If a worker dies after starting a run and before it can say so, the next one gets the same events, and the agent may already have done something. For anything that mustn't happen twice, such as sending an email, record the intent first under a `UNIQUE` constraint:
 
 ```sql title="One reply for each message"
 CREATE EVENT agent.support.reply_requested VERSION 1 (
