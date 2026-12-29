@@ -190,7 +190,7 @@ impl Log {
         };
         let mut rows: Vec<Vec<Const>> = known.to_vec();
         match view {
-            View::McpServers | View::TargetTypes | View::Events => {}
+            View::McpServers | View::TargetTypes | View::Events | View::Subscriptions => {}
             View::Projections => {
                 let head = self.events.len();
                 for row in &mut rows {
@@ -203,7 +203,6 @@ impl Log {
                     row.extend([int(head), Const::Int(0), text("running"), Const::Null]);
                 }
             }
-            View::Subscriptions => rows.iter_mut().for_each(|row| row.push(Const::Null)),
             View::Targets => {
                 for row in &mut rows {
                     let users = self.catalog.subscriptions();

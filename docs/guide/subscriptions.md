@@ -105,6 +105,17 @@ CREATE SUBSCRIPTION supervise AS
   WITH (prompt = 'Find out why this key parked, and record what you find.');
 ```
 
+### When the query fails on an event
+
+A query can fail on an event too, such as `body::INT` on text that isn't a number. That's not a failed delivery: the event is skipped, and the others still go out. `system.query.failed` says which, and why:
+
+```sql title="What was skipped?"
+SELECT subscription, position, error
+FROM system.query.failed
+ORDER BY _position DESC
+LIMIT 10;
+```
+
 ## Do it at most once
 
 Delivery is at least once. If a worker dies after starting a run and before it can say so, the next one gets the same events, and the agent may already have done something. For anything that mustn't happen twice, such as sending an email, record the intent first under a `UNIQUE` constraint:

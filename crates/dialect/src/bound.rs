@@ -233,7 +233,6 @@ impl View {
                 ("option_columns", Type::Jsonb),
                 ("origin", Type::Text),
                 ("origin_key", Type::Text),
-                ("error", Type::Text),
             ],
             Self::Keys => &[
                 ("subscription", Type::Text),

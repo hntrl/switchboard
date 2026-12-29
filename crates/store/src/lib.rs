@@ -32,6 +32,9 @@ pub use statements::{MAX_ROWS, Outcome};
 /// What the compiled SQL expects: UTC, and quotes as the only special character in a string.
 const SESSION: &str = "-c TimeZone=UTC -c standard_conforming_strings=on";
 
+/// Who appends what the layer records by itself.
+const LAYER: &str = "switchboard";
+
 pub struct Store {
     pool: Pool,
     catalog: catalog::Cache,

@@ -79,7 +79,6 @@ One row for each event type of each attached server.
 | --- | --- |
 | `name`, `query`, `partition_by`, `coalesce_after`, `max_attempts`, `deliver_to`, `options`, `option_columns` | its definition. `option_columns` has the options that come from the event, each with its column. For those, `options` shows the default |
 | `origin`, `origin_key` | the subscription and key it belongs to, if it was made with `DELIVER TO CURRENT` |
-| `error` | why it can't go on, if its query failed on an event |
 
 ### system.keys
 
@@ -126,7 +125,10 @@ LIMIT 20;
 | `system.event.dropped`, and `.dropped` for a target type, target, subscription or projection | `name` |
 | `system.mcp_server.detached` | `name` |
 | `system.key.parked` | `subscription`, `key`, `positions`, `error`, `attempts` |
+| `system.query.failed` | `subscription`, `position`, `event`, `key`, `error` |
 
-Their `_appended_by` is whoever ran the statement, except for `system.key.parked`, which is by `switchboard`.
+`system.query.failed` means that a subscription skipped the event at `position`, of the type `event`, because its query [failed on it](sql/subscriptions.md#events-the-query-fails-on). `key` is NULL if the `WHERE` or `PARTITION BY` failed. If it fails on a `system.query.failed` event itself, that's skipped without another.
+
+`_appended_by` is whoever ran the statement, except for `system.key.parked` and `system.query.failed`, which are by `switchboard`.
 
 There's no event for a delivery that worked, or for a key that was resumed. `system.keys` has the current state.

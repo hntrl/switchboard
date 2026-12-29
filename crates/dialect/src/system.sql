@@ -70,6 +70,11 @@ CREATE EVENT system.key.parked VERSION 1 (
   error TEXT, attempts INT
 ) DESCRIPTION 'A subscription''s key used up its attempts. `positions` are the events it stopped at.';
 
+CREATE EVENT system.query.failed VERSION 1 (
+  subscription TEXT NOT NULL, position BIGINT NOT NULL, event TEXT NOT NULL,
+  key TEXT, error TEXT NOT NULL
+) DESCRIPTION 'A subscription''s query failed on the event at `position`, so it was skipped. `key` is NULL if it failed before there was one.';
+
 CREATE EVENT system.projection.created VERSION 1 (
   name TEXT NOT NULL, version INT NOT NULL, definition TEXT NOT NULL
 ) DESCRIPTION 'A projection was created. `definition` is its CREATE PROJECTION statement.';

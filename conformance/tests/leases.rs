@@ -37,14 +37,16 @@ const MAX_ATTEMPTS: i64 = 3;
 const DRAIN: Duration = Duration::from_secs(30);
 
 const SETUP: &str = "
-CREATE EVENT job.queued VERSION 1 (k TEXT, wanted BOOLEAN NOT NULL, poison BOOLEAN NOT NULL);
+CREATE EVENT job.queued VERSION 1 (
+  k TEXT, wanted BOOLEAN NOT NULL, poison BOOLEAN NOT NULL, w INT NOT NULL, s INT NOT NULL
+);
 CREATE TARGET TYPE worker VERSION 1;
 CREATE TARGET pool TYPE worker;
-CREATE SUBSCRIPTION each AS SELECT * FROM job.queued WHERE wanted
+CREATE SUBSCRIPTION each AS SELECT *, 1 / s AS one FROM job.queued WHERE wanted AND 1 / w = 1
   PARTITION BY k MAX ATTEMPTS 3 DELIVER TO pool;
-CREATE SUBSCRIPTION bursts AS SELECT * FROM job.queued WHERE wanted
+CREATE SUBSCRIPTION bursts AS SELECT *, 1 / s AS one FROM job.queued WHERE wanted AND 1 / w = 1
   PARTITION BY k COALESCE AFTER 1 SECOND MAX ATTEMPTS 3 DELIVER TO pool;
-INSERT INTO job.queued (_id, k, wanted, poison) VALUES ('first', 'a', TRUE, FALSE);
+INSERT INTO job.queued (_id, k, wanted, poison, w, s) VALUES ('first', 'a', TRUE, FALSE, 1, 1);
 ";
 /// Made by a run of `each` on key `a`, so what it delivers has that key too.
 const SHARES: &str = "CREATE SUBSCRIPTION shares AS SELECT * FROM job.queued
@@ -151,8 +153,8 @@ async fn case(seed: u64) -> Result<(), String> {
         writer.await.expect("a writer finishes");
     }
     // Matches again everything that's waiting, and comes to the same.
-    let alter = "ALTER SUBSCRIPTION each AS SELECT * FROM job.queued WHERE wanted AND TRUE \
-                 PARTITION BY k MAX ATTEMPTS 3 DELIVER TO pool";
+    let alter = "ALTER SUBSCRIPTION each AS SELECT *, 1 / s AS one FROM job.queued \
+                 WHERE wanted AND 1 / w = 1 AND TRUE PARTITION BY k MAX ATTEMPTS 3 DELIVER TO pool";
     world.insist("setup", alter).await;
     sleep(Duration::from_millis(300)).await;
     world.calm.cancel();
@@ -243,11 +245,16 @@ async fn write(world: Arc<World>, n: u64, mut rng: Rng) {
     let caller = format!("writer-{n}");
     for id in 0..EVENTS_EACH {
         let key = rng.choice(["'a'", "'b'", "'c'", "'d'", "'e'", "NULL"]);
+        // The WHERE fails on a `w` of 0, and the SELECT on an `s` of 0.
+        let (wanted, poison, w, s) = match rng.u32(..100) {
+            0..5 => (true, false, 0, 1),
+            5..10 => (true, false, 1, 0),
+            _ => (rng.u32(..100) < 85, rng.u32(..100) < 4, 1, 1),
+        };
         let text = format!(
-            "INSERT INTO job.queued (_id, k, wanted, poison) VALUES ('{id}', {}, {}, {})",
+            "INSERT INTO job.queued (_id, k, wanted, poison, w, s) \
+             VALUES ('{id}', {}, {wanted}, {poison}, {w}, {s})",
             key.expect("not empty"),
-            rng.u32(..100) < 85,
-            rng.u32(..100) < 4,
         );
         // Cut off, so whether it was appended is unknown until it's sent again.
         if rng.u32(..100) < 15 {
@@ -435,6 +442,9 @@ async fn check(world: &World) -> Result<(), String> {
                 _ if subscription == "shares" => continue,
                 key => key.unwrap_or_default(),
             };
+            if subscription != "shares" && (event["w"] == 0 || event["s"] == 0) {
+                continue;
+            }
             let queue = queued.entry(key.to_owned()).or_default();
             queue.push((position(event), event["poison"] == true));
         }
@@ -449,8 +459,41 @@ async fn check(world: &World) -> Result<(), String> {
     }
     match lanes.keys().next() {
         Some(key) => Err(format!("{key:?} has no events")),
-        None => check_parked(world).await,
+        None => {
+            check_failed(world, &events).await?;
+            check_parked(world).await
+        }
     }
+}
+
+/// Checks that each event a query fails on was recorded once for each subscription.
+async fn check_failed(world: &World, events: &[Value]) -> Result<(), String> {
+    let mut expected = Vec::new();
+    for subscription in ["each", "bursts"] {
+        for event in events {
+            let key = match (event["w"].as_i64(), event["s"].as_i64()) {
+                (Some(0), _) => Value::Null,
+                (_, Some(0)) => json!(event["k"].as_str().unwrap_or_default()),
+                _ => continue,
+            };
+            expected.push((position(event), subscription, key.to_string()));
+        }
+    }
+    let failed = world.rows("SELECT * FROM system.query.failed").await;
+    let mut actual: Vec<_> = failed
+        .iter()
+        .map(|failed| {
+            let at = failed["position"].as_i64().expect("a position");
+            let name = failed["subscription"].as_str().expect("a name");
+            (at, name, failed["key"].to_string())
+        })
+        .collect();
+    expected.sort();
+    actual.sort();
+    if expected != actual {
+        return Err(format!("failed on {actual:?}, not {expected:?}"));
+    }
+    Ok(())
 }
 
 /// Checks that nobody got a key while someone else held it.

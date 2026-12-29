@@ -1,6 +1,7 @@
 //! Leases: a key goes to one worker at a time, until it acks or its lease ends.
 //!
-//! Nothing here writes to the log except parking a key.
+//! Nothing here writes to the log except parking a key, and skipping an event that the
+//! subscription's query fails on.
 
 use std::time::Duration;
 
@@ -10,17 +11,15 @@ use serde_json::{Map, Value, json};
 use switchboard_compiler as compiler;
 use switchboard_dialect::ast::Run;
 use switchboard_dialect::bound;
+use switchboard_dialect::catalog::Subscription;
 use tokio_postgres::types::ToSql;
 
 use crate::error::{Error, Result};
 use crate::events::{NewEvent, Writer};
 use crate::statements::{self, MAX_ROWS};
-use crate::{Store, subscriptions};
+use crate::{LAYER, Store, subscriptions};
 
 const PARKED: &str = "system.key.parked";
-
-/// Who appends a [`PARKED`] event.
-const LAYER: &str = "switchboard";
 
 /// How long after its last call a worker is forgotten. `system.targets` counts one as online
 /// for less.
@@ -76,13 +75,40 @@ impl Store {
     ) -> Result<Vec<Lease>> {
         self.expire().await?;
         let mut client = self.connection().await?;
-        let tx = client.transaction().await?;
-        let problem = self.route(&tx, subscription).await?;
+        loop {
+            let tx = client.transaction().await?;
+            if !self.route(&tx, subscription).await? {
+                tx.rollback().await?;
+                self.route_past(&mut client, subscription).await?;
+                continue;
+            }
+            let leased = self.lease(&tx, worker, subscription, limit, duration);
+            let (leases, failing) = leased.await?;
+            if failing.is_empty() {
+                tx.commit().await?;
+                return Ok(leases);
+            }
+            tx.rollback().await?;
+            let writer = Writer::begin(client.transaction().await?, LAYER).await?;
+            self.skip_failing(writer, subscription, &failing).await?;
+        }
+    }
+
+    /// Leases what [`Self::take`] does, once its events are queued. Also returns the keys whose
+    /// next delivery has an event that the query fails on.
+    async fn lease(
+        &self,
+        tx: &Transaction<'_>,
+        worker: &str,
+        subscription: &str,
+        limit: u32,
+        duration: Duration,
+    ) -> Result<(Vec<Lease>, Vec<String>)> {
         // Read once its row is held, so an ALTER can't come between it and the queue.
-        let definition = subscriptions::subscription(&self.catalog, &tx, subscription).await?;
-        let folded = self.catalog.current(&tx).await?;
+        let definition = subscriptions::subscription(&self.catalog, tx, subscription).await?;
+        let folded = self.catalog.current(tx).await?;
         let bound = definition.bind(&folded.catalog)?;
-        saw(&tx, worker, &definition.deliver_to).await?;
+        saw(tx, worker, &definition.deliver_to).await?;
         let quiet = definition.coalesce_after.map(f64::from);
         let taken = tx
             .query(
@@ -106,8 +132,8 @@ impl Store {
                 ],
             )
             .await?;
-        let batch = if quiet.is_some() { MAX_ROWS } else { 1 };
         let mut leases = Vec::with_capacity(taken.len());
+        let mut failing = Vec::new();
         for row in taken {
             let attempts: i32 = row.get(3);
             let lease = Lease {
@@ -121,25 +147,21 @@ impl Store {
                 positions: Vec::new(),
                 events: Vec::new(),
             };
-            let sql = "SELECT position FROM subscription_events \
-                       WHERE subscription = $1 AND key = $2 ORDER BY position LIMIT $3";
-            let waiting = tx
-                .query(sql, &[&subscription, &lease.key, &batch.cast_signed()])
-                .await?;
-            let positions: Vec<i64> = waiting.iter().map(|row| row.get(0)).collect();
+            let positions = next_batch(tx, &definition, &lease.key).await?;
             let sql = "UPDATE subscription_keys SET leased_through = $2 WHERE lease = $1";
             tx.execute(sql, &[&lease.id, &positions.last()]).await?;
-            let delivered = deliver(&tx, &bound, &positions).await?;
-            let delivered = delivered.and_then(|(events, values)| {
-                let mut set = definition.options.clone();
-                set.extend(values);
-                let options = folded
-                    .catalog
-                    .delivery_options(&definition.deliver_to, &set)?;
-                Ok((events, set, options))
-            });
-            match delivered {
-                Ok((events, set, options)) => {
+            let (events, values) = match deliver(tx, &bound, &positions).await? {
+                Ok(delivered) => delivered,
+                Err(_) => {
+                    failing.push(lease.key);
+                    continue;
+                }
+            };
+            let mut set = definition.options.clone();
+            set.extend(values);
+            let catalog = &folded.catalog;
+            match catalog.delivery_options(&definition.deliver_to, &set) {
+                Ok(options) => {
                     let sql = "UPDATE subscription_keys SET options = $2 WHERE lease = $1";
                     tx.execute(sql, &[&lease.id, &Value::Object(set)]).await?;
                     leases.push(Lease {
@@ -149,18 +171,59 @@ impl Store {
                         ..lease
                     });
                 }
-                // It's about this key's own events, so only this key stops.
-                Err(problem) => fail(&tx, &lease.id, &problem).await?,
+                // The query works, and an ALTER of the target or its type may help.
+                Err(problem) => fail(tx, &lease.id, &problem).await?,
             }
         }
-        tx.commit().await?;
-        // Keys that were ready before the subscription got stuck still go out.
-        match problem {
-            Some(problem) if leases.is_empty() => Err(Error::rejected(format!(
-                "the subscription's query fails on an event: {problem}"
-            ))),
-            _ => Ok(leases),
+        Ok((leases, failing))
+    }
+
+    /// Takes the events that the query fails on out of the next delivery of each of `keys`.
+    async fn skip_failing(
+        &self,
+        mut writer: Writer<'_>,
+        subscription: &str,
+        keys: &[String],
+    ) -> Result<()> {
+        // They may have been queued in the transaction that met them, which is undone.
+        self.route_all(&mut writer, subscription).await?;
+        let folded = self.catalog.current(&writer.tx).await?;
+        let definition = folded.catalog.subscription(&subscription.into())?;
+        let bound = definition.bind(&folded.catalog)?;
+        for key in keys {
+            // Someone else may have been here since.
+            let sql = "SELECT FROM subscription_keys \
+                       WHERE subscription = $1 AND key = $2 AND lease IS NULL FOR UPDATE";
+            let free = writer.tx.query_opt(sql, &[&subscription, key]).await?;
+            if free.is_none() {
+                continue;
+            }
+            let positions = next_batch(&writer.tx, definition, key).await?;
+            let mut parts = vec![&positions[..]];
+            while let Some(part) = parts.pop() {
+                let Err(problem) = deliver(&writer.tx, &bound, part).await? else {
+                    continue;
+                };
+                let [position] = part else {
+                    let (first, rest) = part.split_at(part.len() / 2);
+                    parts.extend([rest, first]);
+                    continue;
+                };
+                let sql = "DELETE FROM subscription_events \
+                           WHERE subscription = $1 AND key = $2 AND position = $3";
+                let event: &[&(dyn ToSql + Sync)] = &[&subscription, key, position];
+                writer.tx.execute(sql, event).await?;
+                let sql = "UPDATE subscription_keys SET position = next, attempts = 0, \
+                           error = NULL, next = (SELECT min(position) FROM subscription_events \
+                           WHERE subscription = $1 AND key = $2) \
+                           WHERE subscription = $1 AND key = $2 AND next = $3";
+                writer.tx.execute(sql, event).await?;
+                let key = Some(key.as_str());
+                subscriptions::record_failure(&mut writer, subscription, key, *position, &problem)
+                    .await?;
+            }
         }
+        self.commit(writer).await
     }
 
     /// The run that `token` was given to, until its lease ends or, once that's acked, the run does.
@@ -353,6 +416,24 @@ impl Store {
     }
 }
 
+/// Where the events of a key's next delivery are.
+async fn next_batch(
+    tx: &Transaction<'_>,
+    subscription: &Subscription,
+    key: &str,
+) -> Result<Vec<i64>> {
+    let batch = match subscription.coalesce_after {
+        Some(_) => MAX_ROWS,
+        None => 1,
+    };
+    let sql = "SELECT position FROM subscription_events \
+               WHERE subscription = $1 AND key = $2 ORDER BY position LIMIT $3";
+    let waiting = tx
+        .query(sql, &[&subscription.name, &key, &batch.cast_signed()])
+        .await?;
+    Ok(waiting.iter().map(|row| row.get(0)).collect())
+}
+
 /// What `subscription` selects at `positions`, with the options that get their value
 /// there, or why it can't.
 async fn deliver(
@@ -373,7 +454,8 @@ async fn deliver(
             Ok(Ok((statements::rows(query, &found)?, options)))
         }
         Err(Error::Rejected(problem)) => {
-            tx.batch_execute("ROLLBACK TO SAVEPOINT deliver").await?;
+            tx.batch_execute("ROLLBACK TO SAVEPOINT deliver; RELEASE SAVEPOINT deliver")
+                .await?;
             Ok(Err(problem.message))
         }
         Err(error) => Err(error),

@@ -49,7 +49,7 @@ CREATE SUBSCRIPTION titles AS SELECT * FROM job.queued
 query TTTTTTTTTTT
 SHOW SUBSCRIPTIONS
 ----
-fix SELECT * FROM job.queued WHERE number > 1 ["repo"] PT5S 5 fixer {"prompt":"go"} {} NULL NULL NULL
+fix SELECT * FROM job.queued WHERE number > 1 ["repo"] PT5S 5 fixer {"prompt":"go"} {} NULL NULL
 
 query TT
 SELECT _event, data FROM log WHERE _position > 1

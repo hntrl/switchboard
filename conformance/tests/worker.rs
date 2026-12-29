@@ -1,5 +1,6 @@
 //! The worker protocol as a worker sees it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -308,23 +309,54 @@ async fn take_waits_for_work() {
 }
 
 #[tokio::test]
-async fn an_event_its_query_cant_select_stops_only_its_key() {
+async fn an_event_its_query_cant_select_is_skipped() {
     let service = service("swb_worker_poison", "").await;
-    let alter = "ALTER SUBSCRIPTION s AS SELECT k, 10 / n AS share FROM job.queued
-                 PARTITION BY k MAX ATTEMPTS 2 DELIVER TO pool";
-    service.sql(alter).await;
-    service.queue("a", 0).await;
-    service.queue("b", 5).await;
-    let mut taken = Vec::new();
-    for _ in 0..4 {
-        taken.extend(service.take(5, 0.0).await);
+    let alter = |clauses: &str| {
+        format!(
+            "ALTER SUBSCRIPTION s AS SELECT k, 10 / n AS share FROM job.queued
+             PARTITION BY k {clauses} DELIVER TO pool"
+        )
+    };
+    service.sql(&alter("")).await;
+    for (k, n) in [("a", 0), ("a", 5), ("b", 2), ("b", 0)] {
+        service.queue(k, n).await;
     }
-    let taken: Vec<_> = taken.iter().map(|lease| &lease["events"]).collect();
-    assert_eq!(taken, [&json!([{ "k": "b", "share": 2 }])]);
-    let parked = service
-        .sql("SELECT key, error FROM system.key.parked")
-        .await;
-    assert_eq!(parked, [json!({ "key": "a", "error": "division by zero" })]);
+    // Whoever gets there first skips it, and it's recorded once.
+    let takes = (0..8).map(|_| service.take(5, 0.0));
+    let taken = futures_util::future::join_all(takes).await.concat();
+    let mut events: Vec<_> = taken.iter().map(|lease| &lease["events"]).collect();
+    events.sort_by_key(|events| events.to_string());
+    let share = |k: &str, share: u32| json!([{ "k": k, "share": share }]);
+    assert_eq!(events, [&share("a", 2), &share("b", 5)]);
+    assert!(taken.iter().all(|lease| lease["attempt"] == 1), "{taken:?}");
+    let at = "SELECT _position FROM job.queued WHERE k = 'a' AND n = 0";
+    let at = service.sql(at).await[0]["_position"].clone();
+    let failed = "SELECT subscription, position, event, key, error FROM system.query.failed";
+    let row = json!({
+        "subscription": "s", "position": at, "event": "job.queued", "key": "a",
+        "error": "division by zero",
+    });
+    assert_eq!(service.sql(failed).await, [row]);
+    for lease in &taken {
+        service.on("subscriptions/ack", lease).await.expect("acks");
+    }
+
+    // The rest of a batch still goes out.
+    service.sql(&alter("COALESCE AFTER 1 SECOND")).await;
+    for n in [1, 0, 2, 0] {
+        service.queue("c", n).await;
+    }
+    let taken = service.take(5, 5.0).await;
+    let batch = json!([{ "k": "c", "share": 10 }, { "k": "c", "share": 5 }]);
+    let taken: BTreeMap<_, _> = taken
+        .iter()
+        .map(|lease| (lease["key"].as_str().expect("text"), &lease["events"]))
+        .collect();
+    assert_eq!(taken["c"], &batch);
+    let count = "SELECT key, count(*) AS n FROM system.query.failed GROUP BY key";
+    let counts =
+        ["a", "b", "c"].map(|key| json!({ "key": key, "n": if key == "c" { 2 } else { 1 } }));
+    assert_eq!(service.sql(count).await, counts);
 }
 
 #[tokio::test]

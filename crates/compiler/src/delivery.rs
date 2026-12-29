@@ -35,6 +35,15 @@ pub fn reroute(subscription: &Subscription) -> String {
     )
 }
 
+/// One row if `subscription` reads the event at `$1`, whether or not it matches.
+pub fn reads_event(subscription: &Subscription) -> String {
+    let read = Reads::only("e._position = $1::int8");
+    format!(
+        "SELECT FROM ({}) AS e",
+        relation(&subscription.query.relation, &read)
+    )
+}
+
 fn matched(subscription: &Subscription) -> String {
     let query = &subscription.query;
     let filter = match &query.filter {
@@ -118,8 +127,9 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
              AS projections",
             known(view, rows)
         ),
-        View::Events => format!("SELECT {columns} FROM ({}) AS known", known(view, rows)),
-        View::TargetTypes => format!("SELECT {columns} FROM ({}) AS known", known(view, rows)),
+        View::Events | View::TargetTypes | View::Subscriptions => {
+            format!("SELECT {columns} FROM ({}) AS known", known(view, rows))
+        }
         View::Targets => format!(
             "SELECT {columns} FROM (SELECT *, (SELECT count(*) FROM workers \
              WHERE workers.target = known.name \
@@ -129,11 +139,6 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
              FROM ({}) AS known) AS targets",
             known(view, rows)
         ),
-        View::Subscriptions => format!(
-            "SELECT {columns} FROM (SELECT *, (SELECT error FROM subscriptions AS state \
-             WHERE state.name = known.name) AS error FROM ({}) AS known) AS subscriptions",
-            known(view, rows)
-        ),
     }
 }
 
@@ -141,7 +146,6 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
 fn known(view: View, rows: &[Vec<Const>]) -> String {
     let added = match view {
         View::Targets => 2,
-        View::Subscriptions => 1,
         View::Projections => 4,
         _ => 0,
     };

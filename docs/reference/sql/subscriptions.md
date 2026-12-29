@@ -67,7 +67,15 @@ The types of the four workers here all have the option [`thread_id`](../../worke
 
 A key over 512 bytes is cut to its first 100 characters and a hash.
 
-If the `WHERE` or `PARTITION BY` fails on an event, such as a cast of text that isn't a number, every key waits there. `system.subscriptions` has the `error`, and an `ALTER` that fixes the query gets it going.
+### Events the query fails on
+
+If the `SELECT`, `WHERE` or `PARTITION BY` fails on an event, such as a cast of text that isn't a number, that event is skipped. The others still go out, including the rest of its batch. Each one skipped is recorded as a [`system.query.failed`](../system-objects.md#events) event, with its position and the error:
+
+```sql title="What was skipped, and why?"
+SELECT subscription, position, event, key, error FROM system.query.failed;
+```
+
+An `ALTER` that fixes the query applies from then on. To deliver what was skipped before that, create another subscription with `FROM POSITION`.
 
 ## ALTER SUBSCRIPTION
 
