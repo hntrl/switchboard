@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-/// A durable event log for agents, behind one SQL interface.
+/// Build event-driven agents. For now, this reads the docs.
 #[derive(Parser)]
 #[command(name = "swb", version, arg_required_else_help = true)]
 struct Cli {

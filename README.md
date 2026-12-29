@@ -1,6 +1,8 @@
 # Switchboard
 
-A durable event log for agents, behind one SQL interface. Producers attach, subscriptions route keyed events to typed targets that workers serve by lease, and projections keep durable state.
+Build event-driven agents. A check fails and Codex starts on the fix. Codex pushes and Claude starts the review. Each can look up what happened before.
+
+Underneath is one ordered log with one SQL interface. Producers attach, subscriptions route keyed events to typed targets that workers serve by lease, and projections keep durable state.
 
 ```sh
 cargo xtask db                       # local Postgres; export the URL it prints

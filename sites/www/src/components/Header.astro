@@ -2,19 +2,32 @@
 import { GITHUB, siteUrl } from "../lib/links.ts";
 import Logo from "./Logo.astro";
 import Search from "./Search.astro";
+
+interface Props {
+  home?: boolean;
+}
+
+const { home = false } = Astro.props;
 ---
 
-<header class="sticky top-0 z-20 border-b border-line bg-white">
-  <div class="mx-auto flex h-14 max-w-[90rem] items-center gap-6 px-5 lg:px-8">
+<header
+  class:list={["sticky top-0 z-20 border-b", home ? "border-ink bg-paper" : "border-line bg-white"]}
+>
+  <div
+    class:list={[
+      "mx-auto flex h-14 items-center gap-4 px-5 sm:gap-6 lg:px-8",
+      home ? "max-w-[72rem]" : "max-w-[90rem]",
+    ]}
+  >
     <a href={siteUrl("/")} class="flex" aria-label="Switchboard home">
       <Logo />
     </a>
-    <nav class="ml-auto flex items-center gap-5 text-[0.9375rem]">
+    <nav class="ml-auto flex items-center gap-4 text-[0.9375rem] sm:gap-5">
       <Search />
       <a href={siteUrl("/docs/")} class="hover:text-red">
         Docs
       </a>
-      <a href={GITHUB} class="hover:text-red">
+      <a href={GITHUB} class="hover:text-red max-[22rem]:hidden">
         GitHub
       </a>
     </nav>

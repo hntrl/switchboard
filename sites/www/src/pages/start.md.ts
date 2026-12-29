@@ -11,7 +11,7 @@ export const GET: APIRoute = async () => {
   });
   return new Response(`# Start with Switchboard
 
-You're helping someone set up Switchboard, a durable event log for agents behind one SQL interface. The source is at ${GITHUB}.
+You're helping someone set up Switchboard, which is for building event-driven agents. It starts the right agent when something happens, and lets agents look up what happened before. Everything goes through one SQL tool. The source is at ${GITHUB}.
 
 1. Read [Getting started](${markdownUrl("guide/getting-started")}) and follow it: run the server, then connect this client to it.
 2. Read the server's MCP instructions, or skills/switchboard/SKILL.md in the source, before you write any SQL. The dialect looks like Postgres, but it's a small language of its own.

@@ -1,0 +1,106 @@
+---
+/** The gradient behind the hero, and the events that move along it. Without JavaScript it's a still image. */
+import { siteUrl } from "../lib/links.ts";
+import { tall, wide } from "../lib/strands.ts";
+---
+
+<div class="strands" aria-hidden="true">
+  <picture>
+    <source
+      media="(min-width: 48rem)"
+      srcset={siteUrl("/art/wide.svg")}
+      width={wide.width}
+      height={wide.height}
+    />
+    <img src={siteUrl("/art/tall.svg")} width={tall.width} height={tall.height} alt="" />
+  </picture>
+  <canvas></canvas>
+</div>
+
+<style>
+  /* The art is centered on the page, so its lanes meet the board's columns at any width. */
+  .strands {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  img,
+  canvas {
+    position: absolute;
+    bottom: 0;
+    left: 50%;
+    max-width: none;
+    height: auto;
+    translate: -50% 0;
+  }
+  canvas {
+    image-rendering: pixelated;
+  }
+  @media (min-width: 48rem) and (max-width: 63.99rem) {
+    img,
+    canvas {
+      width: 1716px; /* 67%, as the columns are */
+    }
+  }
+</style>
+
+<script>
+  import { type Artboard, CELL, getStrands, tall, wide } from "../lib/strands.ts";
+
+  /** How long an event stays on one row, in milliseconds. */
+  const STEP = 90;
+
+  const canvas = document.querySelector<HTMLCanvasElement>(".strands canvas")!;
+  const context = canvas.getContext("2d")!;
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  const large = matchMedia("(min-width: 48rem)");
+
+  let board: Artboard;
+  let events: { x: (height: number) => number; row: number }[] = [];
+  let visible = false;
+  let timer = 0;
+
+  function draw() {
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    const rows = board.height / CELL.height;
+    for (const event of events) {
+      event.row = (event.row + 1) % (rows + 8);
+      // Each event has a short tail.
+      for (let behind = 0; behind < 3; behind += 1) {
+        const row = event.row - behind;
+        if (row < 0 || row >= rows) continue;
+        const column = Math.floor(event.x((row + 0.5) / rows) / CELL.width);
+        context.fillStyle = `rgb(255 250 240 / ${0.95 - behind * 0.35})`;
+        context.fillRect(column * CELL.width + 1, row * CELL.height + 1, 4, 10);
+      }
+    }
+  }
+
+  function update() {
+    clearInterval(timer);
+    if (still.matches) return context.clearRect(0, 0, canvas.width, canvas.height);
+    if (visible && !document.hidden) timer = window.setInterval(draw, STEP);
+  }
+
+  function setup() {
+    board = large.matches ? wide : tall;
+    canvas.width = board.width;
+    canvas.height = board.height;
+    const rows = board.height / CELL.height;
+    events = getStrands(board, large.matches ? 220 : 90).map(({ x, start }, index) => ({
+      x: (height) => (height < start ? -CELL.width : x(height)),
+      row: (index * 31) % Math.floor(rows + 8),
+    }));
+    update();
+  }
+
+  setup();
+  large.addEventListener("change", setup);
+  still.addEventListener("change", update);
+  document.addEventListener("visibilitychange", update);
+  new IntersectionObserver(([entry]) => {
+    visible = entry!.isIntersecting;
+    update();
+  }).observe(canvas);
+</script>

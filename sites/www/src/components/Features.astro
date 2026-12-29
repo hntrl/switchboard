@@ -1,0 +1,148 @@
+---
+/** What works today, with a link to the docs for each, and then every page of the docs. */
+import { pageUrl, siteUrl } from "../lib/links.ts";
+import { sections } from "../lib/navigation.ts";
+import Text from "./Text.astro";
+
+const lead = [
+  {
+    title: "Subscriptions",
+    text: "Say which events an agent gets and what to group them by. Each group keeps its own session and its own order, so one that's stuck doesn't hold up the rest.",
+    href: pageUrl("guide/subscriptions"),
+    art: "queues",
+  },
+  {
+    title: "Reading the past",
+    text: "Add `AS OF POSITION` to a query, and it answers as if nothing later had happened. That shows what an agent could have known when it made a decision.",
+    href: `${pageUrl("guide/projections")}#go-back-in-time`,
+    art: "past",
+  },
+];
+
+const features = [
+  {
+    title: "Events",
+    text: "Name what can happen and give it columns. When two agents record the same decision, `UNIQUE` refuses the second.",
+    href: pageUrl("guide/events"),
+  },
+  {
+    title: "SQL",
+    text: "People and agents share one tool, `run_statement`. It teaches its SQL to every client that connects.",
+    href: pageUrl("reference/sql/overview"),
+  },
+  {
+    title: "Targets and workers",
+    text: "A target is a checkout for Codex or Claude, or an assistant on LangGraph. Its worker can run on your laptop.",
+    href: pageUrl("workers/overview"),
+  },
+  {
+    title: "Your own worker",
+    text: "To run a different agent, write one function. The TypeScript and Python SDKs handle the leases and retries.",
+    href: pageUrl("workers/custom"),
+  },
+  {
+    title: "MCP servers",
+    text: "Attach a server that offers MCP Events, and what happens there is recorded here. You don't write a webhook handler.",
+    href: pageUrl("guide/mcp-servers"),
+  },
+  {
+    title: "Projections",
+    text: "Save a query, such as which pull requests are open, and read its result like a table. New events update it.",
+    href: pageUrl("guide/projections"),
+  },
+  {
+    title: "Waking the same session",
+    text: "An agent can finish its run and ask to be woken when someone comments. The comment goes to the session that did the work.",
+    href: `${pageUrl("guide/agent-runs")}#come-back-to-the-same-session`,
+  },
+  {
+    title: "Running it locally",
+    text: "Start one server on your machine and point Claude Code or Codex at it. Nothing outside can connect unless you change that.",
+    href: pageUrl("guide/getting-started"),
+  },
+];
+---
+
+<section class="mx-auto max-w-[72rem] px-5 py-20 lg:px-8 lg:py-28">
+  <h2 class="heading">What it can do today</h2>
+  <ul class="mt-8 grid gap-5 lg:mt-10 lg:grid-cols-2 lg:gap-6">
+    {lead.map(({ title, text, href, art }) => (
+      <li class="feature bg-paper">
+        <img
+          src={siteUrl(`/art/${art}.svg`)}
+          width="640"
+          height="208"
+          alt=""
+          loading="lazy"
+          class="w-full"
+        />
+        <div class="px-5 pt-5 pb-6 lg:px-6">
+          <h3 class="text-xl font-semibold">
+            <a {href}>{title}</a>
+          </h3>
+          <p class="mt-2 max-w-[32rem] leading-6.5">
+            <Text {text} />
+          </p>
+        </div>
+      </li>
+    ))}
+  </ul>
+  <ul class="mt-4 grid gap-x-6 sm:grid-cols-2 lg:mt-6 lg:grid-cols-4">
+    {features.map(({ title, text, href }, at) => (
+      <li
+        class:list={[
+          "feature border-t border-line py-5 lg:py-6",
+          at === 0 && "max-sm:border-t-0",
+          at < 2 && "sm:border-t-0",
+          at < 4 && "lg:border-t-0",
+        ]}
+      >
+        <h3 class="text-lg font-semibold">
+          <a {href}>{title}</a>
+        </h3>
+        <p class="mt-1.5 text-[0.9375rem] leading-6 text-soft">
+          <Text {text} />
+        </p>
+      </li>
+    ))}
+  </ul>
+
+  <nav aria-labelledby="docs" class="mt-14 border-t border-ink pt-8 lg:mt-20">
+    <h2 id="docs" class="heading">
+      Read the docs
+    </h2>
+    <div class="mt-7 columns-2 gap-6 lg:grid lg:grid-cols-4">
+      {sections.map(({ title, pages }) => (
+        <div class="mb-7 break-inside-avoid">
+          <h3 class="font-semibold">{title}</h3>
+          <ul class="mt-2">
+            {pages.map(({ id, label }) => (
+              <li>
+                <a href={pageUrl(id)} class="block py-1 text-[0.9375rem] hover:text-red">
+                  {label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  </nav>
+</section>
+
+<style>
+  .feature {
+    position: relative;
+  }
+  /* The whole card is the link. */
+  .feature a::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+  }
+  .feature:hover a {
+    color: var(--color-red);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+</style>
