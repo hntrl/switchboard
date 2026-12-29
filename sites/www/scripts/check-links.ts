@@ -1,22 +1,30 @@
-/** Checks every link inside the built site: its page exists, and so does its `#anchor`. */
+/** Checks every link inside the built site: it has the base, and its file and `#anchor` exist. */
 import { exit } from "node:process";
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+
+import { BASE } from "../src/lib/links.ts";
 
 const DIST = resolve("dist");
 
 const problems = new Set<string>();
 let checked = 0;
-for (const page of globSync("**/*.{html,md}", { cwd: DIST })) {
+for (const page of globSync("**/*.{html,md,css}", { cwd: DIST })) {
   const text = readFileSync(join(DIST, page), "utf8");
   // A Markdown link in a page's text isn't a link, and a fence can hold anything.
   const links = page.endsWith(".md")
     ? text.replace(/^```[\s\S]*?^```$/gm, "").matchAll(/\]\(([^)\s]+)\)/g)
-    : text.matchAll(/ (?:href|src)="([^"]+)"/g);
+    : page.endsWith(".css")
+      ? text.matchAll(/url\(["']?([^"')]+)/g)
+      : text.matchAll(/ (?:href|src)="([^"]+)"/g);
   for (const [, link = ""] of links) {
     if (/^[a-z]+:/.test(link)) continue;
-    const [path = "", anchor] = link.split("#");
-    if (path !== "" && !path.startsWith("/")) problems.add(`${page}: ${link} isn't from the root`);
+    const [url = "", anchor] = link.split("#");
+    if (url !== "" && !url.startsWith(`${BASE}/`)) {
+      problems.add(`${page}: ${link} doesn't start with ${BASE}/`);
+      continue;
+    }
+    const path = url.slice(BASE.length);
     const file = path === "" ? page : path.endsWith("/") ? `${path}index.html` : path;
     checked += 1;
     if (!existsSync(join(DIST, file))) problems.add(`${page}: ${link} doesn't exist`);

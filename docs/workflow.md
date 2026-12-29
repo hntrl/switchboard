@@ -49,11 +49,11 @@ Each test gets a server on its own fresh log. The Python packages are one uv wor
 
 ```sh
 pnpm --filter @switchboard/www install
-pnpm --filter @switchboard/www dev            # http://localhost:4321, reloads as docs/ changes
+pnpm --filter @switchboard/www dev            # http://localhost:4321/switchboard/, reloads as docs/ changes
 cargo xtask site                              # what the gate runs: format, lint, types, build, links
 ```
 
-sites/www publishes docs/spec.md and the pages in docs/guide, docs/reference, docs/workers and docs/cli. A new page is a Markdown file with a `title` and a `description`, plus a line in sites/www/src/lib/navigation.ts. Link to other files by relative path, so links work on GitHub too: the build points them at pages, or at GitHub for files that aren't published.
+sites/www publishes docs/spec.md and the pages in docs/guide, docs/reference, docs/workers and docs/cli. A new page is a Markdown file with a `title` and a `description`, plus a line in sites/www/src/lib/navigation.ts. Link to other files by relative path, so links work on GitHub too: the build points them at pages, or at GitHub for files that aren't published. In a component, `siteUrl` in sites/www/src/lib/links.ts adds the path the site is served under. Each push to main deploys it to https://hntrl.github.io/switchboard/.
 
 A page's `sql` blocks run in order on a fresh log, with the workers' target types already there. A fence can have a title (`sql title="…"`), and `sql error` marks a statement that must not parse.
 
