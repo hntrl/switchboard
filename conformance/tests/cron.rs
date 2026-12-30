@@ -123,7 +123,7 @@ async fn a_schedule_ticks_once_for_each_time() {
     }
     let sql = "SELECT schedule, scheduled_at, _occurred_at, _appended_by \
                FROM system.cron.ticked WHERE time_zone = 'UTC' AND schedule = '0 0 * * *'";
-    let at = format!("{:.6}", midnight(2));
+    let at = midnight(2).strftime("%Y-%m-%d %H:%M:%S+00").to_string();
     let tick = json!({
         "schedule": "0 0 * * *",
         "scheduled_at": at,
