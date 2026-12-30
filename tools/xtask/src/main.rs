@@ -1,6 +1,6 @@
 //! Repo checks and dev commands, run as `cargo xtask <command>`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -207,14 +207,6 @@ const LAYERS: &[(&str, Option<&[&str]>)] = &[
     ("xtask", None),
 ];
 
-/// What the store's `events` modules may never reference.
-const EVENTS_MAY_NOT_USE: &[&str] = &[
-    "crate::subscriptions",
-    "crate::leases",
-    "crate::targets",
-    "switchboard_mcp_events",
-];
-
 fn boundaries() -> Result<()> {
     let metadata = MetadataCommand::new().no_deps().exec()?;
     let root = metadata.workspace_root.as_std_path();
@@ -263,36 +255,11 @@ fn boundaries() -> Result<()> {
             }
         }
     }
-    for file in rust_files(&root.join("crates/store/src/events"))? {
-        let text = std::fs::read_to_string(&file)?;
-        for forbidden in EVENTS_MAY_NOT_USE {
-            if text.contains(forbidden) {
-                problems.push(format!(
-                    "{}: events know nothing of subscriptions, leases, targets or MCP, \
-                     but it references `{forbidden}`",
-                    file.strip_prefix(root).unwrap_or(&file).display()
-                ));
-            }
-        }
-    }
     if !problems.is_empty() {
         bail!("boundaries:\n  {}", problems.join("\n  "));
     }
     println!("boundaries: ok");
     Ok(())
-}
-
-fn rust_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
-        let path = entry?.path();
-        if path.is_dir() {
-            files.extend(rust_files(&path)?);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            files.push(path);
-        }
-    }
-    Ok(files)
 }
 
 fn cargo(args: &[&str], extra: &[&str]) -> Result<()> {

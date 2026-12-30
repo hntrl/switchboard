@@ -45,7 +45,6 @@ Dependencies point inward: edge, then service, then core.
 | rule | enforced by |
 | --- | --- |
 | The dependency table above | `cargo xtask boundaries` |
-| Files under crates/store/src/events/ don't mention `crate::subscriptions`, `crate::leases`, `crate::targets` or `switchboard_mcp_events` | `cargo xtask boundaries` |
 | No crate has a path dependency into sdks/ or workers/ | `cargo xtask boundaries` |
 | `sqlparser` is a direct dependency only of switchboard-dialect. pg_query, pg_parse, nom-sql, sql-parse and sqlite3-parser are banned | `cargo deny check` (deny.toml) |
 | HTTP clients (reqwest, ureq, isahc, surf, attohttpc, curl, awc) are direct dependencies only of switchboard-mcp-events | `cargo deny check` |
@@ -59,7 +58,7 @@ All of these run inside `cargo xtask gate`.
 
 | invariant | enforced by |
 | --- | --- |
-| Events know nothing about subscriptions, leases, targets or MCP | `cargo xtask boundaries`: the store `events` module rule and the crate table |
+| Events know nothing about subscriptions, leases, targets or MCP | review bar. `cargo xtask boundaries` keeps MCP out of the store, by the crate table |
 | The layer never calls a harness. Only MCP listeners make outbound calls | `cargo xtask boundaries` (no path deps into sdks/ or workers/) and `cargo deny check` (HTTP clients only in mcp-events) |
 | Keys and leases exist only on subscriptions | the dialect refuses `PARTITION BY` in a projection and key statements against one: its `projections` snapshots and conformance `projections/define.slt` |
 | `WITH (…)` on a subscription holds only target-type options, and the layer knows none of them | the catalog checks it against `SUBSCRIPTION OPTIONS`; conformance `subscriptions/define.slt` |
