@@ -86,9 +86,10 @@ test("it follows the catalog", async (t) => {
   };
   const next = () => until(() => delivered.shift());
   const reads = watchReads(layer);
+  // Before the worker, or its read for one of these could pass for the next one's.
+  await layer.runStatement(subscribe("s", "box", "WITH (command = 'ls')"));
+  await layer.runStatement(subscribe("elsewhere", "other"));
   await serving(layer, deliver, { targets: ["box"] }, async () => {
-    await layer.runStatement(subscribe("s", "box", "WITH (command = 'ls')"));
-    await layer.runStatement(subscribe("elsewhere", "other"));
     await queue(layer, "a", 1);
     assert.deepEqual(await next(), ["s", "ls", "/a", 1]);
 

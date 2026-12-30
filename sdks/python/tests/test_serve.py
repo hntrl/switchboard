@@ -148,9 +148,10 @@ async def test_it_follows_the_catalog(layer: Switchboard, monkeypatch: pytest.Mo
     async def next_delivery() -> Any:
         return await until(lambda: asyncio.sleep(0, delivered and delivered.pop(0)))
 
+    # Before the worker, or its read for one of these could pass for the next one's.
+    await layer.run_statement(subscribe("s", clauses="WITH (command = 'ls')"))
+    await layer.run_statement(subscribe("elsewhere", target="other"))
     async with serving(layer, deliver, targets=["box"]):
-        await layer.run_statement(subscribe("s", clauses="WITH (command = 'ls')"))
-        await layer.run_statement(subscribe("elsewhere", target="other"))
         await queue(layer, "a", 1)
         assert await next_delivery() == ("s", "ls", "/a", [{"k": "a", "n": 1}])
 
