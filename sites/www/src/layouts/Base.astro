@@ -40,7 +40,7 @@ const { title, description, markdown, home = false, section } = Astro.props;
     <link rel="icon" type="image/svg+xml" href={siteUrl("/favicon.svg")} />
     {markdown && <link rel="alternate" type="text/markdown" href={markdown} />}
   </head>
-  <body>
+  <body class={home ? "bg-paper" : "bg-white"}>
     <a
       href="#main"
       class="absolute -top-20 left-4 z-30 rounded-xs bg-ink px-4 py-2 text-white focus:top-2"
