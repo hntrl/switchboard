@@ -84,7 +84,7 @@ All of these run inside `cargo xtask gate`.
 | A run that lost its key can't go on writing as if it had it | each call with a lease's token checks the lease, or after an ack the run, before it runs anything; the conformance `worker` test |
 | A worker acks once its harness has accepted a run, and never before | `deliver` acks explicitly, and ending without that is a failed attempt: the tests of both SDKs, and each worker's contract test |
 | One canonical thing: one parser, one catalog, one insert path | now: `cargo deny check` keeps sqlparser in the dialect, bans other parsers and keeps the Postgres driver in store and conformance. Workers using the SDK, never Postgres, is a review-bar rule: workers aren't in the Cargo workspace |
-| Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md, SKILL.md and the site's pages, with a ratchet for pending blocks of the first two. The conformance `docs` test then runs each one that parses |
+| Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md, SKILL.md and the site's pages. The conformance `docs` test then runs each one that parses |
 | Harness concepts (threads, sessions) live only in workers/ and sdks/ | review bar. Not tool-enforced yet |
 | Pre-alpha, zero back-compat | review bar: no migration shims. Dev databases are dropped and recreated |
 
