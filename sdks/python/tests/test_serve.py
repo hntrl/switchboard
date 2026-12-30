@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -58,6 +59,68 @@ async def layer(url: str) -> AsyncIterator[Switchboard]:
         yield layer
 
 
+class Proxy:
+    """Stands between a client and the server at `url`, and cuts every connection until it's
+    mended."""
+
+    def __init__(self, url: str) -> None:
+        self.server = httpx.URL(url)
+        self.up = True
+        self.ends: set[asyncio.StreamWriter] = set()
+
+    async def connected(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if not self.up:
+            writer.close()
+            return
+        far_reader, far_writer = await asyncio.open_connection(self.server.host, self.server.port)
+        ends = {writer, far_writer}
+        self.ends |= ends
+
+        async def pipe(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
+            try:
+                while data := await source.read(65536):
+                    sink.write(data)
+            except ConnectionError:
+                pass
+            finally:
+                for end in ends:
+                    end.close()
+
+        await asyncio.gather(pipe(reader, far_writer), pipe(far_reader, writer))
+        self.ends -= ends
+
+    def cut(self) -> None:
+        self.up = False
+        for end in self.ends:
+            end.close()
+
+    def mend(self) -> None:
+        self.up = True
+
+
+@asynccontextmanager
+async def listening(connected: Any) -> AsyncIterator[str]:
+    """Serves connections with `connected`, at the URL it yields."""
+    server = await asyncio.start_server(connected, "127.0.0.1", 0)
+    try:
+        yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    finally:
+        server.close()
+
+
+def watch_statements(layer: Switchboard, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The statements that have run through `layer`, the worker's own too."""
+    run, ran = layer.run_statement, []
+
+    async def run_statement(sql: str) -> list[dict[str, Any]]:
+        results = await run(sql)
+        ran.append(sql)
+        return results
+
+    monkeypatch.setattr(layer, "run_statement", run_statement)
+    return ran
+
+
 async def queue(layer: Switchboard, k: str, n: int) -> None:
     await layer.run_statement(f"INSERT INTO job.queued (k, n) VALUES ('{k}', {n})")
 
@@ -67,8 +130,15 @@ async def key(layer: Switchboard, k: str = "a") -> dict[str, Any]:
     return rows[0] if rows else {}
 
 
-async def test_it_follows_the_catalog(layer: Switchboard) -> None:
+async def test_it_follows_the_catalog(layer: Switchboard, monkeypatch: pytest.MonkeyPatch) -> None:
     delivered: list[Any] = []
+    ran = watch_statements(layer, monkeypatch)
+
+    async def run_and_follow(sql: str) -> None:
+        """Runs `sql`, and returns once the worker has read the whole catalog again."""
+        ran.clear()
+        await layer.run_statement(sql)
+        await until(lambda: asyncio.sleep(0, any("FROM system.targets " in sql for sql in ran)))
 
     async def deliver(subscription: Subscription, lease: Delivery) -> None:
         about = (subscription.name, lease.options["command"])
@@ -84,17 +154,115 @@ async def test_it_follows_the_catalog(layer: Switchboard) -> None:
         await queue(layer, "a", 1)
         assert await next_delivery() == ("s", "ls", "/a", [{"k": "a", "n": 1}])
 
-        await layer.run_statement("ALTER TARGET box OPTIONS (path = '/c')")
-        await asyncio.sleep(1.5)
+        await run_and_follow("ALTER TARGET box OPTIONS (path = '/c')")
         await queue(layer, "a", 2)
         assert await next_delivery() == ("s", "ls", "/c", [{"k": "a", "n": 2}])
 
-        await layer.run_statement("DROP SUBSCRIPTION s")
-        await asyncio.sleep(1.5)
+        await run_and_follow("DROP SUBSCRIPTION s")
         await layer.run_statement(subscribe("again"))
         await queue(layer, "a", 3)
         assert await next_delivery() == ("again", None, "/c", [{"k": "a", "n": 3}])
     assert delivered == []
+
+
+async def test_it_follows_the_catalog_after_its_streams_are_cut_and_asks_for_nothing_between(
+    layer: Switchboard, url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    delivered: list[Any] = []
+
+    async def deliver(subscription: Subscription, lease: Delivery) -> None:
+        delivered.append((subscription.name, lease.events[0]["n"]))
+        await lease.ack()
+
+    async def next_delivery() -> Any:
+        return await until(lambda: asyncio.sleep(0, delivered and delivered.pop(0)))
+
+    proxy = Proxy(url)
+    async with listening(proxy.connected) as proxied, Switchboard(proxied) as worker:
+        ran = watch_statements(worker, monkeypatch)
+
+        async def idle() -> None:
+            """Waits until the worker has gone quiet, and checks that it stays so."""
+            before = -1
+            while before != len(ran):
+                before = len(ran)
+                await asyncio.sleep(1)
+            await asyncio.sleep(2.5)
+            assert len(ran) == before, "an idle worker doesn't read the catalog"
+
+        async with serving(worker, deliver, targets=["box"]):
+            await layer.run_statement(subscribe("s"))
+            await queue(layer, "a", 1)
+            assert await next_delivery() == ("s", 1)
+            await idle()
+
+            proxy.cut()
+            await layer.run_statement(subscribe("missed"))
+            await layer.run_statement("DROP SUBSCRIPTION s")
+            proxy.mend()
+            await queue(layer, "a", 2)
+            assert await next_delivery() == ("missed", 2)
+            await idle()
+
+            # It's another target's from here on, and then this one's again.
+            elsewhere = subscribe("missed", target="other").replace("CREATE", "ALTER")
+            await layer.run_statement(elsewhere)
+            await idle()
+            await queue(layer, "a", 3)
+            await asyncio.sleep(0.5)
+            assert delivered == []
+            await layer.run_statement(subscribe("missed").replace("CREATE", "ALTER"))
+            assert await next_delivery() == ("missed", 3)
+
+            await layer.run_statement("DROP SUBSCRIPTION missed")
+            await layer.run_statement(subscribe("again"))
+            await queue(layer, "a", 4)
+            assert await next_delivery() == ("again", 4)
+    assert delivered == []
+
+
+async def test_streams_that_miss_three_heartbeats_are_opened_again_and_the_catalog_is_read() -> (
+    None
+):
+    streamed: list[str] = []
+    reads: list[int] = []
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while head := await reader.readuntil(b"\r\n\r\n"):
+                lines = head.decode().split("\r\n")[1:-2]
+                headers = {name.lower(): value for name, value in (x.split(": ") for x in lines)}
+                body = await reader.readexactly(int(headers["content-length"]))
+                request = json.loads(body)
+                if request["method"] == "events/stream":
+                    assert headers["mcp-name"] == request["params"]["name"]
+                    streamed.append(headers["mcp-name"])
+                    active = {
+                        "method": "notifications/events/active",
+                        "params": {"heartbeatMs": 100},
+                    }
+                    writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+                    writer.write(b"data: " + json.dumps(active).encode() + b"\n\n")
+                    continue
+                if "FROM system.targets " in request["params"]["arguments"]["sql"]:
+                    reads.append(len(streamed))
+                content = {"results": [{"rows": [], "truncated": False}]}
+                result = {"isError": False, "structuredContent": content}
+                text = json.dumps({"result": result}).encode()
+                about = f"Content-Type: application/json\r\nContent-Length: {len(text)}"
+                writer.write(f"HTTP/1.1 200 OK\r\n{about}\r\n\r\n".encode() + text)
+        except asyncio.IncompleteReadError:
+            pass
+        finally:
+            writer.close()
+
+    async def deliver(_: Subscription, __: Delivery) -> None:
+        pass
+
+    async with listening(answer) as url, Switchboard(url) as layer, serving(layer, deliver):
+        await until(lambda: asyncio.sleep(0, len(reads) == 2))
+    # Every stream was open before each read.
+    assert (reads, len(set(streamed))) == ([6, 12], 6)
 
 
 async def test_a_subscription_never_gets_options_its_target_had_before_it(
