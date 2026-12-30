@@ -6,7 +6,7 @@ use std::sync::Arc;
 use deadpool_postgres::ClientWrapper;
 use jiff::Timestamp;
 use serde_json::{Map, Value};
-use switchboard_dialect::ast::Statement;
+use switchboard_dialect::ast::{Secret, Statement};
 use switchboard_dialect::bind;
 use switchboard_dialect::catalog::{Change, McpServer, Offer};
 
@@ -27,7 +27,15 @@ CREATE TABLE IF NOT EXISTS mcp_listeners (
   last_append timestamptz,
   last_gap timestamptz,
   status text NOT NULL,
-  error text
+  error text,
+  refresh_error text
+);
+
+-- The log and the catalog never hold these. A token is only for the URL it was given with.
+CREATE TABLE IF NOT EXISTS mcp_tokens (
+  server text PRIMARY KEY,
+  url text NOT NULL,
+  token text NOT NULL
 );
 ";
 
@@ -135,16 +143,61 @@ impl Store {
                     "INSERT INTO mcp_listeners (event, server, offered, since, status) \
                      VALUES ($1, $2, $3, $4, 'starting') \
                      ON CONFLICT (event) DO UPDATE \
-                     SET since = excluded.since, status = excluded.status, error = NULL",
+                     SET since = excluded.since, status = excluded.status, error = NULL, \
+                     refresh_error = NULL",
                     &[event, &server.name, offered, &position],
                 )
                 .await?;
+        }
+        if let Statement::AttachMcpServer {
+            token: Some(token), ..
+        } = statement
+        {
+            keep_token(&writer.tx, &server, token).await?;
         }
         Ok(Outcome::McpServer {
             server: server.name.clone(),
             events,
             position,
         })
+    }
+
+    /// Runs `statement`, which changes one of its server's settings.
+    pub(crate) async fn alter_server(
+        &self,
+        writer: &mut Writer<'_>,
+        statement: &Statement,
+    ) -> Result<Outcome> {
+        let folded = self.folded(&writer.tx).await?;
+        let change = folded.catalog.change(statement)?;
+        let Change::Attached(server) = &change else {
+            unreachable!("the statement is an ALTER");
+        };
+        let position = record(writer, statement, &change).await?;
+        if let Statement::SetMcpToken { token, .. } = statement {
+            keep_token(&writer.tx, server, token).await?;
+            // Its listeners start again, with the new token.
+            let sql = "UPDATE mcp_listeners SET since = $2, status = 'starting', error = NULL \
+                       WHERE server = $1";
+            writer.tx.execute(sql, &[&server.name, &position]).await?;
+        }
+        if !server.auto_refresh {
+            let sql = "UPDATE mcp_listeners SET refresh_error = NULL WHERE server = $1";
+            writer.tx.execute(sql, &[&server.name]).await?;
+        }
+        Ok(Outcome::McpServer {
+            server: server.name.clone(),
+            events: names(server),
+            position,
+        })
+    }
+
+    /// The token to send `server`, if it has one.
+    pub async fn token(&self, server: &McpServer) -> Result<Option<Secret>> {
+        let sql = "SELECT token FROM mcp_tokens WHERE server = $1 AND url = $2";
+        let client = self.connection().await?;
+        let row = client.query_opt(sql, &[&server.name, &server.url]).await?;
+        Ok(row.map(|row| Secret::new(row.get::<_, String>(0))))
     }
 
     pub(crate) async fn detach(
@@ -165,6 +218,8 @@ impl Store {
                 &[&server.name],
             )
             .await?;
+        let forget = "DELETE FROM mcp_tokens WHERE server = $1";
+        writer.tx.execute(forget, &[&server.name]).await?;
         Ok(Outcome::McpServer {
             server: server.name.clone(),
             events: names(server),
@@ -248,8 +303,7 @@ impl Store {
         status: Status,
         error: Option<&str>,
     ) -> Result<()> {
-        // Postgres text can't hold NUL, and the error quotes the server.
-        let error = error.map(|error| error.replace('\0', ""));
+        let error = self.quotable(&listener.server, error).await?;
         self.connection()
             .await?
             .execute(
@@ -259,6 +313,41 @@ impl Store {
             .await?;
         Ok(())
     }
+
+    /// Records whether the last automatic refresh of `server` failed.
+    pub async fn report_refresh(&self, server: &McpServer, error: Option<&str>) -> Result<()> {
+        let error = self.quotable(server, error).await?;
+        let sql = "UPDATE mcp_listeners SET refresh_error = $2 WHERE server = $1";
+        let client = self.connection().await?;
+        client.execute(sql, &[&server.name, &error]).await?;
+        Ok(())
+    }
+
+    /// `error`, which may quote `server`, without its token and without NUL, which Postgres
+    /// text can't hold.
+    async fn quotable(&self, server: &McpServer, error: Option<&str>) -> Result<Option<String>> {
+        let Some(error) = error else {
+            return Ok(None);
+        };
+        let error = error.replace('\0', "");
+        Ok(Some(match self.token(server).await? {
+            Some(token) => token.hide_in(&error),
+            None => error,
+        }))
+    }
+}
+
+async fn keep_token(
+    tx: &deadpool_postgres::Transaction<'_>,
+    server: &McpServer,
+    token: &Secret,
+) -> Result<()> {
+    let sql = "INSERT INTO mcp_tokens (server, url, token) VALUES ($1, $2, $3) \
+               ON CONFLICT (server) DO UPDATE SET url = excluded.url, token = excluded.token";
+    let token = token.reveal();
+    tx.execute(sql, &[&server.name, &server.url, &token])
+        .await?;
+    Ok(())
 }
 
 /// Moves the cursor to the end of `batch`. False if `listener` was replaced or detached.

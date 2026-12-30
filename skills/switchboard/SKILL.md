@@ -9,6 +9,9 @@ One log, written with `INSERT` and read with `SELECT`. It looks like Postgres bu
 language of its own: if it isn't here, it probably isn't supported, and the error says what
 to use instead.
 
+You can send several statements at once, separated by `;`. Each sees what the ones before it did.
+If one fails, none of them took effect, so fix it and send them all again.
+
 ## Write this / Not
 
 | Write this | Not | Why |
@@ -120,15 +123,19 @@ ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
 
 SELECT event, status, error FROM system.mcp_servers WHERE server = 'pagerduty';
 SELECT * FROM pagerduty.incident.triggered;
+```
 
+```sql
 ALTER MCP SERVER pagerduty REFRESH;
 DETACH MCP SERVER pagerduty;
 ```
 
 - Without `LISTEN` it takes every type. The arguments are the server's own filters.
 - Quote names that aren't lower case or have a hyphen: `LISTEN "clock-tick" ("everyNth" = 5)`.
-- `REFRESH` picks up new types and columns. `DETACH` keeps the history.
-- To change what it listens to, detach it and attach it again.
+- `REFRESH` picks up new types and columns, and `AUTO REFRESH ON` does so by itself. `DETACH` keeps the history.
+- `TOKEN '…'` at the end of `ATTACH`, or `ALTER MCP SERVER x TOKEN '…'`, sets a bearer token.
+  Nothing shows it again, but your transcript would: have a person run it.
+- To change what it listens to, detach it and attach it again, in two calls.
 
 ## Subscribe
 
@@ -211,7 +218,8 @@ SELECT branch, _sources FROM branches AS OF POSITION 1;
 
 - It covers the whole log, not only what comes after it.
 - It can be a moment behind. To see an event you just inserted, wait for its `_position`:
-  `SELECT … FROM branches WITH (MIN_POSITION = 1849302) WHERE …`.
+  `SELECT … FROM branches WITH (MIN_POSITION = 1849302) WHERE …`. Do that in the next call: one
+  that inserts reads projections as they were before it.
 - `_sources` are the positions each row came from: `SELECT * FROM log WHERE _position IN (…)`.
 - `WINDOW SESSION (30 MINUTES)` before `WHERE` splits each group where it went quiet that long,
   and `WINDOWSTART` is when each session began.

@@ -10,14 +10,16 @@ use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde_json::Value;
 use switchboard_dialect::Diagnostic;
-use switchboard_dialect::ast::{Name, Statement};
+use switchboard_dialect::ast::{Name, Secret, Statement};
 use switchboard_dialect::catalog::{McpServer, Offer};
 use switchboard_dialect::types::{Const, Type};
 use switchboard_store::{Arrival, Batch, Error, Failure, Listener, Offers, Outcome, Status, Store};
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinSet};
 
-use crate::client::{Client, Descriptor, Fault, Occurrence, Subscription, answer, present};
+use crate::client::{
+    Client, Descriptor, Fault, Messages, Occurrence, Subscription, answer, present,
+};
 use crate::rpc;
 use crate::schema;
 use crate::webhook::Receiver;
@@ -29,22 +31,37 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// How long a stream has to confirm its subscription.
 const CONFIRM: Duration = Duration::from_secs(30);
 
-/// What the service knows about MCP servers that the log mustn't hold.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Config {
-    /// The bearer token for each server, by its URL.
-    pub tokens: HashMap<String, String>,
     /// The `https` URL where MCP servers can reach this service, to receive webhooks.
     pub public_url: Option<String>,
+    /// How often to read the event types of a server with AUTO REFRESH, besides when the
+    /// server says they changed.
+    pub refresh_every: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            public_url: None,
+            refresh_every: Duration::from_secs(600),
+        }
+    }
 }
 
 pub struct Listeners {
     pub(crate) store: Arc<Store>,
     http: reqwest::Client,
-    tokens: HashMap<String, String>,
     pub(crate) receiver: Receiver,
-    /// Wakes [`Self::run`] when a server is attached, refreshed or detached.
+    refresh_every: Duration,
+    /// Wakes [`Self::run`] when a server is attached, altered or detached.
     changed: watch::Sender<()>,
+}
+
+/// What [`Listeners::run`] keeps running.
+enum Task {
+    Listen(Listener),
+    Refresh(Arc<McpServer>),
 }
 
 /// Why a listener isn't listening.
@@ -114,8 +131,8 @@ impl Listeners {
         Self {
             store,
             http,
-            tokens: config.tokens,
             receiver: Receiver::new(config.public_url),
+            refresh_every: config.refresh_every,
             changed: watch::Sender::new(()),
         }
     }
@@ -165,12 +182,24 @@ impl Listeners {
         let server = self.store.catalog().await?.attaching(statement)?;
         let refused = |problem: String| Error::Rejected(Diagnostic::new(problem, name.at));
         check_url(&server.url).map_err(refused)?;
-        let offered = self.client(&server).list().await;
-        let offered = offered.map_err(|fault| refused(fault.to_string()))?;
+        let token = match statement {
+            Statement::AttachMcpServer { token, .. } => token.clone(),
+            _ => self.store.token(&server).await?,
+        };
+        let offered = self.client(&server, token.clone()).list().await;
+        let offered = offered.map_err(|fault| {
+            let problem = fault.to_string();
+            refused(match token {
+                // The server could have quoted it.
+                Some(token) => token.hide_in(&problem),
+                None => problem,
+            })
+        })?;
         Ok(offered.into_iter().map(offer).collect())
     }
 
-    /// Runs the listeners of every attached server, and never returns. Dropping it stops
+    /// Runs the listeners of every attached server, and refreshes the ones that ask for it. It
+    /// never returns. Dropping it stops
     /// them; each resumes from its cursor the next time.
     pub async fn run(self: Arc<Self>) {
         let mut changed = self.changed.subscribe();
@@ -180,18 +209,29 @@ impl Listeners {
             changed.borrow_and_update();
             match self.store.listeners().await {
                 Ok(listeners) => {
-                    let key = |listener: &Listener| (listener.event(), listener.since);
-                    running.retain(|running, task| {
-                        let wanted = listeners.iter().any(|listener| key(listener) == *running);
-                        if !wanted {
+                    let mut wanted = HashMap::new();
+                    for listener in listeners {
+                        let server = &listener.server;
+                        if server.auto_refresh {
+                            // No event has a server's name, which has no dot in it.
+                            let key = (server.name.clone(), listener.since);
+                            wanted.insert(key, Task::Refresh(server.clone()));
+                        }
+                        let key = (listener.event(), listener.since);
+                        wanted.insert(key, Task::Listen(listener));
+                    }
+                    running.retain(|key, task| {
+                        let keep = wanted.contains_key(key);
+                        if !keep {
                             task.abort();
                         }
-                        wanted
+                        keep
                     });
-                    for listener in listeners {
-                        running
-                            .entry(key(&listener))
-                            .or_insert_with(|| tasks.spawn(self.clone().listen(listener)));
+                    for (key, task) in wanted {
+                        running.entry(key).or_insert_with(|| match task {
+                            Task::Listen(listener) => tasks.spawn(self.clone().listen(listener)),
+                            Task::Refresh(server) => tasks.spawn(self.clone().keep_fresh(server)),
+                        });
                     }
                     while tasks.try_join_next().is_some() {}
                     // `self` holds the sender, so this can't fail.
@@ -205,9 +245,58 @@ impl Listeners {
         }
     }
 
-    pub(crate) fn client(&self, server: &McpServer) -> Client {
-        let token = self.tokens.get(&server.url).cloned();
+    fn client(&self, server: &McpServer, token: Option<Secret>) -> Client {
         Client::new(self.http.clone(), server.url.clone(), token)
+    }
+
+    /// Reads the event types of `server` again when it says that they changed, and every so
+    /// often in case it doesn't.
+    async fn keep_fresh(self: Arc<Self>, server: Arc<McpServer>) {
+        loop {
+            // Opened first, so that no change falls in between.
+            let changes = match self.store.token(&server).await {
+                Ok(token) => self.client(&server, token).changes().await.ok().flatten(),
+                Err(_) => None,
+            };
+            let problem = self.refresh(&server).await.err();
+            let problem = problem.map(|error| error.to_string());
+            let reported = self.store.report_refresh(&server, problem.as_deref());
+            if let Err(error) = reported.await {
+                eprintln!(
+                    "couldn't record how refreshing {} went: {error}",
+                    server.name
+                );
+            }
+            let Some(changes) = changes else {
+                tokio::time::sleep(self.refresh_every).await;
+                continue;
+            };
+            let floor = match tokio::time::timeout(self.refresh_every, changed(changes)).await {
+                Ok(false) => MAX_BACKOFF.min(self.refresh_every),
+                Ok(true) | Err(_) => POLL_FLOOR,
+            };
+            tokio::time::sleep(floor).await;
+        }
+    }
+
+    /// Refreshes `server` if its event types changed.
+    async fn refresh(&self, server: &McpServer) -> Result<(), Error> {
+        let statement = Statement::RefreshMcpServer {
+            server: server.name.as_str().into(),
+        };
+        let token = self.store.token(server).await?;
+        let offers = self.client(server, token).list().await;
+        let offers = offers.map_err(|fault| Diagnostic::new(fault.to_string(), None))?;
+        let offers: Vec<Offer> = offers.into_iter().map(offer).collect();
+        let catalog = self.store.catalog().await?;
+        if !catalog.attach(&statement, &offers)?.changes_nothing(server) {
+            let caller = format!("mcp:{}", server.name);
+            let (statements, offers) = ([statement], Offers::from([(0, offers)]));
+            let ran = self.store.run(&caller, &statements, &offers).await;
+            ran.map_err(|failure| failure.error)?;
+            self.changed.send_replace(());
+        }
+        Ok(())
     }
 
     /// Listens until there's no point in trying again.
@@ -240,7 +329,8 @@ impl Listeners {
 
     /// Subscribes in the best way the server offers: push, then poll, then webhook.
     async fn connect(&self, listener: &mut Listener) -> Listening {
-        let client = self.client(&listener.server);
+        let token = self.store.token(&listener.server).await?;
+        let client = self.client(&listener.server, token);
         let mut events = client.list().await?.into_iter();
         let Some(event) = events.find(|event| event.name == listener.offered) else {
             return Err(Trouble::Stop(
@@ -375,9 +465,21 @@ fn mcp_server(statement: &Statement) -> Option<&Name> {
     match statement {
         Statement::AttachMcpServer { server, .. }
         | Statement::RefreshMcpServer { server }
+        | Statement::SetMcpToken { server, .. }
+        | Statement::SetAutoRefresh { server, .. }
         | Statement::DetachMcpServer { server } => Some(server),
         _ => None,
     }
+}
+
+/// Waits until `messages` say that the event types changed. False if they end first.
+async fn changed(mut messages: Messages) -> bool {
+    while let Some(Ok(message)) = messages.next().await {
+        if message["method"] == "notifications/events/list_changed" {
+            return true;
+        }
+    }
+    false
 }
 
 async fn next<S: futures_util::Stream + Unpin>(
@@ -527,7 +629,7 @@ fn check_url(url: &str) -> Result<(), String> {
         return Err(format!("'{url}' isn't an http or https URL"));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("the URL can't hold a password: give the service a token".to_owned());
+        return Err("the URL can't hold a password: use TOKEN".to_owned());
     }
     Ok(())
 }

@@ -16,7 +16,7 @@ export class Refused extends Error {}
 /** The lease isn't this worker's any more, so its key may be with another one. */
 export class LeaseEnded extends Refused {}
 
-/** A statement failed. The ones before it in the same text took effect. */
+/** A statement failed, so nothing in the same text took effect. */
 export class StatementFailed extends Error {}
 
 export const Row = z.record(z.string(), z.unknown());

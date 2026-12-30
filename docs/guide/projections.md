@@ -44,6 +44,8 @@ A projection is updated just after the event is added, so it can be a moment beh
 SELECT number, last_event FROM prs WITH (MIN_POSITION = 5);
 ```
 
+Do that in the call after the insert. One that does both reads the projection as it was before.
+
 ## Show it on a web page
 
 A page can follow a query with the [TypeScript SDK](../workers/typescript-sdk.md#live). It gets the rows now, and again each time they change:

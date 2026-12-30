@@ -65,10 +65,12 @@ All of these run inside `cargo xtask gate`.
 | `WITH (…)` on a subscription holds only target-type options, and the layer knows none of them | the catalog checks it against `SUBSCRIPTION OPTIONS`; conformance `subscriptions/define.slt` |
 | Only the layer writes `system.*` | the binder refuses DDL and inserts on `system.*`; conformance `log/insert.slt` and `events/define.slt` |
 | Positions have no gaps and appear in order | one writer at a time, under an advisory lock held until commit (`events::Writer`) |
+| A call takes effect as a whole or not at all, and nobody hears of one that was undone | `Store::run` holds its one transaction and wakes others after the commit, and the cached catalog keeps only what's committed; the conformance `calls` test, and the differential suite undoes every change once before it makes it |
 | The log survives a server or a Postgres that is killed, and neither one outlives the other | the server's `daemon` test: signals, crashes, orphans and stale pid files |
 | One server at a time has a data directory | a lock on it, held until the process ends; the server's `daemon` test |
 | A schedule has one tick for each time, and none from before a subscription reads it | the tick's id is its schedule, zone and time, and `Store::tick` checks it under the writer's lock; the conformance `cron` test, which sets the clock |
 | An MCP listener's cursor moves only in the transaction that appends what it read | `Store::receive` is the only code that moves it; the conformance `attach` test restarts listeners and servers |
+| An MCP server's token is only ever sent to that server | `ast::Secret` prints as `<hidden>`, and only `Store::token` reads it back; the conformance `attach` test reads everything else |
 | The compiled SQL does what the dialect says | the differential suite: generated statements on Postgres and on the reference interpreter |
 | A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |
 | A projection's rows are what its query gives over the log up to its position | the differential suite reads every projection after each statement and compares it with the reference interpreter, which works it out from the start |

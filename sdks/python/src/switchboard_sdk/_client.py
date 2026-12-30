@@ -25,7 +25,7 @@ class LeaseEnded(Refused):
 
 
 class StatementFailed(Exception):
-    """A statement failed. The ones before it in the same text took effect."""
+    """A statement failed, so nothing in the same text took effect."""
 
 
 @dataclass(frozen=True)

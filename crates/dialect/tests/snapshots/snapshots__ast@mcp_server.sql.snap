@@ -8,6 +8,8 @@ input_file: crates/dialect/tests/inputs/ast/mcp_server.sql
         server: `github`,
         url: "https://mcp.github.com",
         listen: [],
+        token: None,
+        auto_refresh: false,
     },
     AttachMcpServer {
         server: `everything`,
@@ -39,11 +41,51 @@ input_file: crates/dialect/tests/inputs/ast/mcp_server.sql
                 arguments: [],
             },
         ],
+        token: None,
+        auto_refresh: false,
     },
     RefreshMcpServer {
         server: `github`,
     },
     DetachMcpServer {
         server: `github`,
+    },
+    AttachMcpServer {
+        server: `github`,
+        url: "https://mcp.github.com",
+        listen: [
+            Listen {
+                event: `clock-tick`,
+                arguments: [],
+            },
+        ],
+        token: Some(
+            <hidden>,
+        ),
+        auto_refresh: false,
+    },
+    SetMcpToken {
+        server: `github`,
+        token: <hidden>,
+    },
+    AttachMcpServer {
+        server: `github`,
+        url: "https://mcp.github.com",
+        listen: [],
+        token: Some(
+            <hidden>,
+        ),
+        auto_refresh: true,
+    },
+    AttachMcpServer {
+        server: `github`,
+        url: "https://mcp.github.com",
+        listen: [],
+        token: None,
+        auto_refresh: false,
+    },
+    SetAutoRefresh {
+        server: `github`,
+        on: false,
     },
 ]

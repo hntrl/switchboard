@@ -46,17 +46,20 @@ A `stopped` listener tries again when you `REFRESH` the server or restart Switch
 
 ## Give it a token
 
-Tokens never go in SQL, because statements are kept in the log. Put them in a JSON file, by the URL you attach:
+If the server needs a token, set it when you attach:
 
-```json title="tokens.json"
-{ "https://mcp.pagerduty.com": "your-token" }
+```sql title="Attach with a token"
+ATTACH MCP SERVER pagerduty_eu URL 'https://mcp.pagerduty.com'
+  TOKEN 'your-token';
 ```
 
-```sh
-cargo run -p switchboard-server -- --mcp-tokens tokens.json
+```sql title="Change the token"
+ALTER MCP SERVER pagerduty_eu TOKEN 'your-new-token';
 ```
 
-Each token is sent as a bearer token, and only to its own server.
+It's sent as a bearer token, and only to that server. Changing it reconnects the listeners where they were, including ones that had `stopped`. Detaching the server deletes it.
+
+Nothing you can query shows the token: the log only says that there is one. It's stored as plain text in Switchboard's Postgres, so protect the data folder and its backups. If an agent runs the statement, the token is in the agent's transcript, so run it yourself.
 
 If the server delivers by webhook, Switchboard also needs a public `https` address. See [Running the server](running-the-server.md#receive-webhooks).
 
@@ -68,7 +71,15 @@ When the server adds event types or changes their fields, read its list again:
 ALTER MCP SERVER pagerduty REFRESH;
 ```
 
-The server owns these definitions, so `ALTER EVENT` doesn't work on them. To listen to something else, detach the server and attach it again:
+Or have Switchboard do it. It's off unless you ask for it, in `ATTACH` or later:
+
+```sql title="Pick them up as they appear"
+ALTER MCP SERVER pagerduty AUTO REFRESH ON;
+```
+
+Switchboard then reads the list again when the server says that it changed, and every 10 minutes in case it doesn't. A refresh that can't be made, such as one that drops a column a subscription reads, changes nothing, and `refresh_error` in `system.mcp_servers` says why.
+
+The server owns these definitions, so `ALTER EVENT` doesn't work on them. To listen to something else, detach the server, and attach it again in the next call:
 
 ```sql title="Stop listening"
 DETACH MCP SERVER pagerduty;
