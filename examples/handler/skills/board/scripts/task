@@ -11,30 +11,16 @@ task show <task>
 task status <task> todo|in_progress|waiting|done|dropped [--next <text>] [--reason <text>]
 task note <task> <text>
 task link <task> <url>
-task send <task or thread> <text> [--no-reply]
+task send <task> <text> [--report-back]
 task remind <task> <number> seconds|minutes|hours|days <text>
 
 A <text> of - is read from standard input.
 USAGE
 }
 
-parse 'all no-reply' 'thread id kind description next reason' "$@"
+parse 'all report-back' 'thread id kind description next reason' "$@"
 command=${args[0]:-}
 task=${args[1]:-}
-
-# The thread that `$1`, a task or a thread, names.
-thread_of() {
-  case $1 in
-    slack:*)
-      [[ $1 =~ ^slack:[CDG][A-Z0-9]+:[0-9]+\.[0-9]+$ ]] || fail "$1 isn't slack:<channel>:<ts>"
-      printf %s "$1"
-      ;;
-    *)
-      home "${1#task:}" >/dev/null
-      printf 'task:%s' "${1#task:}"
-      ;;
-  esac
-}
 
 # The Slack thread a new task belongs to: the one it's added from, or the home of the task it is.
 own_home() {
@@ -45,24 +31,14 @@ own_home() {
   esac
 }
 
-# The thread that hears back from the one named $1: this run's. Nobody talks on a pull request's
-# thread, so that one speaks for the Slack thread it opened for the task.
+# The thread that hears back from the task $1: this run's. Nobody talks on a pull request's thread, so
+# that one speaks for the Slack thread it opened for the task.
 caller() {
   case ${SWITCHBOARD_THREAD:-} in
     '') fail "this run has no thread, so nothing can reply to it" ;;
-    github:*) home "${1#task:}" ;;
+    github:*) home "$1" ;;
     *) printf %s "$SWITCHBOARD_THREAD" ;;
   esac
-}
-
-# Who hears from the run that a reminder starts: whoever this one replies to, or this thread if it's
-# another one that sets it.
-listener() {
-  if [[ ${SWITCHBOARD_THREAD:-} == "task:$task" ]]; then
-    printf %s "${SWITCHBOARD_REPLY_TO:-}"
-  else
-    caller "$task"
-  fi
 }
 
 case $command in
@@ -86,9 +62,11 @@ case $command in
     need 1
     home "$task" >/dev/null
     row=$(run_sql "SELECT * FROM tasks WHERE task = $(quote "$task")")
+    ended=$(run_sql "SELECT _recorded_at AS at, text, error FROM thread.run_ended WHERE thread = $(quote "task:$task") ORDER BY _position DESC LIMIT 1")
     log=$(run_sql "SELECT _recorded_at, _event, data FROM task.* WHERE task = $(quote "$task") ORDER BY _position DESC LIMIT 30")
-    jq -n --argjson row "$row" --argjson log "$log" --arg watching "$(subscriptions "task:$task")" '
+    jq -n --argjson row "$row" --argjson log "$log" --argjson ended "$ended" --arg watching "$(subscriptions "task:$task")" '
       ($row.rows[0] | del(._sources)) + {
+        last_run: ($ended.rows[0] // null | if . then del(._sources) else . end),
         watching: ($watching / "\n" | map(select(. != ""))),
         recent: [$log.rows[] | {at: ._recorded_at, event: ._event} + (.data | del(.task))]
       }'
@@ -113,22 +91,22 @@ case $command in
     ;;
   send)
     need 2
-    to=$(thread_of "$task")
+    task=${task#task:}
+    home "$task" >/dev/null
+    [[ ${SWITCHBOARD_THREAD:-} != "task:$task" ]] || fail "$task is this thread"
     reply_to=
-    [[ -n ${opt[no-reply]:-} ]] || reply_to=$(caller "$to")
-    [[ $to != "$reply_to" && $to != "${SWITCHBOARD_THREAD:-}" ]] || fail "$to is this thread"
+    [[ -z ${opt[report-back]:-} ]] || reply_to=$(caller "$task")
     insert thread.message 'to_thread, reply_to, body' \
-      "$(quote "$to"), $(quote_or_null "$reply_to"), $(quote "$(text "${args[2]}")")" | jq --raw-output ._id
+      "$(quote "task:$task"), $(quote_or_null "$reply_to"), $(quote "$(text "${args[2]}")")" | jq --raw-output ._id
     ;;
   remind)
     need 4
     count=${args[2]} unit=${args[3]}
     [[ $count =~ ^[1-9][0-9]*$ && $unit =~ ^(second|minute|hour|day)s?$ ]] || fail "$(usage)"
     home "$task" >/dev/null
-    reply_to=$(listener)
     name=$(name remind "task:$task" "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')")
     # It starts from now, so it has to be there before the event it waits on.
-    later CREATE "$name" "task:$task" "$reply_to" "Reminder $name is due" \
+    later CREATE "$name" "task:$task" "Reminder $name is due" \
       "$(quote "It comes once. Take it off your list with \`watch stop $name\`.
 
 ") || about" \

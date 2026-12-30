@@ -1,1 +1,1 @@
-"""Slack and GitHub as MCP servers with events, which Switchboard attaches."""
+"""GitHub as an MCP server with events, which Switchboard attaches."""

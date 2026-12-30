@@ -1,4 +1,4 @@
-"""What the agent does around its model: who may start it, who hears from it, and its commands."""
+"""What the agent does around its model: who may start it, how its runs end, and its commands."""
 
 import logging
 import os
@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, cast
 
 from deepagents.backends.protocol import SandboxBackendProtocol
-from fastmcp import Client
 from langchain.agents.middleware import (
     AgentMiddleware,
     AgentState,
@@ -23,13 +22,15 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
+from log import record_end
 from state import HandlerState, Run
-from tools.slack import ANSWERS, SLACK_TOOLS, post, slack_post_message, surface
+from tools.slack import ANSWERS, is_conversation, post, react
 
 logger = logging.getLogger(__name__)
 
 SCRIPTS = Path(__file__).parent / "skills/board/scripts"
 COMMANDS = ("task", "watch")
+CHANNELS = ("slack", "switchboard")
 SUBAGENT_TOOLS = (
     "task",
     "start_async_task",
@@ -45,19 +46,26 @@ ToolHandler = Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]]
 
 @before_agent
 def owner_only(state: AgentState[Any], runtime: Runtime[Any]) -> None:
-    """Refuses runs that weren't started with the owner's API key.
+    """Refuses runs that neither a channel nor the owner's API key started.
 
     Everyone in the LangSmith workspace can call the deployment, and every run has the owner's
-    GitHub token.
+    GitHub token. The channels check who's there themselves.
     """
+    # Only the deployment can say that a run came from a channel.
+    source = getattr(runtime.server_info, "source", None)
+    if source and source.provider in CHANNELS:
+        return
     principal = getattr(runtime.server_info, "principal", None)
     if not principal or principal.id != f"langsmith:user:{os.environ['OWNER_LANGSMITH_USER_ID']}":
         # It fails the run, so what comes after it doesn't reply either.
         raise PermissionError("only the owner's API key can start a run")
 
 
-class Reply(AgentMiddleware[HandlerState, Any, Any]):
-    """Replies to whoever asked, with the run's final message or the error that ended it."""
+class Record(AgentMiddleware[HandlerState, Any, Any]):
+    """Has the log say how each run that Switchboard started ended, whether anyone asked or not.
+
+    It says it once: a run that's tried again has the same id.
+    """
 
     state_schema = HandlerState
 
@@ -69,50 +77,34 @@ class Reply(AgentMiddleware[HandlerState, Any, Any]):
         except GraphBubbleUp:
             raise
         except Exception as error:
-            why = f"The run failed, and won't go on by itself. {error!r}"[:1000]
-            try:
-                await _reply(request.state, request.runtime, "failure", why)
-            except Exception:
-                # The message it was to answer stays without one, which a query can find.
-                logger.exception("couldn't report a failed run")
+            await _record(request.state, request.runtime, error=repr(error)[:1000])
             raise
 
     async def aafter_agent(self, state: HandlerState, runtime: Runtime[Any]) -> None:
         last = state["messages"][-1]
-        text = last.text.strip() if isinstance(last, AIMessage) else ""
-        await _reply(state, runtime, "reply", text or "The run ended without a final message.")
+        await _record(state, runtime, text=last.text if isinstance(last, AIMessage) else "")
 
 
-async def _reply(state: Any, runtime: Runtime[Any], kind: str, body: str) -> None:
-    """Sends `body` to the thread that the run's `reply_to` names, if it has one.
-
-    The message has no `reply_to` of its own, so nothing answers it. Its id comes from the run's, so
-    a run that's tried again doesn't say it twice.
-    """
+async def _record(state: Any, runtime: Runtime[Any], **how: str) -> None:
     run: Run | None = state.get("switchboard")
-    if not run or not run["reply_to"]:
-        return
     run_id = _run_id(runtime)
-    if not run_id:
-        raise RuntimeError("the run has no id, so its reply can't have one")
-    values = (f"{kind}-{run_id}", run["reply_to"], f"From {run['thread']}:\n\n{body}")
-    sql = (
-        f"INSERT INTO thread.message IN RESPONSE TO ({_quoted(run['event'])})"
-        f" (_id, to_thread, body) VALUES ({', '.join(map(_quoted, values))})"
-    )
-    url = os.environ["SWITCHBOARD_URL"].rstrip("/") + "/mcp"
-    async with Client(url, auth=os.environ["SWITCHBOARD_TOKEN"], timeout=30) as switchboard:
-        await switchboard.call_tool("run_statement", {"sql": sql})
+    if not run or not run_id:
+        return
+    try:
+        await record_end(run, run_id, **how)
+    except Exception:
+        # What it did is done, whether the log knows or not.
+        logger.exception("couldn't record how %s ended", run["thread"])
 
 
 NUDGES = 2
 NUDGE = """Nobody has seen that: in this conversation only your Slack tools reach the owner. If you
 have something to tell them, call reply_in_slack now. If their message only needs acknowledging,
-call react_in_slack. If a task's update isn't worth their time, call no_reply_needed."""
+call react_in_slack. If it needs nothing from you, call no_reply_needed."""
 
 
 class Conversation(AgentMiddleware[HandlerState, Any, Any]):
-    """Offers the Slack tools where they work, and has every run in a conversation use one.
+    """Offers the tools that answer where they work, and has every run in the channel use one.
 
     A run that would end without one is asked again. If that doesn't help, its text is posted: it's
     better said twice than lost.
@@ -120,18 +112,26 @@ class Conversation(AgentMiddleware[HandlerState, Any, Any]):
 
     state_schema = HandlerState
 
+    async def abefore_agent(self, state: HandlerState, runtime: Runtime[Any]) -> None:
+        """Marks a mention as seen, since the owner is waiting. Other messages may not be for it."""
+        run = state.get("switchboard")
+        if not run or not run["mentioned"] or not run["owner_message"]:
+            return
+        try:
+            await react("eyes", run["owner_message"])
+        except Exception:
+            logger.exception("couldn't react to the mention")
+
     async def awrap_model_call(
         self, request: ModelRequest[Any], handler: ModelHandler
     ) -> ModelResponse[Any]:
         run = cast(HandlerState, request.state).get("switchboard")
-        where = surface(run)
-        offered = {"conversation": ANSWERS, "review": [slack_post_message]}.get(where or "", [])
-        hidden = {tool.name for tool in SLACK_TOOLS if tool not in offered}
-        request = request.override(
-            tools=[tool for tool in request.tools if getattr(tool, "name", None) not in hidden]
-        )
+        if not run or not is_conversation(run):
+            hidden = {tool.name for tool in ANSWERS}
+            tools = [tool for tool in request.tools if getattr(tool, "name", None) not in hidden]
+            return await handler(request.override(tools=tools))
         response = await handler(request)
-        if not run or where != "conversation" or _answered(request.state["messages"]):
+        if _answered(request.state["messages"]):
             return response
 
         said = ""
@@ -228,8 +228,7 @@ class Commands(AgentMiddleware[HandlerState, Any, Any]):
         env = {
             "SWITCHBOARD_URL": os.environ["SWITCHBOARD_URL"],
             "SWITCHBOARD_THREAD": run["thread"] if run else "",
-            "SWITCHBOARD_EVENT": run["event"] if run else "",
-            "SWITCHBOARD_REPLY_TO": (run["reply_to"] if run else None) or "",
+            "SWITCHBOARD_EVENT": (run["event"] if run else None) or "",
         }
         settings = "".join(f"{name}={shlex.quote(value)}\n" for name, value in env.items())
         files = {name: (SCRIPTS / name).read_bytes() for name in ("common", *COMMANDS)}
@@ -258,7 +257,3 @@ def _run_id(runtime: Any) -> str | None:
     """The deployment's id for the run, which stays the same when it's tried again."""
     info = runtime.execution_info
     return info.run_id if info else None
-
-
-def _quoted(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"

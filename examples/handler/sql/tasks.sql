@@ -41,10 +41,17 @@ CREATE PROJECTION tasks AS
   FROM task.*
   GROUP BY task;
 
--- What threads say to each other. A thread is `task:<id>`, `slack:<channel>:<thread_ts>`, or
+-- What starts a run on a task. A thread is `task:<id>`, `slack:<channel>:<thread_ts>`, or
 -- `github:<repo>#<number>` for a review request.
 CREATE EVENT thread.message VERSION 1 (
   to_thread TEXT NOT NULL,
   reply_to TEXT,
   body TEXT NOT NULL
-) DESCRIPTION 'A message for a thread, which starts a run there. `reply_to` is the thread that gets the final message of that run. That one has no `reply_to`, so nothing answers it.';
+) DESCRIPTION 'A message for a task''s thread, which starts a run there. `reply_to` is the thread that gets the final message of that run, if any.';
+
+CREATE EVENT thread.run_ended VERSION 1 (
+  thread TEXT NOT NULL,
+  reply_to TEXT,
+  text TEXT,
+  error TEXT
+) DESCRIPTION 'A run ended, with its final message or with the error that stopped it.';

@@ -1,4 +1,4 @@
-"""How the agent writes in Slack, as its app. Slack comes in through Switchboard, not here."""
+"""How the agent writes in Slack, as the app that channels/slack.py declares."""
 
 import logging
 import os
@@ -9,6 +9,7 @@ from typing import Annotated, Any
 from aiohttp import ClientError
 from langchain.tools import ToolRuntime, tool
 from langchain_core.tools import ToolException
+from managed_deepagents import slack as slack_app
 from pydantic import Field
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
@@ -21,8 +22,9 @@ Runtime = ToolRuntime[Any, Any]
 Text = Annotated[str, Field(min_length=1, description="In Slack's own formatting, mrkdwn.")]
 
 
-def slack() -> AsyncWebClient:
-    return AsyncWebClient(os.environ["SLACK_BOT_TOKEN"])
+async def slack() -> AsyncWebClient:
+    # Runs that no Slack message started have the app's token too.
+    return AsyncWebClient(await slack_app.installation_token())
 
 
 @tool
@@ -41,12 +43,7 @@ async def react_in_slack(
     message = _conversation(runtime)["owner_message"]
     if not message:
         raise ToolException("No message from the owner started this run, so there's none here.")
-    channel, ts = _place(message)
-    try:
-        await _ask(slack().reactions_add(channel=channel, timestamp=ts, name=emoji))
-    except ToolException as refused:
-        if "already_reacted" not in str(refused):
-            raise
+    await react(emoji, message)
     return f"Reacted with :{emoji}:."
 
 
@@ -55,10 +52,10 @@ async def no_reply_needed(
     reason: Annotated[str, Field(min_length=1, description="Why, in a sentence.")],
     runtime: Runtime,
 ) -> str:
-    """Say nothing in Slack, when what started this run isn't something the owner wants to know."""
+    """Say nothing, when the owner's message isn't for you or needs nothing from you."""
     run = _conversation(runtime)
-    if run["owner_message"]:
-        raise ToolException("The owner wrote this and is waiting: use reply_in_slack.")
+    if run["mentioned"]:
+        raise ToolException("The owner mentioned you and is waiting: use reply_in_slack.")
     logger.info("%s: nothing to say, %s", run["thread"], reason)
     return "Nothing is posted. You're done."
 
@@ -66,15 +63,13 @@ async def no_reply_needed(
 @tool
 async def slack_post_message(
     text: Text,
-    runtime: Runtime,
     thread_ts: Annotated[
         str | None,
         Field(pattern=r"^\d+\.\d+$", description="A thread to reply in. A new one without it."),
     ] = None,
 ) -> str:
-    """Post in your Slack channel. It gives the thread's name, which `task` takes."""
-    if surface(runtime.state.get("switchboard")) != "review":
-        raise ToolException("This thread doesn't post in the channel.")
+    """Post in your Slack channel, from any thread. It gives the name of the Slack thread, which
+    `task` takes. To answer in the conversation this is, use reply_in_slack instead."""
     channel = os.environ["HANDLER_CHANNEL_ID"]
     return await post(text, f"slack:{channel}:{thread_ts or ''}")
 
@@ -87,23 +82,32 @@ for each in SLACK_TOOLS:
     each.handle_tool_error = True
 
 
-def surface(run: Run | None) -> str | None:
-    """Where a run is, for Slack: in a `conversation`, or on a `review`, which starts one."""
-    kind = run["thread"].partition(":")[0] if run else None
-    return {"slack": "conversation", "github": "review"}.get(kind or "")
+def is_conversation(run: Run | None) -> bool:
+    """Whether a run is in the Slack channel, where it answers with its tools. In a DM, what it ends
+    with is the answer."""
+    return bool(run and run["thread"].startswith("slack:") and not _is_direct(run["thread"]))
 
 
 async def post(text: str, thread: str) -> str:
     """Posts in a thread, or starts one if it has no ts yet, and gives its name."""
     channel, ts = _place(thread)
-    if channel != os.environ["HANDLER_CHANNEL_ID"] and not channel.startswith("D"):
+    if channel != os.environ["HANDLER_CHANNEL_ID"] and not _is_direct(thread):
         raise ToolException(f"You don't write in {channel}.")
     posted = await _ask(
-        slack().chat_postMessage(
+        (await slack()).chat_postMessage(
             channel=channel, text=_without_broadcasts(text), thread_ts=ts or None
         )
     )
     return f"slack:{channel}:{ts or posted['ts']}"
+
+
+async def react(emoji: str, message: str) -> None:
+    channel, ts = _place(message)
+    try:
+        await _ask((await slack()).reactions_add(channel=channel, timestamp=ts, name=emoji))
+    except ToolException as refused:
+        if "already_reacted" not in str(refused):
+            raise
 
 
 async def _ask(call: Awaitable[Any]) -> Any:
@@ -119,9 +123,13 @@ async def _ask(call: Awaitable[Any]) -> Any:
 
 def _conversation(runtime: Runtime) -> Run:
     run: Run | None = runtime.state.get("switchboard")
-    if not run or surface(run) != "conversation":
-        raise ToolException("This thread isn't a Slack conversation.")
+    if not run or not is_conversation(run):
+        raise ToolException("This thread isn't a conversation in the Slack channel.")
     return run
+
+
+def _is_direct(thread: str) -> bool:
+    return _place(thread)[0].startswith("D")
 
 
 def _place(name: str) -> tuple[str, str]:

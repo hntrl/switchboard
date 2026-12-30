@@ -3,13 +3,12 @@
 import asyncio
 import json
 import os
-from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypeVar
-from uuid import NAMESPACE_URL, uuid5
+from typing import Any, cast
+from uuid import UUID, uuid4
 
 import uvicorn
 from langchain.agents import create_agent
@@ -20,16 +19,14 @@ from langgraph.checkpoint.memory import InMemorySaver
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Route, WebSocketRoute
+from starlette.routing import Route
 from starlette.types import ASGIApp
-from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from middleware import Reply
+from channels.switchboard import channel
+from middleware import Record
 
 EXAMPLE = Path(__file__).parents[1]
 PAGE = 100
-
-T = TypeVar("T")
 
 
 @asynccontextmanager
@@ -45,7 +42,7 @@ async def served(app: ASGIApp, port: int = 0) -> AsyncIterator[str]:
         await serving
 
 
-async def until(what: str, check: Callable[[], T | None]) -> T:
+async def until[T](what: str, check: Callable[[], T | None]) -> T:
     """Waits until `check` gives something."""
     try:
         async with asyncio.timeout(20):
@@ -76,26 +73,48 @@ class CommandFailed(Exception):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass
 class Started:
-    """A run that the worker started: its thread's id, and its input."""
+    """A run that a delivery started."""
 
     id: str
-    prompt: str
-    switchboard: dict[str, Any]
+    thread: str
+    """Its thread's id on the deployment, which isn't its name."""
+    given: dict[str, Any]
+    metadata: dict[str, Any]
+    channel: dict[str, Any]
+    status: str = "running"
+
+    @property
+    def prompt(self) -> str:
+        return str(self.given["messages"][0]["content"])
+
+    @property
+    def switchboard(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self.given["switchboard"])
 
 
 @dataclass
 class Deployment:
-    """A LangGraph deployment of an agent with the real reply middleware, and a script for a model.
+    """A deployment with the real channel for Switchboard, and an agent with a script for a model.
 
-    The model says "ok", unless `answers` has a text that's in its prompt.
+    What it stands in for is the Agent Server, which has the threads and runs. The model says "ok",
+    unless `answers` has a text that's in its prompt.
     """
 
     runs: list[Started] = field(default_factory=list)
     answers: dict[str, str | Exception] = field(default_factory=dict)
+    crashes: set[str] = field(default_factory=set)
+    """The runs whose prompt has one of these end before the agent starts."""
+    held: asyncio.Event = field(default_factory=asyncio.Event)
+    """Runs end only while it's set."""
+    lost: int = 0
+    """How many answers to deliveries still get lost."""
+    posts: int = 0
 
     def __post_init__(self) -> None:
+        self.held.set()
+
         @wrap_model_call
         async def script(
             request: ModelRequest[Any], _: Callable[..., Awaitable[ModelResponse[Any]]]
@@ -106,19 +125,19 @@ class Deployment:
                 raise answer
             return AIMessage(answer)
 
-        middleware: list[Any] = [Reply(), script]
+        middleware: list[Any] = [Record(), script]
         self._agent: Any = create_agent(
             FakeListChatModel(responses=[""]),
             middleware=middleware,
             checkpointer=InMemorySaver(),
         )
-        self._lanes: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
-        self._running: set[asyncio.Task[None]] = set()
+        self._running: dict[str, asyncio.Task[None]] = {}
 
-    async def invoke(self, thread: str, given: dict[str, Any], run: str) -> None:
-        async with self._lanes[thread]:
-            config = {"configurable": {"thread_id": thread}, "run_id": uuid5(NAMESPACE_URL, run)}
-            await self._agent.ainvoke(given, config)
+    async def invoke(self, thread: str, given: dict[str, Any], run: str) -> str:
+        """Runs the agent, and gives its final message."""
+        config = {"configurable": {"thread_id": thread}, "run_id": UUID(run)}
+        ended = await self._agent.ainvoke(given, config)
+        return str(ended["messages"][-1].text)
 
     async def run(self, text: str) -> Started:
         """The run whose prompt has `text`, once there's one."""
@@ -129,90 +148,110 @@ class Deployment:
     async def quiet(self) -> None:
         """Waits until its runs are over. What they sent may still be on its way."""
         while self._running:
-            await asyncio.wait(self._running)
+            await asyncio.wait(self._running.values())
+
+    async def _work(self, run: Started) -> None:
+        try:
+            await self.held.wait()
+            if any(text in run.prompt for text in self.crashes):
+                raise RuntimeError("out of memory")
+            said = await self.invoke(run.thread, run.given, run.id)
+            # What Managed Deep Agents does as a run ends.
+            if run.channel.get("reply", "auto") == "auto" and channel.post:
+                message: Any = {"type": "content", "content": said}
+                await channel.post(message | {"target": run.channel["target"]})
+            run.status = "success"
+        except Exception:
+            # A failed run is what some tests are for.
+            run.status = "error"
+        finally:
+            del self._running[run.id]
+
+    def _on(self, thread: str) -> list[Started]:
+        return [run for run in self.runs if run.thread == thread]
 
     def app(self) -> Starlette:
-        async def create_thread(request: Request) -> Response:
-            return JSONResponse({"thread_id": (await request.json())["thread_id"], "metadata": {}})
+        async def deliver(request: Request) -> Response:
+            self.posts += 1
+            body = await request.body()
+            context: Any = {"name": "switchboard", "request": request, "raw_body": body}
+            answer: Response = await channel.events(context)
+            if self.lost:
+                self.lost -= 1
+                return Response(status_code=502)
+            return answer
+
+        async def thread(request: Request) -> Response:
+            id = request.path_params.get("thread") or (await request.json())["thread_id"]
+            if request.method == "GET" and not self._on(id):
+                return Response(status_code=404)
+            busy = any(run.id in self._running for run in self._on(id))
+            status = "busy" if busy else "idle"
+            return JSONResponse({"thread_id": id, "metadata": {}, "status": status})
 
         async def list_runs(request: Request) -> Response:
-            return JSONResponse([])
-
-        async def get_run(request: Request) -> Response:
-            run = request.path_params["run"]
-            going = any(task.get_name() == run for task in self._running)
-            return JSONResponse({"run_id": run, "status": "running" if going else "success"})
+            runs = self._on(request.path_params["thread"])
+            return JSONResponse([{"run_id": r.id, "metadata": r.metadata} for r in runs])
 
         async def create_run(request: Request) -> Response:
             thread, body = request.path_params["thread"], await request.json()
-            prompt = body["input"]["messages"][0]["content"]
-            self.runs.append(Started(thread, prompt, body["input"]["switchboard"]))
-            run = f"run-{len(self.runs)}"
-            running = asyncio.create_task(self.invoke(thread, body["input"], run), name=run)
-            self._running.add(running)
-            running.add_done_callback(self._ended)
-            return JSONResponse({"run_id": run, "thread_id": thread})
+            if any(run.id in self._running for run in self._on(thread)):
+                assert body["multitask_strategy"] == "reject"
+                return Response(status_code=409)
+            sender = body["context"]["mda_channel"]
+            run = Started(str(uuid4()), thread, body["input"], body["metadata"], sender)
+            self.runs.append(run)
+            self._running[run.id] = asyncio.create_task(self._work(run))
+            return JSONResponse({"run_id": run.id, "thread_id": thread})
+
+        async def get_run(request: Request) -> Response:
+            [run] = [run for run in self.runs if run.id == request.path_params["run"]]
+            return JSONResponse({"run_id": run.id, "status": run.status})
+
+        async def join_run(request: Request) -> Response:
+            if running := self._running.get(request.path_params["run"]):
+                await asyncio.wait([running])
+            return JSONResponse({})
 
         return Starlette(
             routes=[
-                Route("/threads", create_thread, methods=["POST"]),
+                Route("/channels/switchboard/events", deliver, methods=["POST"]),
+                Route("/threads", thread, methods=["POST"]),
+                Route("/threads/{thread}", thread, methods=["GET", "PATCH"]),
                 Route("/threads/{thread}/runs", list_runs, methods=["GET"]),
                 Route("/threads/{thread}/runs", create_run, methods=["POST"]),
                 Route("/threads/{thread}/runs/{run}", get_run, methods=["GET"]),
+                Route("/threads/{thread}/runs/{run}/join", join_run, methods=["GET"]),
             ]
         )
-
-    def _ended(self, run: asyncio.Task[None]) -> None:
-        self._running.discard(run)
-        # A failed run is what some tests are for.
-        if not run.cancelled():
-            run.exception()
 
 
 @dataclass
 class FakeSlack:
-    """Slack's Socket Mode."""
+    """Slack's Web API. Each thread it starts is 300.1."""
 
-    acknowledged: list[str] = field(default_factory=list)
-    sockets: list[WebSocket] = field(default_factory=list)
-    url: str = ""
+    calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
-    async def send(self, ts: str, text: str, envelope: str = "", **more: Any) -> None:
-        """Delivers a message on the newest connection, and waits until it's acknowledged."""
-        envelope = envelope or f"envelope-{ts}"
-        event = {"type": "message", "channel": "C0HANDLER", "user": "U0OWNER", "ts": ts}
-        payload = {
-            "authorizations": [{"user_id": "U0HANDLER"}],
-            "event": {**event, "text": text, "channel_type": "channel", **more},
-        }
-        await self.sockets[-1].send_json(
-            {"type": "events_api", "envelope_id": envelope, "payload": payload}
+    async def said(self, text: str) -> str:
+        """The message that has `text`, once it's posted: its place and all of it."""
+        body = await until(
+            f"a post about {text}",
+            lambda: next((body for _, body in self.calls if text in body.get("text", "")), None),
         )
-        await until("the acknowledgement", lambda: envelope in self.acknowledged)
+        return f"slack:{body['channel']}:{body.get('thread_ts', '')} {body['text']}"
 
     def app(self) -> Starlette:
-        async def open_connection(request: Request) -> Response:
-            if request.headers["authorization"] != "Bearer xapp-test":
-                return JSONResponse({"ok": False, "error": "invalid_auth"})
-            url = str(request.base_url.replace(scheme="ws"))
-            return JSONResponse({"ok": True, "url": f"{url}socket"})
+        async def answer(request: Request) -> Response:
+            json = request.headers.get("content-type", "").startswith("application/json")
+            body = await request.json() if json else dict(request.query_params)
+            assert request.headers["authorization"] == "Bearer token"
+            self.calls.append((request.path_params["method"], body))
+            refusals = {"unknown": "invalid_name", "eyes": "already_reacted"}
+            if refused := refusals.get(body.get("name", "")):
+                return JSONResponse({"ok": False, "error": refused})
+            return JSONResponse({"ok": True, "channel": body["channel"], "ts": "300.1"})
 
-        async def socket(socket: WebSocket) -> None:
-            await socket.accept()
-            await socket.send_json({"type": "hello"})
-            self.sockets.append(socket)
-            try:
-                while True:
-                    self.acknowledged.append((await socket.receive_json())["envelope_id"])
-            except WebSocketDisconnect:
-                pass
-
-        return Starlette(
-            routes=[
-                Route("/apps.connections.open", open_connection, methods=["POST"]),
-                WebSocketRoute("/socket", socket),
-            ]
-        )
+        return Starlette(routes=[Route("/{method}", answer, methods=["POST"])])
 
 
 @dataclass

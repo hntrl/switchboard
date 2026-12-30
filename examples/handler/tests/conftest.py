@@ -11,14 +11,15 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from switchboard_langgraph import Worker
+from slack_sdk.web.async_client import AsyncWebClient
 from switchboard_sdk import Switchboard, serve
 
 from apply import apply
 from bridge.events import app
 from bridge.github import GitHub
 from bridge.journal import Event, Journal
-from bridge.slack import Slack
+from tools import slack as slack_tools
+from worker import Worker
 
 from .stand_ins import EXAMPLE, Deployment, FakeGitHub, FakeSlack, served
 
@@ -56,18 +57,31 @@ async def layer(url: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Swit
 
 
 @pytest.fixture
-async def deployment(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Deployment]:
+async def deployment(
+    slack: FakeSlack, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Deployment]:
     deployment = Deployment()
     async with served(deployment.app()) as url:
         monkeypatch.setenv("DEPLOYMENT_URL", url)
+        monkeypatch.setenv("SWITCHBOARD_CHANNEL_SECRET", "secret")
+        # Where the channel starts runs: its own deployment.
+        monkeypatch.setenv("MDA_CHANNEL_API_URL", url)
+        monkeypatch.setenv("LANGSMITH_API_KEY", "key")
+        monkeypatch.setenv("MDA_ASSISTANT_ID", "handler")
         yield deployment
         await deployment.quiet()
 
 
 @pytest.fixture
-async def slack() -> AsyncIterator[FakeSlack]:
+async def slack(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[FakeSlack]:
     slack = FakeSlack()
-    async with served(slack.app()) as slack.url:
+    async with served(slack.app()) as url:
+
+        async def client() -> AsyncWebClient:
+            return AsyncWebClient("token", base_url=f"{url}/")
+
+        monkeypatch.setattr(slack_tools, "slack", client)
+        monkeypatch.setenv("HANDLER_CHANNEL_ID", CHANNEL)
         yield slack
 
 
@@ -80,18 +94,13 @@ async def github() -> AsyncIterator[FakeGitHub]:
 
 @asynccontextmanager
 async def bridge(
-    data: Path, slack: FakeSlack, github: FakeGitHub, port: int = 0
+    data: Path, github: FakeGitHub, port: int = 0
 ) -> AsyncIterator[tuple[httpx.AsyncClient, Journal]]:
     """The bridge, on `port` if it's back after a stop: a client of it, and its journal."""
     journal = Journal(data / "bridge.db")
-    sources = (
-        Slack(journal, "xapp-test", f"{slack.url}/"),
-        GitHub(journal, "token", github.url, 0.2),
-    )
     async with (
-        sources[0],
-        sources[1],
-        served(app(journal, sources, next_poll_ms=100), port) as url,
+        GitHub(journal, "token", github.url, 0.2) as source,
+        served(app(journal, [source], next_poll_ms=100), port) as url,
         httpx.AsyncClient(base_url=url) as client,
     ):
         yield client, journal
@@ -109,28 +118,20 @@ async def attach(layer: Switchboard, bridge: httpx.AsyncClient) -> None:
 
 @dataclass
 class Outside:
-    """What happens in Slack and on GitHub, from the bridge's journal on."""
+    """What happens on GitHub, from the bridge's journal on."""
 
     layer: Switchboard
     journal: Journal
 
-    async def happens(self, server: str, name: str, **data: str | int) -> None:
+    async def pull_request(self, name: str, number: int = 7, **more: str) -> None:
         """Has the bridge see an event, and waits until Switchboard has it."""
-        event = Event(uuid4().hex, name, datetime.now(UTC), data)
-        self.journal.append(server, [event])
-        query = f"SELECT _id FROM {server}.{name} WHERE _id = '{event.id}'"
+        data = {"repo": "acme/app", "number": number, **more}
+        event = Event(uuid4().hex, f"pull_request.{name}", datetime.now(UTC), data)
+        self.journal.append("github", [event])
+        query = f"SELECT _id FROM github.{event.name} WHERE _id = '{event.id}'"
         async with asyncio.timeout(20):
             while not await self.layer.select(query):
                 await asyncio.sleep(0.02)
-
-    async def says(self, text: str, **more: str) -> None:
-        message = {"channel": CHANNEL, "thread_ts": "100.1", "ts": "100.2", "sender": "U0OWNER"}
-        await self.happens("slack", "message.posted", **{**message, "text": text, **more})
-
-    async def pull_request(self, event: str, number: int = 7, **more: str) -> None:
-        await self.happens(
-            "github", f"pull_request.{event}", repo="acme/app", number=number, **more
-        )
 
 
 @pytest.fixture
@@ -138,11 +139,10 @@ async def routes(
     layer: Switchboard,
     deployment: Deployment,
     tmp_path: Path,
-    slack: FakeSlack,
     github: FakeGitHub,
 ) -> AsyncIterator[Outside]:
     """The bridge, the routes and the real worker."""
-    async with bridge(tmp_path, slack, github) as (client, journal):
+    async with bridge(tmp_path, github) as (client, journal):
         await attach(layer, client)
         async with working(layer):
             yield Outside(layer, journal)
@@ -151,11 +151,13 @@ async def routes(
 @asynccontextmanager
 async def working(layer: Switchboard) -> AsyncIterator[None]:
     """Creates the routes, and delivers them while it's open."""
-    settings = {"OWNER_SLACK_USER_ID": "U0OWNER", "OWNER_GITHUB_LOGIN": "owner", **os.environ}
+    settings = {"OWNER_GITHUB_LOGIN": "owner", **os.environ}
     await apply(layer, EXAMPLE / "sql/routes.sql", settings)
-    serving = asyncio.create_task(serve(layer, Worker().deliver, type="langgraph"))
-    try:
-        yield
-    finally:
-        serving.cancel()
-        await asyncio.wait([serving])
+    async with httpx.AsyncClient() as http:
+        worker = Worker(http, os.environ["SWITCHBOARD_CHANNEL_SECRET"], pause=0.05)
+        serving = asyncio.create_task(serve(layer, worker.deliver, type="mda"))
+        try:
+            yield
+        finally:
+            serving.cancel()
+            await asyncio.wait([serving])

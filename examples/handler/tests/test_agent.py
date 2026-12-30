@@ -13,12 +13,12 @@ from starlette.responses import Response
 from starlette.routing import Route
 from switchboard_sdk import Switchboard
 
-from middleware import Commands, NoSubagents, Reply, owner_only
+from middleware import Commands, NoSubagents, Record, owner_only
 from proxy import proxy
 
 from .stand_ins import served
 
-RUN = {"thread": "slack:C0HANDLER:1.1", "event": "event-1", "reply_to": None, "owner_message": None}
+RUN = {"thread": "slack:C0HANDLER:1.1", "event": "event-1", "reply_to": None}
 
 
 def tool_call(name: str, args: dict[str, Any], run: str = "run-1", **runtime: Any) -> Any:
@@ -33,17 +33,30 @@ async def ran(_: Any) -> ToolMessage:
     return ToolMessage("ran", tool_call_id="call-1")
 
 
-async def test_only_the_owners_key_starts_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_only_the_owner_and_the_channels_start_a_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("OWNER_LANGSMITH_USER_ID", "owner")
 
-    def start(principal: Any) -> None:
-        runtime: Any = SimpleNamespace(server_info=SimpleNamespace(principal=principal))
+    def start(principal: str | None, source: str | None = "http") -> None:
+        info = SimpleNamespace(
+            principal=principal and SimpleNamespace(id=principal),
+            source=source and SimpleNamespace(provider=source),
+        )
+        runtime: Any = SimpleNamespace(server_info=info)
         owner_only.before_agent({"messages": []}, runtime)
 
-    start(SimpleNamespace(id="langsmith:user:owner"))
-    for principal in (None, SimpleNamespace(id="langsmith:user:someone")):
+    start("langsmith:user:owner")
+    start("U0OWNER", "slack")
+    start("switchboard", "switchboard")
+    for principal, source in (
+        (None, None),
+        ("langsmith:user:someone", "http"),
+        ("switchboard", "http"),
+        ("someone", "studio"),
+    ):
         with pytest.raises(PermissionError):
-            start(principal)
+            start(principal, source)
 
 
 async def test_there_are_no_subagents() -> None:
@@ -74,8 +87,8 @@ async def test_an_interrupt_is_no_failure(layer: Switchboard) -> None:
     request = tool_call("", {})
     request.state["switchboard"] = RUN | {"reply_to": "task:asked"}
     with pytest.raises(GraphInterrupt):
-        await Reply().awrap_model_call(request, model)
-    assert not await layer.select("SELECT _id FROM thread.message")
+        await Record().awrap_model_call(request, model)
+    assert not await layer.select("SELECT _id FROM thread.run_ended")
 
 
 async def test_the_commands_get_through_the_proxy_and_nothing_else_does(
@@ -112,7 +125,7 @@ async def test_the_commands_get_through_the_proxy_and_nothing_else_does(
             monkeypatch.setenv("SWITCHBOARD_URL", reached)
             await shell("task new 'It works' --id works")
             assert '"title": "It works"' in await shell("task show works")
-            await shell("watch list")
+            await shell("watch list --for works")
             # Another run on the thread has them installed again.
             assert "slack:C0HANDLER:1.1" in await shell("task show works", "run-2")
 

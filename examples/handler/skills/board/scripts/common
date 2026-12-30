@@ -109,20 +109,17 @@ drop_all() {
   for name in $names; do drop "$name"; done
 }
 
-# later <verb> <name> <thread> <reply_to> <what it is> <more, as SQL> <from, where and when>: sets up a
-# subscription that starts runs on the thread. Their final message goes to reply_to, if there is one.
+# later <verb> <name> <thread> <what it is> <more, as SQL> <from, where and when>: sets up a
+# subscription that starts runs on the thread. Nobody asked for those just now, so their final
+# message goes to nobody.
 later() {
   run_sql "$1 SUBSCRIPTION \"$2\" AS
-    SELECT $(quote "$5 (event ") || _id || $(quote ").
+    SELECT $(quote "$4 (event ") || _id || $(quote ").
 Your thread: $3
-Your final message goes to ${4:-nobody}.
+Your final message goes to nobody.
 
-") || $6 AS prompt, _id AS event, '$3' AS thread, $(quote_or_null "$4")::TEXT AS reply_to
-    $7
-    DELIVER TO handler
-    WITH (thread_id = '$3', input_map = '{
-      \"messages\": [{\"role\": \"user\", \"content\": \"\$prompt\"}],
-      \"switchboard\": {\"thread\": \"\$thread\", \"event\": \"\$event\", \"reply_to\": \"\$reply_to\", \"owner_message\": null}
-    }')" >/dev/null
+") || $5 AS prompt, _id AS event, '$3' AS thread, NULL::TEXT AS reply_to
+    $6
+    DELIVER TO handler" >/dev/null
   echo "$2"
 }

@@ -3,12 +3,13 @@
 import asyncio
 import json
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from switchboard_sdk import Switchboard
 
 from .conftest import CHANNEL, Outside
-from .stand_ins import CommandFailed, Deployment, command
+from .stand_ins import CommandFailed, Deployment, FakeSlack, command, until
 
 THREAD = f"slack:{CHANNEL}:100.1"
 PULL = "acme/app#7"
@@ -18,21 +19,14 @@ async def task(*args: str, **told: str) -> str:
     return await run_on("task", *args, **told)
 
 
-async def watch(on: str, values: str, why: str, **told: str) -> str:
+async def watch(on: str, values: str, why: str, *more: str, **told: str) -> str:
     kind = "pr" if "#" in on else "task"
-    return await run_on("watch", kind, on, "--on", values, "--why", why, **told)
+    return await run_on("watch", kind, on, "--on", values, "--why", why, *more, **told)
 
 
-async def run_on(
-    name: str, *args: str, thread: str = THREAD, event: str = "", reply_to: str = ""
-) -> str:
+async def run_on(name: str, *args: str, thread: str = THREAD, event: str = "") -> str:
     """Runs a command as a run on `thread` does."""
-    told = {
-        "SWITCHBOARD_THREAD": thread,
-        "SWITCHBOARD_EVENT": event,
-        "SWITCHBOARD_REPLY_TO": reply_to,
-    }
-    return await command(name, *args, **told)
+    return await command(name, *args, SWITCHBOARD_THREAD=thread, SWITCHBOARD_EVENT=event)
 
 
 async def new_tasks(*ids: str) -> None:
@@ -40,10 +34,17 @@ async def new_tasks(*ids: str) -> None:
         await task("new", id, "--id", id)
 
 
-async def messages(layer: Switchboard, text: str) -> list[dict[str, Any]]:
-    """The messages whose body has `text`."""
-    rows = await layer.select("SELECT _in_response_to, reply_to, body FROM thread.message")
-    return [row for row in rows if text in row["body"]]
+async def ended(layer: Switchboard, thread: str, count: int = 1) -> list[dict[str, Any]]:
+    """How the runs on a thread ended, once there are `count` of them."""
+    async with asyncio.timeout(20):
+        while True:
+            rows = await layer.select(
+                "SELECT _in_response_to, reply_to, text, error FROM thread.run_ended"
+                f" WHERE thread = '{thread}' ORDER BY _position"
+            )
+            if len(rows) >= count:
+                return rows
+            await asyncio.sleep(0.02)
 
 
 async def settled(deployment: Deployment) -> None:
@@ -52,136 +53,178 @@ async def settled(deployment: Deployment) -> None:
     await deployment.quiet()
 
 
-async def test_only_the_owners_messages_start_a_run(
-    layer: Switchboard, deployment: Deployment, routes: Outside
+@pytest.mark.usefixtures("routes")
+async def test_a_report_is_posted_where_it_was_asked_for(
+    layer: Switchboard, deployment: Deployment, slack: FakeSlack
 ) -> None:
-    await routes.says("from someone else", sender="U0OTHER")
-    await routes.says("from another channel", channel="C0ELSEWHERE")
-    await routes.says("in the channel")
-    await routes.says("in a DM", channel="D0OWNER", channel_type="im")
-    channel = await deployment.run("in the channel")
-    direct = await deployment.run("in a DM")
-    assert channel.id != direct.id
-    assert f"Your thread: {THREAD}\nMessage: slack:{CHANNEL}:100.2" in channel.prompt
-    assert channel.switchboard["thread"] == THREAD
-    assert channel.switchboard["owner_message"] == f"slack:{CHANNEL}:100.2"
-    await settled(deployment)
-    assert len(deployment.runs) == 2
-    # Its final message goes nowhere: it answers with a tool.
-    assert await layer.select("SELECT * FROM thread.message") == []
-
-
-async def test_what_a_task_ends_with_comes_back(
-    layer: Switchboard, deployment: Deployment, routes: Outside
-) -> None:
-    await routes.says("please fix it")
-    slack = await deployment.run("please fix it")
-    event = slack.switchboard["event"]
-    assert await task("new", "Fix it", "--id", "fix", event=event) == "fix"
+    assert await task("new", "Fix it", "--id", "fix") == "fix"
     assert json.loads(await task("show", "fix"))["thread"] == THREAD
     deployment.answers["fix the bug"] = "It's fixed in v2"
-    sent = await task("send", "fix", "fix the bug", event=event)
-
+    sent = await task("send", "fix", "fix the bug", "--report-back")
     work = await deployment.run("fix the bug")
-    told = {"thread": "task:fix", "event": sent, "reply_to": THREAD, "owner_message": None}
-    assert work.switchboard == told
-    heard = await deployment.run("It's fixed in v2")
-    assert heard.id == slack.id
-    # The thread's last run was the owner's, and a thread keeps its state.
-    assert (slack.switchboard["owner_message"], heard.switchboard["owner_message"]) == (
-        f"slack:{CHANNEL}:100.2",
-        None,
-    )
-    assert heard.switchboard["reply_to"] is None
-    assert heard.prompt.endswith("From task:fix:\n\nIt's fixed in v2")
+    assert work.switchboard == {
+        "thread": "task:fix",
+        "event": sent,
+        "reply_to": THREAD,
+        "owner_message": None,
+        "mentioned": False,
+    }
+    assert f"Your final message goes back to {THREAD}." in work.prompt
+    assert await slack.said("It's fixed") == f"{THREAD} *task:fix* finished:\nIt's fixed in v2"
 
-    # The log says what led to what, and the reply isn't answered.
-    [asked] = await messages(layer, "fix the bug")
-    [reply] = await messages(layer, "It's fixed in v2")
-    assert asked["_in_response_to"] == [event]
-    assert (reply["_in_response_to"], reply["reply_to"]) == ([sent], None)
+    # The log has what led to what, and how it ended.
+    [end] = await ended(layer, "task:fix")
+    assert end["_in_response_to"] == [sent]
+    assert (end["reply_to"], end["text"], end["error"]) == (THREAD, "It's fixed in v2", None)
+    assert json.loads(await task("show", "fix"))["last_run"]["text"] == "It's fixed in v2"
+    # The conversation asked, and nothing runs on it.
     await settled(deployment)
-    assert len(await messages(layer, "")) == 2
+    assert len(deployment.runs) == 1
 
 
 @pytest.mark.usefixtures("routes")
-async def test_a_task_asks_another(deployment: Deployment) -> None:
-    await new_tasks("asker", "expert")
-    deployment.answers["which version has it"] = "version 3 has it"
-    await task("send", "expert", "which version has it", thread="task:asker")
-    asked = await deployment.run("which version has it")
-    answered = await deployment.run("version 3 has it")
-    assert asked.switchboard["thread"] == "task:expert"
-    assert answered.switchboard["thread"] == "task:asker"
-
-
-@pytest.mark.usefixtures("routes")
-async def test_a_message_can_want_no_reply(layer: Switchboard, deployment: Deployment) -> None:
+async def test_a_run_nobody_asked_about_is_quiet(
+    layer: Switchboard, deployment: Deployment, slack: FakeSlack
+) -> None:
     await new_tasks("quiet")
-    deployment.answers["a first question"] = "a first answer"
-    deployment.answers["for you to know"] = "nobody hears this"
-    await task("send", "quiet", "a first question")
-    await deployment.run("a first answer")
-    # The thread's last run did want one, and a thread keeps its state.
-    await task("send", "quiet", "for you to know", "--no-reply")
-    told = await deployment.run("for you to know")
-    assert told.switchboard["reply_to"] is None
-    assert "Your final message goes to nobody" in told.prompt
+    deployment.answers["just do it"] = "nobody hears this"
+    deployment.answers["try the impossible"] = RuntimeError("the model is overloaded")
+    await task("send", "quiet", "a question", "--report-back")
+    await slack.said("*task:quiet* finished:")
+    # The thread's last run was asked for a report, and a thread keeps its state.
+    await task("send", "quiet", "just do it")
+    await task("send", "quiet", "try the impossible")
+    [_, done, failed] = await ended(layer, "task:quiet", 3)
+    assert (done["text"], done["reply_to"]) == ("nobody hears this", None)
+    # The log has what went wrong, although nobody was told.
+    assert "the model is overloaded" in failed["error"]
+    assert "Your final message goes to nobody" in deployment.runs[1].prompt
     await settled(deployment)
-    assert await messages(layer, "nobody hears this") == []
+    assert len(slack.calls) == 1
 
 
 @pytest.mark.usefixtures("routes")
-async def test_a_failed_run_says_so(deployment: Deployment) -> None:
+async def test_a_failure_is_posted_where_it_was_asked_for(
+    layer: Switchboard, deployment: Deployment, slack: FakeSlack
+) -> None:
     await new_tasks("broken")
     deployment.answers["try the impossible"] = RuntimeError("the model is overloaded")
-    await task("send", "broken", "try the impossible")
-    told = await deployment.run("the model is overloaded")
-    assert told.switchboard["thread"] == THREAD
-    assert "From task:broken:\n\nThe run failed, and won't go on by itself." in told.prompt
+    deployment.crashes.add("crash outright")
+    await task("send", "broken", "try the impossible", "--report-back")
+    told = await slack.said("overloaded")
+    assert told.startswith(f"{THREAD} *task:broken* failed: RuntimeError(")
+    await task("send", "broken", "crash outright", "--report-back")
+    await slack.said("*task:broken* failed: it ended early")
+    # The channel doesn't say it again when the run has said it.
+    ends = await ended(layer, "task:broken", 2)
+    assert ["overloaded" in end["error"] for end in ends] == [True, False]
+    await settled(deployment)
+    assert len(slack.calls) == 2
 
 
-async def test_a_run_thats_tried_again_replies_once(
+@pytest.mark.usefixtures("routes")
+async def test_a_task_asks_another(deployment: Deployment, slack: FakeSlack) -> None:
+    await new_tasks("asker", "expert")
+    deployment.answers["which version has it"] = "version 3 has it"
+    deployment.answers["and which has the bug"] = RuntimeError("the model is overloaded")
+    for question, answer in (
+        ("which version has it", "version 3 has it"),
+        ("and which has the bug", "the model is overloaded"),
+    ):
+        await task("send", "expert", question, "--report-back", thread="task:asker")
+        asked = await deployment.run(question)
+        answered = await deployment.run(answer)
+        assert asked.switchboard["thread"] == "task:expert"
+        assert answered.switchboard["thread"] == "task:asker"
+        assert answered.switchboard["reply_to"] is None
+    await settled(deployment)
+    # Two threads can't go back and forth, and neither is Slack's.
+    assert len(deployment.runs) == 4 and not slack.calls
+
+
+@pytest.mark.usefixtures("routes")
+async def test_a_busy_thread_takes_one_at_a_time(deployment: Deployment) -> None:
+    await new_tasks("busy", "other")
+    deployment.held.clear()
+    await task("send", "busy", "the first")
+    await deployment.run("the first")
+    await task("send", "busy", "the second")
+    await task("send", "busy", "the third")
+    await task("send", "other", "beside it")
+    await deployment.run("beside it")
+    # It has been refused a few times, and the refusals aren't failures.
+    seen = deployment.posts
+    await until("more tries", lambda: deployment.posts > seen + 2)
+    assert len(deployment.runs) == 2
+    deployment.held.set()
+    await deployment.run("the third")
+    assert [run.prompt.split("\n\n")[-1] for run in deployment.runs] == [
+        "the first",
+        "beside it",
+        "the second",
+        "the third",
+    ]
+
+
+async def test_a_lost_answer_starts_nothing_twice(
+    layer: Switchboard, deployment: Deployment, routes: Outside
+) -> None:
+    await new_tasks("again")
+    deployment.lost = 2
+    await task("send", "again", "do it once")
+    await deployment.run("do it once")
+    await until("another try", lambda: deployment.posts == 3)
+    await task("send", "again", "and then this")
+    await deployment.run("and then this")
+    await settled(deployment)
+    assert len(deployment.runs) == 2
+    assert await layer.select("SELECT error FROM system.error") == []
+
+
+async def test_a_refused_delivery_is_a_failed_attempt(
+    layer: Switchboard, deployment: Deployment, routes: Outside, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await new_tasks("shut")
+    monkeypatch.setenv("SWITCHBOARD_CHANNEL_SECRET", "another")
+    await task("send", "shut", "let me in")
+    async with asyncio.timeout(20):
+        while not (failed := await layer.select("SELECT error FROM system.error")):
+            await asyncio.sleep(0.05)
+    assert "401" in failed[0]["error"]
+    assert not deployment.runs
+
+
+async def test_a_run_thats_tried_again_ends_once(
     layer: Switchboard, deployment: Deployment
 ) -> None:
     deployment.answers["say it once"] = "said once"
-    given = {
-        "messages": [{"role": "user", "content": "say it once"}],
-        "switchboard": {"thread": "task:again", "event": "evt-1", "reply_to": THREAD},
-    }
-    await deployment.invoke("again-1", given, "the-same")
-    await deployment.invoke("again-2", given, "the-same")
-    assert len(await messages(layer, "said once")) == 1
+    run = {"thread": "task:again", "event": "evt-1", "reply_to": THREAD}
+    given = {"messages": [{"role": "user", "content": "say it once"}], "switchboard": run}
+    id = str(uuid4())
+    await deployment.invoke("again-1", given, id)
+    await deployment.invoke("again-2", given, id)
+    assert len(await ended(layer, "task:again")) == 1
 
 
-async def test_watches_and_reminders_reply_to_whoever_asked(
-    deployment: Deployment, routes: Outside
+async def test_watches_and_reminders_wake_their_task(
+    deployment: Deployment, routes: Outside, slack: FakeSlack
 ) -> None:
     await new_tasks("later")
-    deployment.answers["say it's in"] = "it's in now"
-    deployment.answers["check the release"] = "the release is out"
-    work = {"thread": "task:later", "reply_to": THREAD}
-    await watch(PULL, "merged", "say it's in", **work)
-    await task("remind", "later", "1", "second", "check the release", **work)
-    # A run that nobody waits on comes between.
-    await task("send", "later", "just so you know", "--no-reply")
-    await deployment.run("just so you know")
+    await watch(PULL, "merged", "say it's in", thread="task:later")
+    # The conversation can set them too, and says for which task.
+    await watch("acme/app#8", "commented", "see what they say", "--for", "later")
+    await task("remind", "later", "1", "second", "check the release")
+    await task("send", "later", "a question", "--report-back")
+    await slack.said("finished")
     await routes.pull_request("merged")
-    for started, answer in (
-        ("say it's in", "it's in now"),
-        ("check the release", "the release is out"),
-    ):
+    await routes.pull_request("commented", 8, body="hello there")
+    for started in ("say it's in", "hello there", "check the release"):
         fired = await deployment.run(started)
         assert fired.switchboard["thread"] == "task:later"
-        assert fired.switchboard["reply_to"] == THREAD
-        assert (await deployment.run(answer)).switchboard["thread"] == THREAD
-
-
-async def test_a_watch_that_nobody_waits_on(deployment: Deployment, routes: Outside) -> None:
-    await new_tasks("alone")
-    await watch(PULL, "commented", "look", thread="task:alone")
-    await routes.pull_request("commented", 7, body="all by itself")
-    assert (await deployment.run("all by itself")).switchboard["reply_to"] is None
+        assert fired.switchboard["reply_to"] is None
+    await settled(deployment)
+    # They say what's worth it with a tool.
+    assert len(slack.calls) == 1
 
 
 @pytest.mark.usefixtures("routes")
@@ -233,23 +276,6 @@ async def test_a_watch_lasts_until_its_task_closes(deployment: Deployment, route
     assert len(deployment.runs) == 2
 
 
-async def test_a_conversation_watches_without_a_task(
-    deployment: Deployment, routes: Outside
-) -> None:
-    await routes.says("tell me when it's merged")
-    asked = await deployment.run("tell me when it's merged")
-    # The task that this run would reply to has nothing to do with the watch.
-    name = await watch(PULL, "merged", "tell the owner", reply_to="task:asked")
-    assert name == f"watch_slack:{CHANNEL}:100:1_{PULL}"
-    await routes.pull_request("merged")
-    fired = await deployment.run("tell the owner")
-    assert fired.id == asked.id
-    told = {"thread": THREAD, "reply_to": None, "owner_message": None}
-    assert fired.switchboard == told | {"event": fired.switchboard["event"]}
-    # The run before had them, and a thread keeps its state.
-    assert asked.switchboard.keys() == fired.switchboard.keys()
-
-
 @pytest.mark.usefixtures("routes")
 async def test_a_thread_stops_only_its_own() -> None:
     # Its name starts like the other's, and a name can have dots.
@@ -264,7 +290,7 @@ async def test_a_thread_stops_only_its_own() -> None:
         return (await run_on("watch", "list", thread=thread)).splitlines()
 
     assert len(await listed(mine)) == 3
-    with pytest.raises(CommandFailed, match="this thread has no watch"):
+    with pytest.raises(CommandFailed, match="task:v1.2 has no watch"):
         await run_on("watch", "stop", kept, thread=mine)
     await run_on("watch", "stop", first, thread=mine)
     assert len(await listed(mine)) == 2 and first not in await listed(mine)
@@ -275,18 +301,23 @@ async def test_a_thread_stops_only_its_own() -> None:
 
 @pytest.mark.usefixtures("layer")
 async def test_what_cant_be_watched() -> None:
-    for thread in ("github:acme/app#7", ""):
-        with pytest.raises(CommandFailed, match="only a task or a Slack conversation can watch"):
+    for thread in (THREAD, "github:acme/app#7", ""):
+        with pytest.raises(CommandFailed, match="only a task can watch"):
             await watch(PULL, "merged", "why", thread=thread)
+    with pytest.raises(CommandFailed, match="there's no task nobody"):
+        await watch(PULL, "merged", "why", "--for", "nobody")
+    on = "task:any"
     with pytest.raises(CommandFailed, match="has no opened to watch"):
-        await watch(PULL, "opened", "why")
+        await watch(PULL, "opened", "why", thread=on)
     with pytest.raises(CommandFailed, match="needs --on and --why"):
-        await run_on("watch", "pr", PULL)
+        await run_on("watch", "pr", PULL, thread=on)
     with pytest.raises(CommandFailed, match="isn't owner/repo#number"):
-        await run_on("watch", "pr", "acme/app", "--on", "merged", "--why", "why")
+        await run_on("watch", "pr", "acme/app", "--on", "merged", "--why", "why", thread=on)
 
 
-async def test_a_review_request_hands_over(deployment: Deployment, routes: Outside) -> None:
+async def test_a_review_request_hands_over(
+    deployment: Deployment, routes: Outside, slack: FakeSlack
+) -> None:
     for number, reviewer in ((8, "someone"), (9, "owner")):
         link = f"https://github.com/acme/app/pull/{number}"
         await routes.pull_request("review_requested", number, url=link, reviewer=reviewer)
@@ -299,8 +330,8 @@ async def test_a_review_request_hands_over(deployment: Deployment, routes: Outsi
     await task("new", "Review it", "--id", "review", "--thread", kickoff, **here)
     deployment.answers["read the diff"] = "the diff looks right"
     # Nobody talks on the pull request's thread, so the answer goes to the task's.
-    await task("send", "review", "read the diff", **here)
-    assert (await deployment.run("the diff looks right")).switchboard["thread"] == kickoff
+    await task("send", "review", "read the diff", "--report-back", **here)
+    assert (await slack.said("the diff looks right")).startswith(kickoff)
 
 
 async def test_a_task_folds_from_its_events(layer: Switchboard) -> None:
@@ -327,14 +358,16 @@ async def test_a_task_folds_from_its_events(layer: Switchboard) -> None:
 
 
 @pytest.mark.usefixtures("layer")
-async def test_a_message_needs_another_thread() -> None:
+async def test_a_message_needs_another_task() -> None:
     await new_tasks("somebody")
     with pytest.raises(CommandFailed, match="is this thread"):
-        await task("send", THREAD, "to myself")
+        await task("send", "somebody", "to myself", thread="task:somebody")
+    with pytest.raises(CommandFailed, match="there's no task slack:"):
+        await task("send", THREAD, "to a conversation")
     with pytest.raises(CommandFailed, match="there's no task nobody"):
         await task("send", "nobody", "hello")
     with pytest.raises(CommandFailed, match="this run has no thread"):
-        await task("send", "somebody", "from nowhere", thread="")
+        await task("send", "somebody", "from nowhere", "--report-back", thread="")
 
 
 async def test_any_text_is_only_ever_text(

@@ -5,107 +5,70 @@ from typing import Any
 import httpx
 from switchboard_sdk import Switchboard
 
-from .conftest import attach, bridge, working
-from .stand_ins import Deployment, FakeGitHub, FakeSlack, command, until
+from .conftest import CHANNEL, Outside, attach, bridge, working
+from .stand_ins import Deployment, FakeGitHub, command
 from .test_github import SOMEONE, ago
 
+EVENT = "pull_request.commented"
 
-async def call(client: httpx.AsyncClient, method: str, headers: Any = None, **params: Any) -> Any:
-    """A JSON-RPC call to the Slack server, as Switchboard makes them."""
+
+async def call(client: httpx.AsyncClient, method: str, **params: Any) -> Any:
+    """A JSON-RPC call to the GitHub server, as Switchboard makes them."""
     answer = await client.post(
-        "/slack",
+        "/github",
         json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-        headers={"accept": "application/json, text/event-stream", **(headers or {})},
+        headers={"accept": "application/json, text/event-stream"},
     )
     return answer.json()
 
 
 async def poll(client: httpx.AsyncClient, cursor: str | None) -> Any:
-    answer = await call(client, "events/poll", name="message.posted", cursor=cursor, maxEvents=2)
-    return answer["result"]
+    return (await call(client, "events/poll", name=EVENT, cursor=cursor, maxEvents=2))["result"]
 
 
-def texts(page: Any) -> list[str]:
-    return [event["data"]["text"] for event in page["events"]]
+def bodies(page: Any) -> list[str]:
+    return [event["data"]["body"] for event in page["events"]]
 
 
-async def test_it_says_what_it_cant_do(
-    tmp_path: Path, slack: FakeSlack, github: FakeGitHub
-) -> None:
-    async with bridge(tmp_path, slack, github) as (client, _):
-        [listed] = (await call(client, "events/list"))["result"]["events"]
-        assert listed["name"] == "message.posted"
+async def test_it_says_what_it_cant_do(tmp_path: Path, github: FakeGitHub) -> None:
+    async with bridge(tmp_path, github) as (client, _):
+        listed = (await call(client, "events/list"))["result"]["events"]
+        assert EVENT in [event["name"] for event in listed]
         assert (await call(client, "events/poll", name="nothing"))["error"]["code"] == -32_023
         # A web page can't read it.
         page = {"origin": "https://example.com"}
-        assert (await client.post("/slack", json={}, headers=page)).status_code == 403
+        assert (await client.post("/github", json={}, headers=page)).status_code == 403
 
 
-async def test_messages_come_in_once_and_in_pages(
-    tmp_path: Path, slack: FakeSlack, github: FakeGitHub
+async def test_events_come_in_pages_and_a_cursor_outlives_a_restart(
+    tmp_path: Path, github: FakeGitHub, layer: Switchboard
 ) -> None:
-    async with bridge(tmp_path, slack, github) as (client, _):
-        start = (await poll(client, None))["cursor"]
-        await slack.send("1.1", "one")
-        await slack.send("1.1", "one", "again")
-        await slack.send("1.2", "an edit", subtype="message_changed")
-        await slack.send("1.3", "its own", user="U0HANDLER")
-        await slack.send("1.4", "two", thread_ts="1.1")
-        forwarded = {"author_name": "Ann", "from_url": "https://x.slack.com/1", "text": "hello"}
-        file = {"name": "a.png", "permalink": "https://x.slack.com/f"}
-        await slack.send("1.5", "three", attachments=[forwarded], files=[file])
-        first = await poll(client, start)
+    async with bridge(tmp_path, github) as (client, journal):
+        await attach(layer, client)
+        cursor = (await poll(client, None))["cursor"]
+        for body in ("one", "two", "three"):
+            await Outside(layer, journal).pull_request("commented", body=body)
+        first = await poll(client, cursor)
+        assert (bodies(first), first["hasMore"]) == (["one", "two"], True)
+    async with bridge(tmp_path, github) as (client, _):
         second = await poll(client, first["cursor"])
-    assert (texts(first), first["hasMore"]) == (["one", "two"], True)
-    assert (texts(second), second["hasMore"]) == (["three"], False)
-    assert [event["data"]["thread_ts"] for event in first["events"]] == ["1.1", "1.1"]
-    assert second["events"][0]["data"]["quoted"] == (
-        "Ann\nhttps://x.slack.com/1\nhello\n\nFile a.png: https://x.slack.com/f"
-    )
-
-
-async def test_a_new_connection_takes_over(
-    tmp_path: Path, slack: FakeSlack, github: FakeGitHub
-) -> None:
-    async with bridge(tmp_path, slack, github) as (client, _):
-        cursor = (await poll(client, None))["cursor"]
-        [old] = slack.sockets
-        await old.send_json({"type": "disconnect", "reason": "refresh_requested"})
-        await until("a new connection", lambda: slack.sockets[-1] is not old)
-        await slack.send("2.1", "after")
-        assert texts(await poll(client, cursor)) == ["after"]
-
-
-async def test_a_cursor_outlives_a_restart(
-    tmp_path: Path, slack: FakeSlack, github: FakeGitHub
-) -> None:
-    async with bridge(tmp_path, slack, github) as (client, _):
-        cursor = (await poll(client, None))["cursor"]
-        await slack.send("3.1", "before the restart")
-    async with bridge(tmp_path, slack, github) as (client, _):
-        page = await poll(client, cursor)
-        assert (texts(page), page["truncated"]) == (["before the restart"], False)
+        assert (bodies(second), second["hasMore"]) == (["three"], False)
+        assert not second["truncated"]
         assert (await poll(client, "lost.9"))["truncated"]
 
 
 async def test_nothing_is_lost_while_its_down(
-    tmp_path: Path,
-    slack: FakeSlack,
-    github: FakeGitHub,
-    layer: Switchboard,
-    deployment: Deployment,
+    tmp_path: Path, github: FakeGitHub, layer: Switchboard, deployment: Deployment
 ) -> None:
     async with AsyncExitStack() as stack:
-        async with bridge(tmp_path, slack, github) as (client, _):
+        async with bridge(tmp_path, github) as (client, _):
             port = client.base_url.port or 0
             await attach(layer, client)
             await stack.enter_async_context(working(layer))
 
-            await slack.send("10.1", "watch my pull request")
-            asked = (await deployment.run("watch my pull request")).switchboard
-            assert asked["event"] == "slack:C0HANDLER:10.1"
-
-            await command("task", "new", "Land it", "--id", "land", "--thread", asked["thread"])
+            await command(
+                "task", "new", "Land it", "--id", "land", "--thread", f"slack:{CHANNEL}:10.1"
+            )
             watch = ("pr", "acme/app#7", "--on", "checks_completed", "--why", "land it")
             await command("watch", *watch, SWITCHBOARD_THREAD="task:land")
             check = {"name": "test", "status": "completed", "conclusion": "failure"}
@@ -114,6 +77,6 @@ async def test_nothing_is_lost_while_its_down(
             assert checks.switchboard["thread"] == "task:land"
         requested = {"event": "review_requested", "id": 1, "actor": SOMEONE, "created_at": ago()}
         github.timeline.append(requested | {"requested_reviewer": {"login": "owner"}})
-        async with bridge(tmp_path, slack, github, port):
+        async with bridge(tmp_path, github, port):
             review = await deployment.run("asked to review acme/app#7")
             assert review.switchboard["thread"] == "github:acme/app#7"
