@@ -1,17 +1,19 @@
 //! Projections: the statements that keep one's rows as the log grows, and those that read it.
 //!
-//! A projection keeps the rows of its query, and of every projection inside it, as a node of
-//! its own. So nothing it reads can be at another position than it is. For each event, the
-//! statements go through the nodes, inputs first: a fold steps its one group, and the others
-//! work out again the rows whose inputs changed. A row that's gone keeps its place with NULL
-//! `data` until the nodes after it have seen that.
+//! A projection keeps the rows of its query as nodes, and reads those of the projections in it
+//! from their own builds, which have to be at the same event. For each event, the statements go
+//! through the nodes, inputs first: a fold steps its one group, and the others work out again
+//! the rows whose inputs changed. A row that's gone keeps its place with NULL `data` until
+//! every node after it has seen that, in this projection and in those that read it. Then
+//! [`SWEEP`] takes it away.
 //!
-//! In [`Plan::step`], `$1` is the build and `$2` the event's position.
+//! In [`Plan::step`], `$1` is the builds, this one and then those of [`Plan::inputs`], and `$2`
+//! the event's position.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-use switchboard_dialect::bound::{Expr, Fold, Join, Output, Relation, Select, Side};
+use switchboard_dialect::bound::{Expr, Fold, Join, Output, Projection, Relation, Select, Side};
 use switchboard_dialect::types::Type;
 
 use crate::expr::expr;
@@ -51,11 +53,20 @@ CREATE OR REPLACE AGGREGATE latest_by_position(anyelement)
   (SFUNC = latest_by_position_step, STYPE = anyelement);
 ";
 
+/// Takes away the rows of the builds `$1` that the event `$2` left with no `data`.
+pub const SWEEP: &str = "DELETE FROM projection_rows \
+     WHERE build = ANY($1::int8[]) AND changed = $2::int8 AND data IS NULL";
+
+/// The build that a plan's own nodes are in, by its place among the builds.
+const OWN: usize = 1;
+
 /// Everything the store needs to keep a projection and read it. It's kept with the rows, so a
 /// build goes on as it started whatever the catalog says since.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
-    /// The types of the events it reads. `None` is every event.
+    /// The projections it reads, directly or through others.
+    pub inputs: Vec<String>,
+    /// The types of the events it reads, itself or through those. `None` is every event.
     pub events: Option<Vec<String>>,
     /// Run once, before the first event: rows that are there with nothing in them.
     pub seed: Vec<String>,
@@ -63,34 +74,28 @@ pub struct Plan {
     /// `step`, to run again after it failed: see [`Reads::explained`]. Empty if that would say
     /// no more.
     pub explained: Vec<String>,
-    /// Its output columns, and the names of their types.
-    pub columns: Vec<(String, String)>,
-    /// Its rows as kept, in the build `place.build`.
+    /// Whether an event can take a row away, for [`SWEEP`].
+    pub drops_rows: bool,
+    /// Its rows as kept, in the builds `place.builds`.
     stored: String,
-    /// Its rows as of `place.until`, from the log.
-    as_of: String,
 }
 
-/// How a `SELECT` reads one projection.
+/// The rows that a `SELECT` reads one projection from.
 #[derive(Debug, Clone)]
 pub struct Live {
-    pub build: i64,
-    /// Works its rows out from the log as of this position. `None` is as they're kept.
-    pub as_of: Option<i64>,
+    /// Its build, and then those of its inputs.
+    pub builds: Vec<i64>,
     pub plan: Plan,
 }
 
 impl Live {
     pub(crate) fn rows(&self) -> String {
-        let sql = match self.as_of {
-            Some(_) => &self.plan.as_of,
-            None => &self.plan.stored,
-        };
+        let builds: Vec<String> = self.builds.iter().map(i64::to_string).collect();
         format!(
-            "SELECT found.* FROM (SELECT {}::int8 AS build, {}::int8 AS until) AS place, \
-             LATERAL ({sql}) AS found",
-            self.build,
-            self.as_of.unwrap_or_default()
+            "SELECT found.* FROM (SELECT ARRAY[{}]::int8[] AS builds) AS place, \
+             LATERAL ({}) AS found",
+            builds.join(", "),
+            self.plan.stored
         )
     }
 }
@@ -174,17 +179,14 @@ pub fn plan(query: &Select) -> Plan {
         explained.step.clear();
     }
     let types: Vec<(String, Type)> = output_types(query);
-    let columns = types
-        .iter()
-        .map(|(name, ty)| (name.clone(), ty.to_string()));
     Plan {
+        inputs: planner.inputs,
         events: planner.events.map(|events| events.into_iter().collect()),
         seed: planner.seed.unwrap_or_default(),
         step: planner.step,
         explained: explained.step,
-        columns: columns.collect(),
-        stored: kept(shape.id, "place.build", &types, "", Some(&shape)),
-        as_of: rows(query, &Reads::only("e._position <= place.until")),
+        drops_rows: planner.drops_rows,
+        stored: kept(&shape, "place.builds", &types, "", true),
     }
 }
 
@@ -194,6 +196,9 @@ fn output_types(query: &Select) -> Vec<(String, Type)> {
 }
 
 struct Planner {
+    /// The build that its nodes are in.
+    build: usize,
+    inputs: Vec<String>,
     nodes: usize,
     events: Option<BTreeSet<String>>,
     step: Vec<String>,
@@ -207,6 +212,8 @@ struct Planner {
 impl Default for Planner {
     fn default() -> Self {
         Self {
+            build: OWN,
+            inputs: Vec::new(),
             nodes: 0,
             events: Some(BTreeSet::new()),
             step: Vec::new(),
@@ -219,6 +226,7 @@ impl Default for Planner {
 
 /// A node, and where to find the sources of its rows.
 struct Shape {
+    build: usize,
     id: usize,
     width: usize,
     from: From,
@@ -228,6 +236,8 @@ enum From {
     Event,
     Fold,
     Input(Box<Shape>),
+    /// The same rows as another node, which has their `data`.
+    Links(Box<Shape>),
     Join(Box<Shape>, Box<Shape>),
 }
 
@@ -238,12 +248,6 @@ impl Planner {
             ..Self::default()
         };
         let shape = planner.node(query, &[]);
-        if planner.drops_rows {
-            planner.step.push(
-                "DELETE FROM projection_rows WHERE build = $1::int8 AND changed = $2::int8 AND data IS NULL"
-                    .to_owned(),
-            );
-        }
         (planner, shape)
     }
 
@@ -262,8 +266,16 @@ impl Planner {
                 self.reads(&query.relation);
                 let id = self.id();
                 let new = rows(query, &self.only("e._position = $2::int8"));
-                self.push(write(id, query, link, "NULL::bytea", "NULL::jsonb", &new));
+                self.push(write(
+                    id,
+                    &query.outputs,
+                    link,
+                    "NULL::bytea",
+                    "NULL::jsonb",
+                    &new,
+                ));
                 Shape {
+                    build: self.build,
                     id,
                     width: 1,
                     from: From::Event,
@@ -277,32 +289,33 @@ impl Planner {
                     None => self.fold(id, query, fold, link),
                 }
                 Shape {
+                    build: self.build,
                     id,
                     width: 1,
                     from: From::Fold,
                 }
             }
             Relation::Projection(projection) => {
-                let input = self.node(&projection.query, &[]);
-                let id = self.id();
-                self.drops_rows = true;
-                self.push(format!(
-                    "UPDATE projection_rows AS p SET data = NULL, changed = $2::int8 \
-                     FROM projection_rows AS c WHERE {} AND {} AND c.changed = $2::int8 \
-                     AND p.ord = c.ord",
-                    in_node("p", id),
-                    in_node("c", input.id)
-                ));
+                let input = self.input(projection);
+                let id = self.follow(&input);
                 let changed = " AND r.changed = $2::int8";
-                let from = kept(input.id, "$1::int8", &projection.columns, changed, None);
+                let from = kept(&input, "$1::int8[]", &projection.columns, changed, false);
                 let filter = query.filter.as_ref();
                 let filter = filter.map_or(String::new(), |f| format!(" WHERE {}", expr(f)));
                 let new = format!(
                     "SELECT e._order{} FROM ({from}) AS e{filter}",
                     columns(&query.outputs)
                 );
-                self.push(write(id, query, link, "NULL::bytea", "NULL::jsonb", &new));
+                self.push(write(
+                    id,
+                    &query.outputs,
+                    link,
+                    "NULL::bytea",
+                    "NULL::jsonb",
+                    &new,
+                ));
                 Shape {
+                    build: self.build,
                     id,
                     width: input.width,
                     from: From::Input(Box::new(input)),
@@ -310,6 +323,48 @@ impl Planner {
             }
             Relation::Join(join) => self.join(query, join, link),
         }
+    }
+
+    /// Where the rows of `projection` are, in a build of its own.
+    fn input(&mut self, projection: &Projection) -> Shape {
+        let name = &projection.name;
+        let known = self.inputs.iter().position(|input| input == name);
+        let place = known.unwrap_or_else(|| {
+            self.inputs.push(name.clone());
+            self.inputs.len() - 1
+        });
+        // Planned as its own plan is, to find its last node.
+        let mut planner = Self {
+            build: OWN + 1 + place,
+            inputs: std::mem::take(&mut self.inputs),
+            ..Self::default()
+        };
+        let shape = planner.node(&projection.query, &[]);
+        self.inputs = planner.inputs;
+        self.events = match (self.events.take(), planner.events) {
+            (Some(events), Some(more)) => Some(events.into_iter().chain(more).collect()),
+            _ => None,
+        };
+        if planner.seed.is_some() {
+            self.seed.get_or_insert_default();
+        }
+        shape
+    }
+
+    /// A new node with a row for each of `input`'s, which loses those that changed there. The
+    /// caller writes them again.
+    fn follow(&mut self, input: &Shape) -> usize {
+        let id = self.id();
+        self.drops_rows = true;
+        self.push(format!(
+            "INSERT INTO projection_rows (build, node, ord, changed) \
+             SELECT {}, {id}, c.ord, $2::int8 FROM projection_rows AS c \
+             WHERE {} AND c.changed = $2::int8 \
+             ON CONFLICT (build, node, ord) DO UPDATE SET data = NULL, changed = excluded.changed",
+            own(),
+            input.is_node("c", "$1::int8[]")
+        ));
+        id
     }
 
     fn id(&mut self) -> usize {
@@ -349,7 +404,14 @@ impl Planner {
                 key(fold),
                 fold::groups(fold, &from)
             );
-            let seed = write(id, query, link, "e._key", "e._state", &new(&groups));
+            let seed = write(
+                id,
+                &query.outputs,
+                link,
+                "e._key",
+                "e._state",
+                &new(&groups),
+            );
             self.seed.get_or_insert_default().push(seed);
         }
         let from = relation(&fold.relation, &self.only("e._position = $2::int8"));
@@ -366,11 +428,12 @@ impl Planner {
         );
         let new = new(&groups).replacen("e._order", "e._place AS _order", 1);
         self.step
-            .push(write(id, query, link, "e._key", "e._state", &new));
+            .push(write(id, &query.outputs, link, "e._key", "e._state", &new));
         self.step.push(format!(
             "INSERT INTO projection_sources (build, node, first, position) \
-             SELECT $1::int8, {id}, p.ord[1], $2::int8 FROM projection_rows AS p WHERE {} AND p.changed = $2::int8",
-            in_node("p", id)
+             SELECT {own}, {id}, p.ord[1], $2::int8 FROM projection_rows AS p WHERE {} AND p.changed = $2::int8",
+            in_node("p", id),
+            own = own()
         ));
     }
 
@@ -396,7 +459,8 @@ impl Planner {
         );
         let positions = format!(
             "ARRAY(SELECT $2::int8 UNION ALL SELECT s.position FROM projection_sources AS s \
-             WHERE s.build = $1::int8 AND s.node = {id} AND s.first IN ({changed}))"
+             WHERE s.build = {own} AND s.node = {id} AND s.first IN ({changed}))",
+            own = own()
         );
         let from = relation(
             &fold.relation,
@@ -421,24 +485,28 @@ impl Planner {
             columns(&query.outputs),
             fold::groups(fold, &from)
         );
-        self.push(write(id, query, link, "e._key", "e._state", &new));
+        self.push(write(id, &query.outputs, link, "e._key", "e._state", &new));
         self.push(format!(
             "UPDATE projection_sources AS s SET first = now.first \
              FROM (SELECT p.ord[1] AS first FROM projection_rows AS p \
              WHERE {} AND p.changed = $2::int8 AND p.data IS NOT NULL) AS now \
-             WHERE s.build = $1::int8 AND s.node = {id} AND s.first IN ({changed})",
-            in_node("p", id)
+             WHERE s.build = {own} AND s.node = {id} AND s.first IN ({changed})",
+            in_node("p", id),
+            own = own()
         ));
         self.push(format!(
             "INSERT INTO projection_sources (build, node, first, position) \
-             SELECT $1::int8, {id}, p.ord[1], $2::int8 FROM projection_rows AS p \
+             SELECT {own}, {id}, p.ord[1], $2::int8 FROM projection_rows AS p \
              WHERE {} AND p.changed = $2::int8 AND p.data IS NOT NULL",
-            in_node("p", id)
+            in_node("p", id),
+            own = own()
         ));
     }
 
     /// The rows of a join that `$2` changes are those of the rows on the left that changed,
-    /// or that match a row on the right that did, as it is or as it was.
+    /// or that match a row on the right that did, as it is or as it was. OFFSET has Postgres
+    /// look up what goes with each of those. It would rather join whole nodes while it has no
+    /// statistics on them.
     fn join(&mut self, query: &Select, join: &Join, link: &[Expr]) -> Shape {
         self.drops_rows = true;
         let mut query = query.clone();
@@ -455,8 +523,10 @@ impl Planner {
         let id = self.id();
         let affected = format!(
             "SELECT l.ord FROM projection_rows AS l WHERE {l} AND l.changed = $2::int8 \
-             UNION SELECT l.ord FROM projection_rows AS r JOIN projection_rows AS l \
-             ON {l} AND l.link IN (r.link, r.was) WHERE {r} AND r.changed = $2::int8",
+             UNION SELECT l.ord FROM projection_rows AS r CROSS JOIN LATERAL (\
+             SELECT l.ord FROM projection_rows AS l \
+             WHERE {l} AND l.link = ANY(ARRAY[r.link, r.was]) OFFSET 0) AS l \
+             WHERE {r} AND r.changed = $2::int8",
             l = in_node("l", left.id),
             r = in_node("r", right.id),
         );
@@ -470,17 +540,24 @@ impl Planner {
         let nowhere = nowhere(right.width);
         let from = format!(
             "SELECT l._order || coalesce(r._order, {nowhere}) AS _order{} \
-             FROM ({}) AS l {} ({}) AS r ON l._link = r._link",
+             FROM ({affected}) AS touched CROSS JOIN LATERAL ({}) AS l \
+             {} LATERAL ({}) AS r ON TRUE",
             both(&join),
             kept(
-                left.id,
-                "$1::int8",
+                &left,
+                "$1::int8[]",
                 &join.left.columns,
-                &format!(" AND r.ord IN ({affected})"),
-                None
+                " AND r.ord = touched.ord OFFSET 0",
+                false
             ),
             joins(&join),
-            kept(right.id, "$1::int8", &join.right.columns, "", None)
+            kept(
+                &right,
+                "$1::int8[]",
+                &join.right.columns,
+                " AND r.link = l._link OFFSET 0",
+                false
+            )
         );
         let filter = query.filter.as_ref();
         let filter = filter.map_or(String::new(), |f| format!(" WHERE {}", expr(f)));
@@ -488,15 +565,24 @@ impl Planner {
             "SELECT e._order{} FROM ({from}) AS e{filter}",
             columns(&query.outputs)
         );
-        self.push(write(id, &query, link, "NULL::bytea", "NULL::jsonb", &new));
+        self.push(write(
+            id,
+            &query.outputs,
+            link,
+            "NULL::bytea",
+            "NULL::jsonb",
+            &new,
+        ));
         Shape {
+            build: self.build,
             id,
             width: left.width + right.width,
             from: From::Join(Box::new(left), Box::new(right)),
         }
     }
 
-    /// Plans one side of a join, which keeps only the columns that the join uses.
+    /// Plans one side of a join, which keeps only the columns that the join uses. Of another
+    /// projection's rows it keeps only the links.
     fn side(
         &mut self,
         side: &mut Side,
@@ -512,9 +598,18 @@ impl Planner {
             expr.columns(&mut |key, _| needed.extend([key.clone()]));
         }
         if let Relation::Projection(projection) = &side.relation {
-            // Its sources are worked out from its events, so they aren't kept again.
             side.columns.retain(|(key, _)| needed.contains(key));
-            return self.node(&projection.query, &on);
+            let input = self.input(projection);
+            let id = self.follow(&input);
+            let changed = " AND r.changed = $2::int8";
+            let new = kept(&input, "$1::int8[]", &side.columns, changed, false);
+            self.push(write(id, &[], &on, "NULL::bytea", "NULL::jsonb", &new));
+            return Shape {
+                build: self.build,
+                id,
+                width: input.width,
+                from: From::Links(Box::new(input)),
+            };
         }
         side.columns.retain(|(key, _)| needed.contains(key));
         let outputs = side.columns.iter().map(|(key, ty)| Output {
@@ -533,13 +628,19 @@ impl Planner {
     }
 }
 
-/// Puts the rows of `new` in the node `id`. `new` has the query's outputs and `_order`; its
-/// other columns are for `key` and `state`.
-fn write(id: usize, query: &Select, link: &[Expr], key: &str, state: &str, new: &str) -> String {
-    let outputs = output_types(query);
+/// Puts the rows of `new` in the node `id`. `new` has `_order` and the `outputs` to keep; its
+/// other columns are for `link`, `key` and `state`.
+fn write(
+    id: usize,
+    outputs: &[Output],
+    link: &[Expr],
+    key: &str,
+    state: &str,
+    new: &str,
+) -> String {
     let outputs: Vec<(String, Expr)> = outputs
-        .into_iter()
-        .map(|(name, ty)| (name.clone(), Expr::column(name, ty)))
+        .iter()
+        .map(|o| (o.name.clone(), Expr::column(o.name.as_str(), o.expr.ty)))
         .collect();
     let link = if link.is_empty() {
         "NULL::bytea".to_owned()
@@ -557,27 +658,42 @@ fn write(id: usize, query: &Select, link: &[Expr], key: &str, state: &str, new: 
     };
     format!(
         "INSERT INTO projection_rows AS p (build, node, ord, key, link, state, data, changed) \
-         SELECT $1::int8, {id}, e._order, {key}, {link}, {state}, {}, $2::int8 FROM ({new}) AS e \
+         SELECT {}, {id}, e._order, {key}, {link}, {state}, {}, $2::int8 FROM ({new}) AS e \
          ON CONFLICT (build, node, ord) DO UPDATE SET key = excluded.key, \
          link = excluded.link, was = p.link, state = excluded.state, data = excluded.data, \
          changed = excluded.changed",
+        own(),
         record(outputs.iter().map(|(name, output)| (name, output)))
     )
 }
 
-/// The rows a node keeps, with `columns` read out of them.
+/// The rows of the node `shape`, with `columns` read out of them.
 fn kept(
-    id: usize,
-    build: &str,
+    shape: &Shape,
+    builds: &str,
     columns: &[(String, Type)],
     only: &str,
-    shape: Option<&Shape>,
+    has_sources: bool,
 ) -> String {
-    let sources = shape.map(|shape| shape.sources("r.ord"));
-    let sources = sources.map_or(String::new(), |sources| format!(", {sources} AS _sources"));
-    let in_node = format!("r.build = {build} AND r.node = {id}");
+    let sources = match has_sources {
+        true => format!(", {} AS _sources", shape.sources("r.ord")),
+        false => String::new(),
+    };
+    let in_node = shape.is_node("r", builds);
+    let (data, join) = match &shape.from {
+        // OFFSET keeps this to one lookup for each row, whatever Postgres expects to find.
+        From::Links(input) => {
+            let join = format!(
+                " CROSS JOIN LATERAL (SELECT d.data FROM projection_rows AS d \
+                 WHERE {} AND d.ord = r.ord OFFSET 0) AS d",
+                input.is_node("d", builds)
+            );
+            ("d.data", join)
+        }
+        _ => ("r.data", String::new()),
+    };
     let columns = columns.iter().map(|(name, ty)| {
-        let value = read("r.data", name, *ty);
+        let value = read(data, name, *ty);
         // As in `stored`: a condition on it can come before the WHERE, and other nodes have
         // columns of this name with other types.
         let value = match ty {
@@ -587,24 +703,30 @@ fn kept(
         format!(", {value} AS {}", quoted(name))
     });
     format!(
-        "SELECT r.ord AS _order, r.link AS _link{sources}{} FROM projection_rows AS r \
+        "SELECT r.ord AS _order, r.link AS _link{sources}{} FROM projection_rows AS r{join} \
          WHERE {in_node} AND r.data IS NOT NULL{only}",
         columns.collect::<String>()
     )
 }
 
 impl Shape {
+    fn is_node(&self, alias: &str, builds: &str) -> String {
+        format!(
+            "{alias}.build = ({builds})[{}] AND {alias}.node = {}",
+            self.build, self.id
+        )
+    }
+
     /// The positions that the row at `place` was folded from.
     fn sources(&self, place: &str) -> String {
         match &self.from {
             From::Event => format!("array_remove(({place})[1:1], -1::int8)"),
             From::Fold => format!(
                 "ARRAY(SELECT s.position FROM projection_sources AS s \
-                 WHERE s.build = place.build AND s.node = {} AND s.first = ({place})[1] \
-                 ORDER BY s.position)",
-                self.id
+                 WHERE {} AND s.first = ({place})[1] ORDER BY s.position)",
+                self.is_node("s", "place.builds")
             ),
-            From::Input(input) => input.sources(place),
+            From::Input(input) | From::Links(input) => input.sources(place),
             From::Join(left, right) => format!(
                 "ARRAY(SELECT DISTINCT position FROM unnest({} || {}) AS position ORDER BY 1)",
                 left.sources(&format!("({place})[1:{}]", left.width)),
@@ -615,7 +737,11 @@ impl Shape {
 }
 
 fn in_node(alias: &str, id: usize) -> String {
-    format!("{alias}.build = $1::int8 AND {alias}.node = {id}")
+    format!("{alias}.build = {} AND {alias}.node = {id}", own())
+}
+
+fn own() -> String {
+    format!("($1::int8[])[{OWN}]")
 }
 
 /// The hash that finds a group among `fold`'s rows.

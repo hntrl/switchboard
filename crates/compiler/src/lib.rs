@@ -18,7 +18,7 @@ use switchboard_dialect::types::{Const, Scalar, Type};
 pub use delivery::{deliver, reads_event, reroute, route};
 use expr::{expr, sort_key};
 pub use fold::create_aggregate;
-pub use projection::{Live, Plan, Projections, TABLES, plan};
+pub use projection::{Live, Plan, Projections, SWEEP, TABLES, plan};
 
 /// The system columns of the `events` table, under the names the dialect gives them.
 const SYSTEM: &str = "position AS _position, event AS _event, version AS _version, id AS _id, \

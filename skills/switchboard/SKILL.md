@@ -218,7 +218,9 @@ CREATE PROJECTION long_branches AS
   SELECT b.branch, b.runs, r.minutes
   FROM branches b JOIN agent.example.run_finished r ON r.run = b.last_run
   WHERE r.minutes > 30;
+```
 
+```sql
 SELECT * FROM branches WHERE runs > 1;
 SELECT branch, _sources FROM branches AS OF POSITION 1;
 ```
@@ -227,6 +229,9 @@ SELECT branch, _sources FROM branches AS OF POSITION 1;
 - It can be a moment behind. To see an event you just inserted, wait for its `_position`:
   `SELECT … FROM branches WITH (MIN_POSITION = 1849302) WHERE …`. Do that in the next call: one
   that inserts reads projections as they were before it.
+- After `CREATE` or `ALTER PROJECTION` it's `rebuilding`, and can't be read until it has gone through
+  the log. `MIN_POSITION` waits for that too, for 30 seconds: give it that statement's
+  `_position`, in the next call.
 - `_sources` are the positions each row came from: `SELECT * FROM log WHERE _position IN (…)`.
 - `WINDOW SESSION (30 MINUTES)` before `WHERE` splits each group where it went quiet that long,
   and `WINDOWSTART` is when each session began.
@@ -234,7 +239,8 @@ SELECT branch, _sources FROM branches AS OF POSITION 1;
 - `GROUP BY` in a projection reads events, not another projection. `ORDER BY` and `LIMIT` go in
   the `SELECT` that reads it.
 - `SHOW PROJECTIONS` says how far each one is. One that's `stopped` has the reason in `error`:
-  fix the query with `ALTER PROJECTION x AS SELECT …`.
+  fix the query with `ALTER PROJECTION x AS SELECT …`. If `error` says it reads another that
+  stopped, fix that one. Only that one is in `system.error`.
 
 For a fold the aggregates can't do, write the step from one state to the next. Call it with `(*)`:
 

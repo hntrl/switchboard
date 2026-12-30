@@ -1,0 +1,45 @@
+# What the MCP conformance suite's events scenarios can't check on Switchboard, which it counts as
+# failures ("Not testable"). `cargo xtask mcp-conformance` fails if anything else fails, and if one
+# of these passes. A failure that's Switchboard's own doesn't belong here: fix it.
+
+server:
+  # Switchboard doesn't deliver by webhook, which is optional.
+  - events-webhook
+  - events-webhook-delivery
+
+  # `events/list` answers with every event type at once.
+  - events-discovery:sep-3415-list-pagination
+  # Nothing announces a changed list, so there's no `subscriptions/listen` to ask.
+  - events-discovery:sep-3415-capability-list-changed-gated
+
+  # The suite only looks at a first poll, which starts from now and so never has more to read.
+  - events-poll:sep-3415-poll-next-poll-ms-ignored-when-has-more
+  # It has no cursor old enough to be cut off. The conformance `surface` test does this.
+  - events-poll:sep-3415-truncated-returns-fresh-cursor
+  - events-poll:sep-3415-max-age-ms-sets-truncated
+  - events-poll:sep-3415-replay-ceiling-sets-truncated
+
+  # Every event type can be polled and streamed, so none refuses either.
+  - events-poll:sep-3415-poll-mode-unsupported
+  - events-push:sep-3415-stream-mode-unsupported
+  # No argument asks for an `Mcp-Param-*` header.
+  - events-poll:sep-3415-mcp-param-missing-rejected
+  - events-poll:sep-3415-mcp-param-mismatch-rejected
+  - events-push:sep-3415-mcp-param-missing-rejected
+  - events-push:sep-3415-mcp-param-mismatch-rejected
+
+  # These need tools that the suite's own test servers have, to break, end or change an event type
+  # during a stream. The conformance `surface` test ends one by changing its event type.
+  - events-push:sep-3415-stream-error-is-recoverable
+  - events-push:sep-3415-stream-gap-resends-active
+  - events-push:sep-3415-truncated-false-when-no-replay
+  - events-push:sep-3415-stream-terminated-ends-subscription
+  - events-push:sep-3415-stream-final-result-shape
+  - events-push:sep-3415-stream-final-result-timing
+  - events-push:sep-3415-result-type-complete
+  - events-push:sep-3415-removal-terminates-subscriptions
+  - events-push:sep-3415-removal-error-not-found
+  - events-push:sep-3415-removal-error-schema-changed
+  - events-push:sep-3415-removal-additive-no-terminate
+  # Nothing limits how many streams there are.
+  - events-push:sep-3415-error-resource-exhausted

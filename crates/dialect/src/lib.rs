@@ -26,6 +26,6 @@ pub mod types;
 pub use cron::TICKED;
 pub use diagnostic::{Diagnostic, Location};
 pub use lower::is_name;
-pub use parse::{data_type, expression, parse};
+pub use parse::{expression, parse};
 pub use print::{event_name, ident};
 pub use sqlstate::SqlState;

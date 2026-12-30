@@ -197,7 +197,7 @@ async fn events_can_be_followed_without_a_projection() {
 }
 
 #[tokio::test]
-async fn a_rebuilding_projection_gives_its_old_rows_until_the_new_ones_are_ready() {
+async fn nothing_comes_while_a_projection_rebuilds_and_then_its_new_rows_do() {
     let server = Server::new("swb_live_rebuild").await;
     let mut jobs = server.follow("SELECT * FROM jobs").await;
     let old = json!([{ "id": 1, "name": "a", "last": "job.started", "_sources": [5] }]);
@@ -206,6 +206,11 @@ async fn a_rebuilding_projection_gives_its_old_rows_until_the_new_ones_are_ready
         .sql("ALTER PROJECTION jobs AS SELECT id, count(*) AS events FROM job.* GROUP BY id")
         .await;
     jobs.is_quiet().await;
+    // A new one is told to try again.
+    let response = server.get("SELECT * FROM jobs", Some(PAGE)).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let why = text(response).await;
+    assert!(why.contains("`jobs` is rebuilding"), "{why}");
     server.catch_up().await;
     let new = json!([{ "id": 1, "events": 1, "_sources": [5] }]);
     assert_eq!(jobs.rows().await, new);

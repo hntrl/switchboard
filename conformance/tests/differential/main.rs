@@ -73,11 +73,13 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
                 options: Map::new(),
             });
         }
-        // As the server's projector would.
-        while store
-            .project()
-            .await
-            .map_err(|e| format!("{history}\n{e:?}"))?
+        // As the server's projector would, but not always in time for a change.
+        let is_late = !matches!(statement[0], Statement::Select(_)) && generator.is_late();
+        while !is_late
+            && store
+                .project()
+                .await
+                .map_err(|e| format!("{history}\n{e:?}"))?
         {}
         stopped(store, &mut log)
             .await

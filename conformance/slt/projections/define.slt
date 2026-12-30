@@ -19,6 +19,9 @@ CREATE PROJECTION prs AS
   SELECT repo, number, LATEST_BY_POSITION(_event) AS last_event, COLLECT_SET(author) AS people
   FROM pr.* GROUP BY repo, number
 
+statement error the projection `prs` is rebuilding: it's at position 0 of 7
+SELECT * FROM prs
+
 statement count 1
 INSERT INTO pr.merged (repo, number, author) VALUES ('web', 1, 'cat')
 
@@ -118,7 +121,7 @@ query TIIITT
 SELECT name, version, position, lag, status, error FROM system.projections
 ----
 open_prs 2 12 0 running NULL
-prs 1 8 4 running NULL
+prs 1 10 2 running NULL
 
 query TT
 SELECT _event, name FROM system.projection.*

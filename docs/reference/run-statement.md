@@ -13,9 +13,10 @@ description: The MCP tool that runs every Switchboard statement, what it returns
 
 Nothing runs unless all of the text parses. After that they run in order, and each sees what the ones before it did. The call takes effect as a whole: if one statement fails, none of them happened. A call that only reads sees the log at one position throughout.
 
-Two things need a call of their own:
+Three things need a call of their own:
 
 - reading a projection once it has the events you just inserted, with [`MIN_POSITION`](sql/select.md#with-min_position--n). A call that inserts reads projections as they were before it
+- reading a projection that an earlier statement in the call [defines or rebuilds](sql/projections.md#while-one-is-rebuilding)
 - `ATTACH` or `REFRESH` of an MCP server that an earlier statement in the call changes
 
 ## Headers

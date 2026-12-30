@@ -58,22 +58,13 @@ impl Catalog {
         self.projections.values()
     }
 
-    /// The projections whose new version isn't read yet, each with the columns it still has.
-    #[must_use]
-    pub fn serving(&self, columns: Vec<(String, Vec<(String, Type)>)>) -> Self {
-        let mut serving = self.clone();
-        serving.serving = columns.into_iter().collect();
-        serving
-    }
-
     /// The projection `name`, with its query and all that it reads bound.
     pub fn projected(&self, name: &Name) -> Result<bound::Projection> {
         let query = bind::projection(self, &self.projection(name)?.query)?;
         let columns = query.outputs.iter().map(|o| (o.name.clone(), o.expr.ty));
-        let serving = self.serving.get(&name.value).cloned();
         Ok(bound::Projection {
             name: name.value.clone(),
-            columns: serving.unwrap_or_else(|| columns.collect()),
+            columns: columns.collect(),
             query,
         })
     }

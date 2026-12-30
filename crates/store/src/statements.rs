@@ -16,7 +16,7 @@ use crate::Store;
 use crate::catalog::{self, Folded};
 use crate::error::{Error, Failure, Result};
 use crate::events::{Appended, NewEvent, Writer};
-use crate::projections::{hold, reads, replan};
+use crate::projections::{hold_for, reads, replan};
 
 /// The most rows one SELECT returns.
 pub const MAX_ROWS: u64 = 1000;
@@ -155,7 +155,9 @@ impl Store {
         match statement {
             Statement::Select(select) => {
                 self.route_within(writer, select).await?;
-                hold(&writer.tx, select).await?;
+                // The writer has the log, so nothing has been committed since it began.
+                let committed = *self.appended.borrow();
+                hold_for(&writer.tx, select, committed).await?;
                 let folded = self.folded(&writer.tx).await?;
                 read(&writer.tx, &folded.catalog, select).await
             }
@@ -245,8 +247,8 @@ impl Store {
 
 /// The rows of `select`, as `tx` sees things.
 async fn read(tx: &Transaction<'_>, catalog: &Catalog, select: &ast::Select) -> Result<Outcome> {
-    let (serving, reads) = reads(tx, catalog, select).await?;
-    let bound = bind::select(serving.as_ref().unwrap_or(catalog), select)?;
+    let bound = bind::select(catalog, select)?;
+    let reads = reads(tx, select).await?;
     let sql = compiler::select(&bound, &reads, MAX_ROWS + 1);
     let explained = compiler::select(&bound, &reads.explained(), MAX_ROWS + 1);
     let found = if explained == sql {

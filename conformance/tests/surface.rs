@@ -176,6 +176,7 @@ async fn a_poll_reads_after_its_cursor() {
     );
 
     for (params, code) in [
+        (json!({}), -32602),
         (json!({ "name": "a.missing" }), -32023),
         (json!({ "name": "a.noted", "cursor": "99" }), -32602),
         (

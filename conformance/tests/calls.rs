@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use switchboard_conformance::fresh_log;
+use switchboard_conformance::{fresh_log, postgres};
 use switchboard_mcp_events::Listeners;
 use switchboard_server::sql::{self, Failure};
 use switchboard_store::Outcome;
@@ -118,15 +118,105 @@ async fn a_call_that_writes_reads_projections_as_they_were() {
     let said = refused.expect_err("refused").to_string();
     assert!(said.contains("can't wait for 9"), "{said}");
     assert!(said.contains("in the next call"), "{said}");
-    let created = "CREATE PROJECTION more AS SELECT name FROM job.done;
-                   SELECT * FROM more WITH (MIN_POSITION = 8)";
-    let said = run(&log, created).await.expect_err("refused").to_string();
-    assert!(said.contains("can't wait for 8"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(10));
 
     run(&log, &insert).await.expect("inserts");
     let rows = run(&log, &read).await.expect("waits");
     assert_eq!(rows, [json!([["a"], ["b"], ["c"], ["d"]])]);
+}
+
+#[tokio::test]
+async fn a_call_cant_read_a_projection_it_rebuilds() {
+    let log = log("swb_calls_rebuild").await;
+    let made = "CREATE PROJECTION names AS SELECT name FROM job.done;
+                CREATE PROJECTION loud AS SELECT name FROM names WHERE name <> 'z';
+                CREATE PROJECTION done AS SELECT count(*) AS n FROM job.done";
+    run(&log, &format!("{DEFINED} {made}")).await.expect("runs");
+    let read = "SELECT name FROM loud";
+    let rows = run(&log, &format!("{read} WITH (MIN_POSITION = 9)")).await;
+    assert_eq!(rows.expect("waits"), [json!([["a"], ["b"]])]);
+    let waited = run(&log, "SELECT n FROM done WITH (MIN_POSITION = 9)").await;
+    assert_eq!(waited.expect("waits"), [json!([[2]])]);
+
+    // `loud` is rebuilt with the one it reads.
+    let alter = "ALTER PROJECTION names AS SELECT name FROM job.done WHERE name <> 'a'";
+    let drop = "DROP PROJECTION loud; CREATE PROJECTION loud AS SELECT name FROM names";
+    let started = Instant::now();
+    for change in [alter, drop] {
+        for read in [read, "SELECT name FROM loud WITH (MIN_POSITION = 9)"] {
+            let refused = run(&log, &format!("{change}; {read}")).await;
+            let said = refused.expect_err("refused").to_string();
+            assert!(said.contains("`loud` can't be read in the call"), "{said}");
+            assert!(said.contains("in the next call"), "{said}");
+            // All of it was undone, so the rows are still there.
+            let rows = run(&log, read).await.expect("reads");
+            assert_eq!(rows, [json!([["a"], ["b"]])]);
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let status = "SELECT name, version, status, position FROM system.projections";
+    let status = run(&log, status).await.expect("reads");
+    let running = |name| json!([name, 1, "running", 9]);
+    assert_eq!(
+        status,
+        [json!([running("done"), running("loud"), running("names")])]
+    );
+
+    // The log has the call's events, and the others can still be read.
+    let insert = "INSERT INTO job.done (name) VALUES ('c')";
+    let rest = "SELECT name FROM loud AS OF POSITION 11; SELECT n FROM done";
+    let rows = run(&log, &format!("{alter}; {insert}; {rest}")).await;
+    assert_eq!(rows.expect("runs"), [json!([["b"], ["c"]]), json!([[2]])]);
+    let rows = run(&log, &format!("{read} WITH (MIN_POSITION = 11)")).await;
+    assert_eq!(rows.expect("waits"), [json!([["b"], ["c"]])]);
+}
+
+#[tokio::test]
+async fn a_call_takes_projections_in_the_order_a_projector_does() {
+    let database = "swb_calls_order";
+    let log = log(database).await;
+    let made = "CREATE PROJECTION a AS SELECT name FROM job.done;
+                CREATE PROJECTION b AS SELECT name FROM job.done";
+    run(&log, &format!("{DEFINED} {made}")).await.expect("runs");
+    let read = |name| format!("SELECT count(*) AS n FROM {name} WITH (MIN_POSITION = 8)");
+
+    // This does what a projector does to have one join another: it holds the first, then both.
+    let mut config: tokio_postgres::Config =
+        postgres().await.expect("started").parse().expect("a URL");
+    let connected = config.dbname(database).connect(tokio_postgres::NoTls).await;
+    let (mut projector, connection) = connected.expect("connects");
+    tokio::spawn(connection);
+    run(&log, &format!("{}; {}", read("a"), read("b")))
+        .await
+        .expect("waits");
+    let holding = projector.transaction().await.expect("begins");
+    let hold = "SELECT team.id FROM projection_teams AS team \
+                JOIN projection_builds AS build ON build.team = team.id \
+                WHERE build.projection = $1 FOR UPDATE OF team";
+    holding.query_one(hold, &[&"a"]).await.expect("holds it");
+
+    let call = tokio::spawn({
+        let insert = "INSERT INTO job.done (name) VALUES ('c')";
+        let text = format!("{insert}; {}; {}", read("b"), read("a"));
+        async move { run(&log, &text).await }
+    });
+    let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks \
+                   WHERE NOT granted AND transactionid = pg_current_xact_id()::xid)";
+    while !holding
+        .query_one(waiting, &[])
+        .await
+        .expect("reads")
+        .get::<_, bool>(0)
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    holding
+        .query_one(hold, &[&"b"])
+        .await
+        .expect("the call doesn't hold it");
+    holding.commit().await.expect("commits");
+    let rows = call.await.expect("ends").expect("runs");
+    assert_eq!(rows, [json!([[2]]), json!([[2]])]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

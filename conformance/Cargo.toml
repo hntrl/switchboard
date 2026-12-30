@@ -20,17 +20,17 @@ switchboard-mcp-events.workspace = true
 switchboard-postgres.workspace = true
 switchboard-server.workspace = true
 switchboard-store.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 tokio-postgres.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+aws-lc-rs.workspace = true
 base64.workspace = true
 fastrand.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 libtest-mimic.workspace = true
-ring.workspace = true
 switchboard-dialect.workspace = true
 switchboard-reference.workspace = true
 tower.workspace = true

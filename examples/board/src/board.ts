@@ -45,11 +45,19 @@ const Inserted = z.object({
 
 /** Creates the events and the projections, if this server doesn't have them. */
 export async function setUp(layer: Switchboard): Promise<void> {
-  const ready = async () => {
+  await create(layer);
+  // A new projection can't be read until it has caught up, unless the read waits for it.
+  const behind = "SELECT name FROM system.projections WHERE status = 'rebuilding'";
+  if ((await layer.select(behind)).length > 0)
+    await layer.runStatement(Object.values(queries("", { from: 1 })).join(";\n"));
+}
+
+async function create(layer: Switchboard): Promise<void> {
+  const exists = async () => {
     const found = await layer.select("SELECT name FROM system.projections WHERE name = 'follows'");
     return found.length > 0;
   };
-  if (await ready()) return;
+  if (await exists()) return;
   const schema = await readFile(new URL("../schema.sql", import.meta.url), "utf8");
   try {
     await layer.runStatement(schema);
@@ -57,7 +65,7 @@ export async function setUp(layer: Switchboard): Promise<void> {
     // The page and the demo may have started at once, and then the other one is creating them.
     for (let tries = 0; tries < 20; tries++) {
       await sleep(250);
-      if (await ready()) return;
+      if (await exists()) return;
     }
     throw error;
   }
