@@ -72,6 +72,7 @@ All of these run inside `cargo xtask gate`.
 | The compiled SQL does what the dialect says | the differential suite: generated statements on Postgres and on the reference interpreter |
 | A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |
 | A projection's rows are what its query gives over the log up to its position | the differential suite reads every projection after each statement and compares it with the reference interpreter, which works it out from the start |
+| A projection that's rebuilding isn't read | `reads` in the store's `projections` module refuses it; the conformance `projections` and `live` tests |
 | A projection's position moves only with its rows | `Store::advance` is the only code that moves it, in one transaction; the conformance `projections` test runs several projectors at once |
 | A web page gets live reads only, and only from an allowed origin. A live read runs one `SELECT` | the conformance `live` test, and a real browser in sdks/ts's `live` test |
 | Ack inserts no event | the conformance `worker` test checks that the log doesn't grow |

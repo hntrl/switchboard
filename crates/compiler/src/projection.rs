@@ -63,34 +63,22 @@ pub struct Plan {
     /// `step`, to run again after it failed: see [`Reads::explained`]. Empty if that would say
     /// no more.
     pub explained: Vec<String>,
-    /// Its output columns, and the names of their types.
-    pub columns: Vec<(String, String)>,
     /// Its rows as kept, in the build `place.build`.
     stored: String,
-    /// Its rows as of `place.until`, from the log.
-    as_of: String,
 }
 
-/// How a `SELECT` reads one projection.
+/// The rows that a `SELECT` reads one projection from.
 #[derive(Debug, Clone)]
 pub struct Live {
     pub build: i64,
-    /// Works its rows out from the log as of this position. `None` is as they're kept.
-    pub as_of: Option<i64>,
     pub plan: Plan,
 }
 
 impl Live {
     pub(crate) fn rows(&self) -> String {
-        let sql = match self.as_of {
-            Some(_) => &self.plan.as_of,
-            None => &self.plan.stored,
-        };
         format!(
-            "SELECT found.* FROM (SELECT {}::int8 AS build, {}::int8 AS until) AS place, \
-             LATERAL ({sql}) AS found",
-            self.build,
-            self.as_of.unwrap_or_default()
+            "SELECT found.* FROM (SELECT {}::int8 AS build) AS place, LATERAL ({}) AS found",
+            self.build, self.plan.stored
         )
     }
 }
@@ -174,17 +162,12 @@ pub fn plan(query: &Select) -> Plan {
         explained.step.clear();
     }
     let types: Vec<(String, Type)> = output_types(query);
-    let columns = types
-        .iter()
-        .map(|(name, ty)| (name.clone(), ty.to_string()));
     Plan {
         events: planner.events.map(|events| events.into_iter().collect()),
         seed: planner.seed.unwrap_or_default(),
         step: planner.step,
         explained: explained.step,
-        columns: columns.collect(),
         stored: kept(shape.id, "place.build", &types, "", Some(&shape)),
-        as_of: rows(query, &Reads::only("e._position <= place.until")),
     }
 }
 

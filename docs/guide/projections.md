@@ -134,7 +134,7 @@ An aggregate can't be changed or dropped, so give a new version a new name.
 
 ## Change it, or fix it
 
-`ALTER PROJECTION` builds the new result from the start of the log. Reads get the old one until the new one has caught up.
+`ALTER PROJECTION` builds the new result from the start of the log. Until that's done the projection is `rebuilding`, and reading it is an error that says how far it is. The same goes for a new one, and for any that read the one you changed. Add `WITH (MIN_POSITION = n)` to wait up to 30 seconds for it instead, with the `_position` that the `ALTER` returned.
 
 ```sql title="How far along is each one?"
 SELECT name, status, position, lag, error FROM system.projections;

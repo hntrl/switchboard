@@ -19,6 +19,9 @@ CREATE PROJECTION prs AS
   SELECT repo, number, LATEST_BY_POSITION(_event) AS last_event, COLLECT_SET(author) AS people
   FROM pr.* GROUP BY repo, number
 
+statement error the projection `prs` is rebuilding: it's at position 0 of 7
+SELECT * FROM prs
+
 statement count 1
 INSERT INTO pr.merged (repo, number, author) VALUES ('web', 1, 'cat')
 

@@ -32,8 +32,6 @@ pub struct Catalog {
     pub(crate) subscriptions: BTreeMap<String, Arc<Subscription>>,
     pub(crate) projections: BTreeMap<String, Arc<Projection>>,
     pub(crate) aggregates: BTreeMap<String, Arc<Aggregate>>,
-    /// The columns of each projection that's still read as an earlier version of it.
-    pub(crate) serving: BTreeMap<String, Vec<(String, Type)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -126,7 +124,6 @@ impl Default for Catalog {
             subscriptions: BTreeMap::new(),
             projections: BTreeMap::new(),
             aggregates: BTreeMap::new(),
-            serving: BTreeMap::new(),
         };
         for statement in crate::parse(SYSTEM_EVENTS).expect("system.sql parses") {
             let change = catalog.check(&statement).expect("system.sql is valid");

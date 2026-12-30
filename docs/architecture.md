@@ -35,7 +35,7 @@ Postgres can't run inside another process, so the server runs it as a child, on 
 | Lease tokens | a random `token` on `subscription_keys`, set by `take` and separate from the lease's id. An ack moves it to `runs`, where it stays until the worker ends the run or stops extending it. On `/mcp` it says which run is asking, and gives no power over the lease |
 | Worker protocol | JSON-RPC over HTTP on the service (`subscriptions/take`, `/ack`, `/extend`, `/release`), with long-polling `take` |
 | Catalog events and live tails | catalog DDL inserts `system.*` events. Tails use `LISTEN/NOTIFY` plus position catch-up |
-| Projections | the compiler turns a query into a plan: statements that bring its rows up to date with one event. A build in `projection_builds` keeps its plan and position, and `projection_rows` its rows. `Store::project` runs up to 100 events through each build in one transaction. A changed plan starts a second build, and the first goes once that has caught up. Each build keeps its own copy of the projections inside its query, so they're always at its position |
+| Projections | the compiler turns a query into a plan: statements that bring its rows up to date with one event. A build in `projection_builds` keeps its plan and position, and `projection_rows` its rows. `Store::project` runs up to 100 events through each build in one transaction. A changed plan replaces the build with a new one, and reads are refused until that has got to the catalog event that started it. Each build keeps its own copy of the projections inside its query, so they're always at its position |
 
 ## Parser
 

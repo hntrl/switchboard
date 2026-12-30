@@ -99,6 +99,8 @@ async fn documented_statements_run() {
                 None
             };
             let result = sql::run(&log, "docs", token.as_deref(), &block).await;
+            // As the service does all the time.
+            while log.store().project().await.expect("moves on") {}
             // The spec also lists the layer's own events, which nobody else can define.
             let refusal = if block.contains("CREATE EVENT system.") {
                 Some("only the layer")

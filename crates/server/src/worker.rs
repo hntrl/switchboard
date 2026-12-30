@@ -197,7 +197,7 @@ fn lasting(name: &str, seconds: f64) -> Result<Duration, rpc::Error> {
 
 fn failed(error: Error) -> rpc::Error {
     let code = match error {
-        Error::Rejected(_) => rpc::INVALID_PARAMS,
+        Error::Rejected(_) | Error::Rebuilding(_) => rpc::INVALID_PARAMS,
         Error::LeaseEnded => LEASE_ENDED,
         Error::Database(_) | Error::Pool(_) => rpc::INTERNAL,
     };

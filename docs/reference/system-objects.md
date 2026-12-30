@@ -99,8 +99,8 @@ One row for each key of each subscription.
 | column | |
 | --- | --- |
 | `name`, `version`, `query` | its definition |
-| `status` | `running`, `rebuilding` or `stopped` |
-| `position`, `lag` | how far it has read, and how many positions are left. While it's rebuilding, `position` is that of the rows you get |
+| `status` | `running`, `rebuilding` or `stopped`. One that's [rebuilding](sql/projections.md#while-one-is-rebuilding) can't be read yet |
+| `position`, `lag` | how far it has read, and how many positions are left |
 | `error` | why it stopped |
 
 ## Events

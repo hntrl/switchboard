@@ -56,15 +56,6 @@ fn expression(text: &str) -> Result<Expr> {
     Ok(expr)
 }
 
-/// Parses a type, as [`Type`] prints it.
-pub fn data_type(text: &str) -> Result<Type> {
-    let dialect = Switchboard::default();
-    let mut parser = Parser::new(&dialect)
-        .try_with_sql(text)
-        .map_err(from_sqlparser)?;
-    Grammar::new(&mut parser).data_type()
-}
-
 /// What a query is for, which decides the clauses it can have.
 #[derive(Clone, Copy, PartialEq)]
 enum Reader {

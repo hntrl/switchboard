@@ -34,19 +34,38 @@ async fn catch_up(store: &Store) {
     while store.project().await.expect("moves on") {}
 }
 
+/// Why `sql` is refused while a projection rebuilds.
+async fn waits(store: &Store, sql: &str) -> String {
+    match run(store, sql).await {
+        Err(Error::Rebuilding(problem)) => problem.to_string(),
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
 #[tokio::test]
-async fn an_altered_projection_is_read_as_it_was_until_the_new_one_catches_up() {
+async fn a_projection_is_read_once_it_has_caught_up_with_its_definition() {
     let store = log("swb_projection_rebuild").await;
     let create = "CREATE PROJECTION jobs AS SELECT name, count(*) AS n FROM job.done GROUP BY name";
     run(&store, create).await.expect("creates");
-    catch_up(&store).await;
-    // More than the new one reads at once.
+    let read = "SELECT * FROM jobs";
+    let problem = waits(&store, read).await;
+    assert!(
+        problem.contains("the projection `jobs` is rebuilding: it's at position 0 of 5"),
+        "{problem}"
+    );
+    assert!(problem.contains("system.projections"), "{problem}");
+    // More than a build reads at once.
     for _ in 0..5 {
         let rows = vec!["('c', '4')"; 50].join(", ");
         let insert = format!("INSERT INTO job.done (name, minutes) VALUES {rows}");
         run(&store, &insert).await.expect("inserts");
     }
+    // It's behind the log now, but not behind its definition.
+    assert!(store.project().await.expect("moves on"));
+    let rows = run(&store, "SELECT name, n FROM jobs").await;
+    assert_eq!(rows.expect("reads"), json!([["a", 2], ["b", 1], ["c", 97]]));
     catch_up(&store).await;
+
     run(
         &store,
         "ALTER PROJECTION jobs AS SELECT minutes, count(*) AS n FROM job.done GROUP BY minutes",
@@ -54,24 +73,56 @@ async fn an_altered_projection_is_read_as_it_was_until_the_new_one_catches_up() 
     .await
     .expect("alters");
     assert!(store.project().await.expect("moves on"));
-    let status = "SELECT version, status FROM system.projections";
+    let status = "SELECT version, status, position, lag FROM system.projections";
     let rebuilding = run(&store, status).await.expect("reads");
-    assert_eq!(rebuilding, json!([[2, "rebuilding"]]));
-    let rows = run(&store, "SELECT name, n FROM jobs").await;
-    assert_eq!(
-        rows.expect("reads"),
-        json!([["a", 2], ["b", 1], ["c", 250]])
-    );
-    // The rest of the change's own caller waits for it.
-    let rows = run(
-        &store,
-        "SELECT minutes, n FROM jobs WITH (MIN_POSITION = 256)",
-    )
-    .await;
+    assert_eq!(rebuilding, json!([[2, "rebuilding", 102, 154]]));
+    let problem = waits(&store, read).await;
+    assert!(problem.contains("it's at position 102 of 256"), "{problem}");
+    // The log can say what the rows were, by the new query.
+    let before = run(&store, "SELECT minutes, n FROM jobs AS OF POSITION 5").await;
+    let before = before.expect("reads");
+    assert_eq!(before, json!([["1", 1], ["2", 1], ["3", 1]]));
+    // It waits for the rebuild too, which is after the position it asks for.
+    let read = "SELECT minutes, n FROM jobs WITH (MIN_POSITION = 5)";
     let after = json!([["1", 1], ["2", 1], ["3", 1], ["4", 250]]);
-    assert_eq!(rows.expect("reads"), after);
+    assert_eq!(run(&store, read).await.expect("reads"), after);
     let running = run(&store, status).await.expect("reads");
-    assert_eq!(running, json!([[2, "running"]]));
+    assert_eq!(running, json!([[2, "running", 256, 0]]));
+}
+
+#[tokio::test]
+async fn a_projection_rebuilds_with_the_one_it_reads() {
+    let store = log("swb_projection_rebuild_with").await;
+    let query = "SELECT name, count(*) AS n FROM job.done GROUP BY name";
+    let create = format!(
+        "CREATE PROJECTION jobs AS {query};
+         CREATE PROJECTION often AS SELECT name FROM jobs WHERE n > 1;
+         CREATE PROJECTION others AS SELECT name FROM job.done"
+    );
+    run(&store, &create).await.expect("creates");
+    catch_up(&store).await;
+    let alter = query.replace("GROUP", "WHERE minutes <> '3' GROUP");
+    run(&store, &format!("ALTER PROJECTION jobs AS {alter}"))
+        .await
+        .expect("alters");
+    for (sql, name) in [
+        ("SELECT * FROM often", "often"),
+        (
+            "SELECT o.name FROM others o JOIN jobs j ON o.name = j.name",
+            "jobs",
+        ),
+    ] {
+        let problem = waits(&store, sql).await;
+        assert!(
+            problem.contains(&format!("`{name}` is rebuilding")),
+            "{problem}"
+        );
+    }
+    let others = run(&store, "SELECT count(*) AS n FROM others").await;
+    assert_eq!(others.expect("reads"), json!([[3]]));
+    catch_up(&store).await;
+    let often = run(&store, "SELECT name FROM often").await;
+    assert_eq!(often.expect("reads"), json!([]));
 }
 
 #[tokio::test]
@@ -193,7 +244,8 @@ async fn the_projector_follows_the_log_and_other_processes() {
     let projector = tokio::spawn(switchboard_server::project(store.clone()));
     let reaches = async |n: i64| {
         let reached = async {
-            while run(&store, "SELECT n FROM jobs").await.expect("reads") != json!([[n]]) {
+            // It's refused until the first build is there.
+            while run(&store, "SELECT n FROM jobs").await.ok() != Some(json!([[n]])) {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         };
@@ -241,6 +293,12 @@ async fn an_event_that_cant_be_upcast_stops_the_projection() {
         ["totals", 4, "stopped", error]
     ]);
     assert_eq!(run(&store, status).await.expect("reads"), stopped);
+    // It never caught up with its definition, so there's nothing to read.
+    let read = run(&store, "SELECT * FROM totals").await;
+    let Err(Error::Rejected(problem)) = read else {
+        panic!("{read:?}");
+    };
+    assert!(problem.message.contains("`totals` stopped: at the event 5"));
     let fixed = query.replace("job.done", "job.done@1 WHERE minutes <> 'long'");
     let fixed = fixed.replace("(minutes)", "(minutes::INT)");
     run(&store, &format!("ALTER PROJECTION totals AS {fixed}"))

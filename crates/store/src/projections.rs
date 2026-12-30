@@ -1,9 +1,8 @@
 //! Projections: the statements that change one, and the projector that keeps its rows.
 //!
 //! A projection's rows belong to a build, which reads the log once, in order, by the plan it
-//! started with. A change to what the plan says starts another build from the first event.
-//! Reads stay with the live build until the new one has caught up with it, and then the old
-//! one goes. Whoever moves a projection's builds on holds all of their rows.
+//! started with. A change to what the plan says replaces it with another build, from the first
+//! event, and reads are refused until that has caught up. Whoever moves a build on holds its row.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -11,10 +10,9 @@ use std::time::Duration;
 use deadpool_postgres::{ClientWrapper, Transaction};
 use serde_json::Value;
 use switchboard_compiler::{self as compiler, Live, Plan, Projections, Reads};
+use switchboard_dialect::Diagnostic;
 use switchboard_dialect::ast::{self, Source, Statement};
 use switchboard_dialect::catalog::{Catalog, Change};
-use switchboard_dialect::types::Type;
-use switchboard_dialect::{Diagnostic, data_type};
 
 use crate::Store;
 use crate::catalog;
@@ -24,19 +22,16 @@ use crate::statements::Outcome;
 use crate::subscriptions::attempt;
 
 /// `position` is the last event a build has read, and `defined_at` the catalog event that
-/// started it. One build of each projection is live. Any newer one is on its way to be.
+/// started it. Until it has read that one, it's rebuilding.
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS projection_builds (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  projection text NOT NULL,
+  projection text NOT NULL UNIQUE,
   defined_at bigint NOT NULL,
   plan jsonb NOT NULL,
   position bigint NOT NULL DEFAULT 0,
-  error text,
-  is_live boolean NOT NULL
+  error text
 );
-CREATE UNIQUE INDEX IF NOT EXISTS projection_builds_live
-  ON projection_builds (projection) WHERE is_live;
 ";
 
 /// How many events a build reads in one transaction.
@@ -63,15 +58,8 @@ struct Build {
     id: i64,
     plan: Plan,
     position: i64,
+    defined_at: i64,
     error: Option<String>,
-}
-
-impl Build {
-    fn columns(&self) -> Result<Vec<(String, Type)>> {
-        let columns = self.plan.columns.iter();
-        let columns = columns.map(|(name, ty)| Ok((name.clone(), data_type(ty)?)));
-        columns.collect()
-    }
 }
 
 impl Store {
@@ -96,7 +84,9 @@ impl Store {
         let (resource, name) = match &change {
             Change::Projected(projection) => ("projection", projection.name.clone()),
             Change::DroppedProjection(projection) => {
-                forget(&writer.tx, &projection.name, 0).await?;
+                if let Some(build) = held(&writer.tx, &projection.name).await? {
+                    clear(&writer.tx, build.id).await?;
+                }
                 ("projection", projection.name.clone())
             }
             Change::Aggregate(aggregate) => {
@@ -120,7 +110,7 @@ impl Store {
     pub async fn project(&self) -> Result<bool> {
         self.is_at(self.head().await?);
         let client = self.connection().await?;
-        let sql = "SELECT projection FROM projection_builds WHERE is_live ORDER BY projection";
+        let sql = "SELECT projection FROM projection_builds ORDER BY projection";
         let names = client.query(sql, &[]).await?;
         drop(client);
         let names: Vec<String> = names.iter().map(|name| name.get(0)).collect();
@@ -136,41 +126,27 @@ impl Store {
         Ok(has_more)
     }
 
-    /// Moves the builds of the projection `name` on by a batch.
+    /// Moves the projection `name` on by a batch.
     async fn advance(&self, name: &str) -> Result<bool> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
-        let builds = builds(&tx, name).await?;
+        let Some(mut build) = held(&tx, name).await? else {
+            return Ok(false);
+        };
         let sql = "SELECT coalesce(max(position), 0) FROM events";
         let head: i64 = tx.query_one(sql, &[]).await?.get(0);
-        let mut has_more = false;
-        let mut live = None;
-        for mut build in builds {
-            if build.error.is_none() && build.position < head {
-                read(&tx, &mut build, head).await?;
-            }
-            has_more |= build.error.is_none() && build.position < head;
-            match live {
-                None => live = Some((build.id, build.position)),
-                Some((_, position)) if build.position >= position && build.error.is_none() => {
-                    forget(&tx, name, build.id).await?;
-                    let sql = "UPDATE projection_builds SET is_live = TRUE WHERE id = $1";
-                    tx.execute(sql, &[&build.id]).await?;
-                    live = Some((build.id, build.position));
-                }
-                Some(_) => {}
-            }
+        if build.error.is_none() && build.position < head {
+            read(&tx, &mut build, head).await?;
         }
         tx.commit().await?;
-        if let Some(live) = live {
-            self.projected
-                .send_if_modified(|seen| seen.insert(name.to_owned(), live) != Some(live));
-        }
-        Ok(has_more)
+        let at = (build.id, build.position);
+        self.projected
+            .send_if_modified(|seen| seen.insert(name.to_owned(), at) != Some(at));
+        Ok(build.error.is_none() && build.position < head)
     }
 
-    /// Waits until the log, and the projections that `select` reads, are at `position`, by
-    /// what they were defined as then.
+    /// Waits until the log, and the projections that `select` reads, are at `position` and
+    /// aren't rebuilding.
     pub(crate) async fn wait_for(&self, select: &ast::Select, position: i64) -> Result<()> {
         let reached = async {
             let mut appended = self.appended();
@@ -192,7 +168,7 @@ impl Store {
             Err(_) => Err(Error::Rejected(
                 Diagnostic::new(
                     format!(
-                        "it isn't at {position} after {} seconds",
+                        "it can't be read at {position} yet, after {} seconds",
                         PATIENCE.as_secs()
                     ),
                     None,
@@ -210,25 +186,36 @@ impl Store {
         Ok(self.connection().await?.query_one(sql, &[]).await?.get(0))
     }
 
-    /// Whether reads of the projection `name` are at `position`. One that isn't there is for
-    /// the binder to find.
+    /// Whether the projection `name` can be read, and is at `position`. One that isn't there is
+    /// for the binder to find.
     async fn has_read(&self, name: &str, position: i64) -> Result<bool> {
-        let sql = "SELECT position, error FROM projection_builds \
-                   WHERE projection = $1 AND (is_live OR defined_at <= $2) \
-                   ORDER BY id DESC LIMIT 1";
+        let sql = "SELECT position, greatest(defined_at, $2), error FROM projection_builds \
+                   WHERE projection = $1";
         let client = self.connection().await?;
         let Some(row) = client.query_opt(sql, &[&name, &position]).await? else {
             return Ok(true);
         };
-        let (at, error): (i64, Option<String>) = (row.get(0), row.get(1));
-        if let Some(error) = error.filter(|_| at < position) {
-            return Err(stopped(name, &error));
+        let (at, needed): (i64, i64) = (row.get(0), row.get(1));
+        match row.get::<_, Option<String>>(2) {
+            Some(error) if at < needed => Err(stopped(name, &error)),
+            _ => Ok(at >= needed),
         }
-        let sql = "SELECT NOT EXISTS (SELECT 1 FROM projection_builds \
-                   WHERE projection = $1 AND NOT is_live AND defined_at <= $2)";
-        let is_live: bool = client.query_one(sql, &[&name, &position]).await?.get(0);
-        Ok(at >= position && is_live)
     }
+}
+
+fn rebuilding(name: &str, build: &Build) -> Error {
+    let Build {
+        position,
+        defined_at,
+        ..
+    } = build;
+    let problem = format!(
+        "the projection `{name}` is rebuilding: it's at position {position} of {defined_at}"
+    );
+    Error::Rebuilding(Diagnostic::new(problem, None).hint(format!(
+        "`WITH (MIN_POSITION = {defined_at})` waits for it, and `SELECT * FROM system.projections` \
+         says how far it is"
+    )))
 }
 
 fn stopped(name: &str, error: &str) -> Error {
@@ -247,13 +234,9 @@ pub(crate) fn projections(select: &ast::Select) -> impl Iterator<Item = &str> {
     })
 }
 
-/// How `select` reads as `tx` sees things, and the catalog to bind it by. If what it reads is
-/// at several positions, it's all read as of the first of them.
-pub(crate) async fn reads(
-    tx: &Transaction<'_>,
-    catalog: &Catalog,
-    select: &ast::Select,
-) -> Result<(Option<Catalog>, Reads)> {
+/// How `select` reads as `tx` sees things. If what it reads is at several positions, it's all
+/// read as of the first of them.
+pub(crate) async fn reads(tx: &Transaction<'_>, select: &ast::Select) -> Result<Reads> {
     if let Some(at) = &select.as_of {
         let sql = "SELECT coalesce(max(position), 0) FROM events";
         let head: i64 = tx.query_one(sql, &[]).await?.get(0);
@@ -264,34 +247,31 @@ pub(crate) async fn reads(
                 )),
             ));
         }
-        return Ok((None, Reads::new(Some(at.cast_signed()), Projections::new())));
+        return Ok(Reads::new(Some(at.cast_signed()), Projections::new()));
     }
     let mut found = BTreeMap::new();
     for name in projections(select) {
-        let sql = "SELECT id, plan, position, error FROM projection_builds \
-                   WHERE projection = $1 AND is_live";
-        if let Some(row) = tx.query_opt(sql, &[&name]).await? {
-            found.insert(name.to_owned(), build(&row)?);
+        let sql = format!("{BUILD} WHERE projection = $1");
+        let Some(row) = tx.query_opt(&sql, &[&name]).await? else {
+            continue;
+        };
+        let build = build(&row);
+        if build.position < build.defined_at {
+            return Err(match &build.error {
+                Some(error) => stopped(name, error),
+                None => rebuilding(name, &build),
+            });
         }
+        found.insert(name.to_owned(), build);
     }
-    let Some(until) = found.values().map(|build| build.position).min() else {
-        return Ok((None, Reads::default()));
-    };
-    let mut columns = Vec::new();
-    let mut live = Projections::new();
-    for (name, build) in found {
-        columns.push((name.clone(), build.columns()?));
-        live.insert(
-            name,
-            Live {
-                build: build.id,
-                as_of: (build.position != until).then_some(until),
-                plan: build.plan,
-            },
-        );
-    }
-    let catalog = catalog.serving(columns);
-    Ok((Some(catalog), Reads::new(Some(until), live)))
+    let until = found.values().map(|build| build.position).min();
+    // The ones that are further on are worked out from the log.
+    found.retain(|_, build| Some(build.position) == until);
+    let live = found.into_iter().map(|(name, build)| {
+        let Build { id, plan, .. } = build;
+        (name, Live { build: id, plan })
+    });
+    Ok(Reads::new(until, live.collect()))
 }
 
 /// Starts new builds of the projections whose plans `changes` to `before` change, given the
@@ -319,26 +299,23 @@ pub(crate) async fn replan<'a>(
     for projection in after.projections() {
         let name = projection.name.as_str();
         let plan = compiler::plan(&after.projected(&name.into())?.query);
-        let builds = builds(tx, name).await?;
-        let newest = builds.last();
-        if newest.is_some_and(|newest| newest.plan == plan) {
+        let old = held(tx, name).await?;
+        if old.as_ref().is_some_and(|old| old.plan == plan) {
             continue;
         }
         let json = serde_json::to_value(&plan).expect("a plan is plain data");
-        if let Some(newest) = newest.filter(|_| keeps_events) {
-            // What it has read so far is what the new plan would make of it.
-            let sql = "UPDATE projection_builds SET plan = $2 WHERE id = $1";
-            tx.execute(sql, &[&newest.id, &json]).await?;
-            continue;
+        if let Some(old) = old {
+            if keeps_events {
+                // What it has read so far is what the new plan would make of it.
+                let sql = "UPDATE projection_builds SET plan = $2 WHERE id = $1";
+                tx.execute(sql, &[&old.id, &json]).await?;
+                continue;
+            }
+            clear(tx, old.id).await?;
         }
-        if let [_, unfinished] = &builds[..] {
-            clear(tx, unfinished.id).await?;
-        }
-        let sql = "INSERT INTO projection_builds (projection, defined_at, plan, is_live) \
-                   VALUES ($1, $2, $3, $4) RETURNING id";
-        let build = tx
-            .query_one(sql, &[&name, &position, &json, &builds.is_empty()])
-            .await?;
+        let sql = "INSERT INTO projection_builds (projection, defined_at, plan) \
+                   VALUES ($1, $2, $3) RETURNING id";
+        let build = tx.query_one(sql, &[&name, &position, &json]).await?;
         let build: i64 = build.get(0);
         for sql in &plan.seed {
             tx.execute(sql, &[&build, &0_i64]).await?;
@@ -347,21 +324,23 @@ pub(crate) async fn replan<'a>(
     Ok(())
 }
 
-/// The builds of the projection `name`, the live one first, held until `tx` ends.
-async fn builds(tx: &Transaction<'_>, name: &str) -> Result<Vec<Build>> {
-    let sql = "SELECT id, plan, position, error FROM projection_builds \
-               WHERE projection = $1 ORDER BY id FOR UPDATE";
-    tx.query(sql, &[&name]).await?.iter().map(build).collect()
+const BUILD: &str = "SELECT id, plan, position, defined_at, error FROM projection_builds";
+
+/// The build of the projection `name`, held until `tx` ends.
+async fn held(tx: &Transaction<'_>, name: &str) -> Result<Option<Build>> {
+    let sql = format!("{BUILD} WHERE projection = $1 FOR UPDATE");
+    Ok(tx.query_opt(&sql, &[&name]).await?.as_ref().map(build))
 }
 
-fn build(row: &tokio_postgres::Row) -> Result<Build> {
+fn build(row: &tokio_postgres::Row) -> Build {
     let plan: Value = row.get(1);
-    Ok(Build {
+    Build {
         id: row.get(0),
         plan: serde_json::from_value(plan).expect("written by replan"),
         position: row.get(2),
-        error: row.get(3),
-    })
+        defined_at: row.get(3),
+        error: row.get(4),
+    }
 }
 
 /// Reads a batch of the events up to `head` into `build`. One that a statement fails on stops
@@ -392,16 +371,6 @@ async fn read(tx: &Transaction<'_>, build: &mut Build, head: i64) -> Result<()> 
     let sql = "UPDATE projection_builds SET position = $2, error = $3 WHERE id = $1";
     tx.execute(sql, &[&build.id, &build.position, &build.error])
         .await?;
-    Ok(())
-}
-
-/// Drops the builds of the projection `name` other than `kept`.
-async fn forget(tx: &Transaction<'_>, name: &str, kept: i64) -> Result<()> {
-    for build in builds(tx, name).await? {
-        if build.id != kept {
-            clear(tx, build.id).await?;
-        }
-    }
     Ok(())
 }
 
