@@ -1,8 +1,4 @@
 /** Runs Codex on Switchboard events: a thread per key, and a turn per delivery. */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import process from "node:process";
-
 import { Codex, type CodexOptions, type ThreadOptions } from "@openai/codex-sdk";
 import {
   type Deliver,
@@ -14,6 +10,9 @@ import {
   Turns,
   threadId,
 } from "@switchboard/sdk";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import process from "node:process";
 
 export const TARGET_TYPE = `CREATE TARGET TYPE IF NOT EXISTS codex VERSION 1
   TARGET OPTIONS (repo_path TEXT NOT NULL, sandbox TEXT DEFAULT 'workspace-write', model TEXT)

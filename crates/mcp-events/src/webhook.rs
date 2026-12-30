@@ -14,11 +14,13 @@ use axum::routing::post;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use jiff::Timestamp;
+use serde::Deserialize;
 use serde_json::{Value, json};
+use switchboard_dialect::{Diagnostic, SqlState};
 use switchboard_store::{Batch, Listener, Status};
 use tokio::sync::mpsc;
 
-use crate::client::{Client, Occurrence, Subscription};
+use crate::client::{Client, Position, Subscription};
 use crate::listeners::{Listeners, Trouble, arrival, terminated};
 
 /// Where the service takes deliveries.
@@ -89,11 +91,10 @@ impl Listeners {
         listener: &mut Listener,
     ) -> Result<(), Trouble> {
         let Some(callback) = &self.receiver.callback else {
-            return Err(Trouble::Stop(
-                "the MCP server delivers this event only by webhook, and this service has no \
-                 public URL"
-                    .to_owned(),
-            ));
+            let problem = "the MCP server delivers this event only by webhook, and this service \
+                           has no public URL";
+            let problem = Diagnostic::new(problem, None);
+            return Err(Trouble::Stop(problem.code(SqlState::FEATURE_NOT_SUPPORTED)));
         };
         let mut secret = [0; 32];
         SystemRandom::new()
@@ -177,10 +178,10 @@ async fn deliver(
             gap: true,
         },
         Some(_) => return StatusCode::OK.into_response(),
-        None => match serde_json::from_value::<Occurrence>(body) {
-            Ok(event) => Batch {
-                cursor: event.cursor.clone(),
-                events: vec![arrival(event)],
+        None => match Position::deserialize(&body) {
+            Ok(Position { cursor }) => Batch {
+                cursor,
+                events: vec![arrival(body)],
                 gap: false,
             },
             Err(_) => return StatusCode::BAD_REQUEST.into_response(),

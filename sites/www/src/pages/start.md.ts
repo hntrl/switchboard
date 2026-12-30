@@ -1,4 +1,4 @@
-import type { APIRoute } from "astro";
+import { type APIRoute } from "astro";
 
 import { getPages } from "../lib/docs.ts";
 import { GITHUB, markdownUrl } from "../lib/links.ts";

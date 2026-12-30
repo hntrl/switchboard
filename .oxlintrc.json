@@ -5,6 +5,13 @@
     "correctness": "error"
   },
   "rules": {
+    "typescript/consistent-type-imports": [
+      "error",
+      {
+        "fixStyle": "inline-type-imports"
+      }
+    ],
+    "import/consistent-type-specifier-style": ["error", "prefer-inline"],
     "no-restricted-globals": [
       "error",
       {

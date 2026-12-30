@@ -314,8 +314,8 @@ async def test_a_raise_is_a_failed_attempt_and_parks_the_key(layer: Switchboard)
         await until(parked)
         await until(moved_on)
     assert attempts == [1, 2]
-    [event] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'")
-    assert "ValueError: no such file" in str(event["data"])
+    [event] = await layer.select("SELECT error FROM system.error WHERE parked = TRUE")
+    assert "ValueError: no such file" in event["error"]
 
 
 async def test_ending_without_an_ack_is_a_failed_attempt(layer: Switchboard) -> None:
@@ -329,8 +329,8 @@ async def test_ending_without_an_ack_is_a_failed_attempt(layer: Switchboard) -> 
     async with serving(layer, deliver):
         await queue(layer, "a", 1)
         await until(parked)
-    [event] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'")
-    assert "without an ack" in str(event["data"])
+    [event] = await layer.select("SELECT error FROM system.error WHERE parked = TRUE")
+    assert "without an ack" in event["error"]
 
 
 async def test_the_key_goes_on_after_the_ack_and_the_run_keeps_its_token(

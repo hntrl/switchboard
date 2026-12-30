@@ -121,7 +121,14 @@ async fn every_event_type_is_listed() {
             "delivery": ["poll", "push"],
             "inputSchema": {
                 "type": "object",
-                "properties": { "n": { "type": "integer" }, "tag": { "type": "string" } },
+                "properties": {
+                    "n": { "type": "integer" },
+                    "tag": { "type": "string" },
+                    "_where": {
+                        "type": "string",
+                        "description": "A condition over the columns, as after WHERE in the SQL dialect.",
+                    },
+                },
                 "additionalProperties": false,
             },
             "payloadSchema": {
@@ -184,6 +191,54 @@ async fn a_poll_reads_after_its_cursor() {
         let refused = client.call("events/poll", params.clone()).await;
         assert_eq!(refused["error"]["code"], code, "{params}: {refused}");
     }
+}
+
+#[tokio::test]
+async fn a_condition_filters_events() {
+    let client = Client::new("swb_surface_where").await;
+    let poll = async |arguments: Value| {
+        let params = json!({ "name": "a.noted", "cursor": "0", "arguments": arguments });
+        client.call("events/poll", params).await
+    };
+    for (arguments, expected) in [
+        (json!({ "_where": "n > 1" }), vec![2, 3]),
+        // The other arguments hold for each side of an OR.
+        (json!({ "_where": "n = 2 OR n = 3", "tag": "x" }), vec![3]),
+        (
+            json!({ "_where": "tag LIKE 'it%' AND _position > 0" }),
+            vec![2],
+        ),
+    ] {
+        let read = poll(arguments.clone()).await;
+        assert_eq!(
+            numbers(&read["result"]["events"]),
+            expected,
+            "{arguments}: {read}"
+        );
+    }
+
+    for (condition, message) in [
+        (json!("nope = 1"), "nope"),
+        (json!("n"), "condition"),
+        (json!("n >"), "expected an expression"),
+        (json!(""), "expected an expression"),
+        (json!("n = 1 LIMIT 1"), "LIMIT"),
+        (json!("n = 1) OR (n = 2"), ")"),
+        (json!("n = 1; DROP EVENT a.noted"), ";"),
+        (json!("tag::int = 1"), "integer"),
+        (json!(1), "string"),
+    ] {
+        let refused = poll(json!({ "_where": condition })).await;
+        assert_eq!(refused["error"]["code"], -32602, "{condition}: {refused}");
+        let said = refused["error"]["message"].as_str().expect("a message");
+        assert!(said.contains(message), "{condition}: {said}");
+    }
+
+    let params = json!({ "name": "a.noted", "arguments": { "_where": "n > 4" } });
+    let mut stream = client.stream(params).await;
+    stream.next().await;
+    client.sql("INSERT INTO a.noted (n) VALUES (4), (5)").await;
+    assert_eq!(stream.next().await["params"]["data"]["n"], 5);
 }
 
 #[tokio::test]

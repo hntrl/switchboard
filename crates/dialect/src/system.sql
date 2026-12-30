@@ -71,16 +71,6 @@ CREATE EVENT system.cron.ticked VERSION 1 (
   schedule TEXT NOT NULL, time_zone TEXT NOT NULL, scheduled_at TIMESTAMPTZ NOT NULL
 ) DESCRIPTION 'The schedule of a subscription that reads `CRON(…)` came up. There is one for each schedule and time, however many subscriptions read it. `_occurred_at` is `scheduled_at`.';
 
-CREATE EVENT system.key.parked VERSION 1 (
-  subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL,
-  error TEXT, attempts INT
-) DESCRIPTION 'A subscription''s key used up its attempts. `positions` are the events it stopped at.';
-
-CREATE EVENT system.query.failed VERSION 1 (
-  subscription TEXT NOT NULL, position BIGINT NOT NULL, event TEXT NOT NULL,
-  key TEXT, error TEXT NOT NULL
-) DESCRIPTION 'A subscription''s query failed on the event at `position`, or a `NOT NULL` option got NULL from it, so it was skipped. `key` is NULL if it failed before there was one.';
-
 CREATE EVENT system.projection.created VERSION 1 (
   name TEXT NOT NULL, version INT NOT NULL, definition TEXT NOT NULL
 ) DESCRIPTION 'A projection was created. `definition` is its CREATE PROJECTION statement.';
@@ -96,3 +86,10 @@ CREATE EVENT system.projection.dropped VERSION 1 (
 CREATE EVENT system.aggregate.created VERSION 1 (
   name TEXT NOT NULL, definition TEXT NOT NULL
 ) DESCRIPTION 'An aggregate was created. `definition` is its CREATE AGGREGATE statement.';
+
+CREATE EVENT system.error VERSION 1 (
+  kind TEXT NOT NULL, name TEXT NOT NULL, outcome TEXT NOT NULL,
+  code TEXT NOT NULL, error TEXT NOT NULL,
+  position BIGINT, event TEXT, event_id TEXT, key TEXT, payload JSONB,
+  positions BIGINT[], attempts INT, parked BOOLEAN
+) DESCRIPTION 'Something failed while Switchboard was working by itself. `kind` and `name` say what, such as a subscription, `outcome` is what came of it, `code` is the SQLSTATE that says why, and `error` is the message. The rest is the event it failed on: `position` if it''s in the log, or `event_id`, the sender''s id, and `payload`, the whole message, if it isn''t. For a delivery that failed, `positions` are its events, `attempts` counts the failures so far, and `parked` says whether that was the last attempt.';

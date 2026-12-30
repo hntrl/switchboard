@@ -105,9 +105,18 @@ pub fn filterable(version: &Version) -> impl Iterator<Item = &Column> {
     columns.filter(|column| column.ty.is_ordered() && column.ty != Type::Interval)
 }
 
-/// The JSON Schema of a subscription's arguments: a column and the value it has to equal.
+/// The argument that holds a condition. No column's name starts with `_`.
+pub const WHERE: &str = "_where";
+
+/// The JSON Schema of a subscription's arguments: a column and the value it has to equal, or
+/// a condition.
 pub fn arguments(version: &Version) -> Value {
-    let properties = filterable(version).map(|column| (column.name.clone(), property(column.ty)));
+    let condition = json!({
+        "type": "string",
+        "description": "A condition over the columns, as after WHERE in the SQL dialect.",
+    });
+    let columns = filterable(version).map(|column| (column.name.clone(), property(column.ty)));
+    let properties = columns.chain([(WHERE.to_owned(), condition)]);
     json!({
         "type": "object",
         "properties": properties.collect::<Map<_, _>>(),

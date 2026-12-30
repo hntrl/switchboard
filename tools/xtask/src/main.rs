@@ -167,7 +167,7 @@ fn sdks(names: &[&str]) -> Result<()> {
 
 /// Checks and tests a TypeScript package, after building what it depends on in the workspace.
 /// Leaves out the packages' optional dependencies, which are the harnesses' binaries: the suites
-/// run on stand-ins. The root's are the binaries of oxfmt and oxlint, so it keeps those.
+/// replay what those said. The root's are the binaries of oxfmt and oxlint, so it keeps those.
 fn typescript(root: &Path, directory: &str, package: &str) -> Result<()> {
     let install = ["install", "--frozen-lockfile", "--filter"];
     let pnpm = |args: &[&str]| {

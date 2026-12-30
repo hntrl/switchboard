@@ -1,7 +1,6 @@
 /** What the Markdown of docs/ needs to become a page. */
+import { type ShikiConfig } from "astro";
 import { fileURLToPath } from "node:url";
-
-import type { ShikiConfig } from "astro";
 import { defineHastPlugin } from "satteri";
 
 import { resolveLink } from "./links.ts";
