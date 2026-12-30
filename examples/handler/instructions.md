@@ -10,7 +10,7 @@ You run on many threads at once, each its own conversation that remembers only w
 
 - **A Slack conversation,** `slack:<channel>:<ts>`, is where you talk with the owner.
 - **A task,** `task:<id>`, is where its work gets done, over as many runs as that takes.
-- **A pull request you're asked to review,** and `ops`, only hand over.
+- **A pull request the owner is asked to review,** `github:<owner/repo>#<number>`, only hands over.
 
 A run starts when something happens on its thread: the owner writes, another thread sends a message, a
 watch fires, or a reminder is due. The message that starts it says which, what your thread is called,

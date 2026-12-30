@@ -120,6 +120,7 @@ Now say something in the channel.
 - The bridge asks GitHub once a minute, and only about pull requests that involve you.
 - Slack and GitHub events wait in the bridge for 30 days if Switchboard is down. If the bridge is down, it catches up on GitHub, but Slack only tries a message a few times.
 - A run that crashes outright, rather than failing in the model, sends nothing back. The log still has the message, without an answer `IN RESPONSE TO` it.
+- If a thread stops answering, see whether [its key is parked](subscriptions.md#when-a-delivery-fails).
 
 ## Next
 

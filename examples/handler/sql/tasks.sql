@@ -41,8 +41,8 @@ CREATE PROJECTION tasks AS
   FROM task.*
   GROUP BY task;
 
--- What threads say to each other. A thread is `task:<id>`, `slack:<channel>:<thread_ts>`, or the name
--- another route in routes.sql gives.
+-- What threads say to each other. A thread is `task:<id>`, `slack:<channel>:<thread_ts>`, or
+-- `github:<repo>#<number>` for a review request.
 CREATE EVENT thread.message VERSION 1 (
   to_thread TEXT NOT NULL,
   reply_to TEXT,

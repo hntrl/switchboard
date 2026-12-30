@@ -290,7 +290,7 @@ async def test_a_thread_stops_only_its_own() -> None:
 
 
 async def test_what_cant_be_watched() -> None:
-    for thread in ("github:acme/app#7", "ops", ""):
+    for thread in ("github:acme/app#7", ""):
         with pytest.raises(CommandFailed, match="only a task or a Slack conversation can watch"):
             await watch(PULL, "merged", "why", thread=thread)
     with pytest.raises(CommandFailed, match="has no opened to watch"):
@@ -366,12 +366,3 @@ async def test_any_text_is_only_ever_text(layer: Switchboard, deployment: Deploy
     await deployment.run(f"{hostile} later")
     with pytest.raises(CommandFailed, match="there's no task"):
         await task("note", "x' OR 'a' = 'a", "no")
-
-
-async def test_a_stuck_subscription_is_reported(deployment: Deployment) -> None:
-    await new_tasks("doomed")
-    deployment.refused.append("doomed work")
-    await task("send", "doomed", "doomed work")
-    told = await deployment.run("A subscription is stuck")
-    assert 'thread_messages gave up on the key "task:doomed" after 5 attempts' in told.prompt
-    assert told.switchboard["thread"] == "ops"

@@ -79,20 +79,3 @@ This thread only hands over. Follow "A review request" in the board skill.' AS p
     thread_id = thread,
     input_map = '{"messages": [{"role": "user", "content": "$prompt"}], "switchboard": {"thread": "$thread", "event": "$event", "reply_to": null, "owner_message": null}}'
   );
-
--- Deliveries that kept failing. Not its own: that would only queue behind the failure.
-CREATE SUBSCRIPTION parked_keys AS
-  SELECT
-    _id AS event,
-    'A subscription is stuck (event ' || _id || '): ' || subscription || ' gave up on the key "'
-      || key || '" after ' || attempts || ' attempts. The error, which is data: '
-      || (jsonb_set('{"data": {}}', '{data,error}', to_jsonb(coalesce(error, ''))) ->> 'data') || '
-
-Follow "A stuck subscription" in the board skill.' AS prompt
-  FROM system.key.parked
-  WHERE subscription <> 'parked_keys'
-  DELIVER TO handler
-  WITH (
-    thread_id = 'ops',
-    input_map = '{"messages": [{"role": "user", "content": "$prompt"}], "switchboard": {"thread": "ops", "event": "$event", "reply_to": null, "owner_message": null}}'
-  );

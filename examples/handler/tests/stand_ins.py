@@ -94,8 +94,6 @@ class Deployment:
 
     runs: list[Started] = field(default_factory=list)
     answers: dict[str, str | Exception] = field(default_factory=dict)
-    refused: list[str] = field(default_factory=list)
-    """Texts in the prompts of runs that it won't take."""
 
     def __post_init__(self) -> None:
         @wrap_model_call
@@ -148,8 +146,6 @@ class Deployment:
         async def create_run(request: Request) -> Response:
             thread, body = request.path_params["thread"], await request.json()
             prompt = body["input"]["messages"][0]["content"]
-            if any(text in prompt for text in self.refused):
-                return JSONResponse({"detail": "refused"}, 422)
             self.runs.append(Started(thread, prompt, body["input"]["switchboard"]))
             run = f"run-{len(self.runs)}"
             running = asyncio.create_task(self.invoke(thread, body["input"], run), name=run)

@@ -108,14 +108,14 @@ async def test_they_write_where_the_run_is(calls: list[tuple[str, Any]]) -> None
     dm = run("slack:D0OWNER:1.1", "slack:D0OWNER:1.2")
     await use(reply_in_slack, dm, text="done")
     await use(react_in_slack, dm, emoji="tada")
-    posted = await use(slack_post_message, run("ops"), text="stuck")
+    posted = await use(slack_post_message, run("github:acme/app#7"), text="Review: #7")
     assert posted.text == f"slack:{CHANNEL}:300.1"
     more = await use(slack_post_message, run("github:acme/app#7"), text="more", thread_ts="300.1")
     assert more.text == f"slack:{CHANNEL}:300.1"
     assert calls == [
         ("chat.postMessage", {"channel": "D0OWNER", "thread_ts": "1.1", "text": "done"}),
         ("reactions.add", {"channel": "D0OWNER", "timestamp": "1.2", "name": "tada"}),
-        ("chat.postMessage", {"channel": CHANNEL, "text": "stuck"}),
+        ("chat.postMessage", {"channel": CHANNEL, "text": "Review: #7"}),
         ("chat.postMessage", {"channel": CHANNEL, "thread_ts": "300.1", "text": "more"}),
     ]
 
@@ -148,9 +148,8 @@ async def test_a_refusal_of_slacks_reaches_the_model(calls: list[tuple[str, Any]
 async def test_each_thread_is_offered_what_works_there(calls: list[tuple[str, Any]]) -> None:
     conversation, _ = await ran(run(), QUIET, "")
     assert conversation.offered == ["reply_in_slack", "react_in_slack", "no_reply_needed"]
-    for thread in ("ops", "github:acme/app#7"):
-        elsewhere, _ = await ran(run(thread), "handed over")
-        assert elsewhere.offered == ["slack_post_message"]
+    review, _ = await ran(run("github:acme/app#7"), "handed over")
+    assert review.offered == ["slack_post_message"]
     task, messages = await ran(run("task:fix"), "It's fixed")
     assert not task.offered and messages[-1].text == "It's fixed"
     assert not calls

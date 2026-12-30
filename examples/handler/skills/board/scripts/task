@@ -29,7 +29,6 @@ thread_of() {
       [[ $1 =~ ^slack:[CDG][A-Z0-9]+:[0-9]+\.[0-9]+$ ]] || fail "$1 isn't slack:<channel>:<ts>"
       printf %s "$1"
       ;;
-    ops) printf ops ;;
     *)
       home "${1#task:}" >/dev/null
       printf 'task:%s' "${1#task:}"

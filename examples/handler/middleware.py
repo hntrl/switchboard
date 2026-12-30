@@ -125,7 +125,7 @@ class Conversation(AgentMiddleware[HandlerState, Any, Any]):
     ) -> ModelResponse[Any]:
         run = cast(HandlerState, request.state).get("switchboard")
         where = surface(run)
-        offered = {"conversation": ANSWERS, "elsewhere": [slack_post_message]}.get(where or "", [])
+        offered = {"conversation": ANSWERS, "review": [slack_post_message]}.get(where or "", [])
         hidden = {tool.name for tool in SLACK_TOOLS if tool not in offered}
         request = request.override(
             tools=[tool for tool in request.tools if getattr(tool, "name", None) not in hidden]

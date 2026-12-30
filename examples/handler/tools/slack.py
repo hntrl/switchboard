@@ -73,7 +73,7 @@ async def slack_post_message(
     ] = None,
 ) -> str:
     """Post in your Slack channel. It gives the thread's name, which `task` takes."""
-    if surface(runtime.state.get("switchboard")) != "elsewhere":
+    if surface(runtime.state.get("switchboard")) != "review":
         raise ToolException("This thread doesn't post in the channel.")
     channel = os.environ["HANDLER_CHANNEL_ID"]
     return await post(text, f"slack:{channel}:{thread_ts or ''}")
@@ -88,9 +88,9 @@ for each in SLACK_TOOLS:
 
 
 def surface(run: Run | None) -> str | None:
-    """Where a run is, for Slack: in a `conversation`, or `elsewhere` and able to start one."""
+    """Where a run is, for Slack: in a `conversation`, or on a `review`, which starts one."""
     kind = run["thread"].partition(":")[0] if run else None
-    return {"slack": "conversation", "github": "elsewhere", "ops": "elsewhere"}.get(kind or "")
+    return {"slack": "conversation", "github": "review"}.get(kind or "")
 
 
 async def post(text: str, thread: str) -> str:

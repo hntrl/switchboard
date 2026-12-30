@@ -1,6 +1,6 @@
 ---
 name: board
-description: The `task` and `watch` commands, for the owner's tasks, messages to other threads, reminders, and watching pull requests and tasks. Use before the first of them on a thread, and when a run is about a review request or a stuck subscription.
+description: The `task` and `watch` commands, for the owner's tasks, messages to other threads, reminders, and watching pull requests and tasks. Use before the first of them on a thread, and when a run is about a review request.
 ---
 
 # The board
@@ -94,12 +94,3 @@ The run is on a thread for the pull request, where nobody talks. It only hands o
    say what you found. That comes back to the Slack thread you posted.
 
 The review itself is the owner's to submit.
-
-## A stuck subscription
-
-Some events couldn't be delivered, so nothing more with that key will be until the owner starts it
-again. `slack_post_message` what is stuck and why, with the statement for them to run:
-
-```sql
-RESUME KEY owner_messages 'slack:C0123:1767225600.000100';
-```
