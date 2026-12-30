@@ -19,7 +19,7 @@ All times are in seconds.
 
 ## subscriptions/take
 
-Leases keys that have events waiting. While a key is leased, nobody else can take it.
+Leases keys that have events waiting, except ones that [failed just now](#failed-attempts). While a key is leased, nobody else can take it.
 
 | parameter | |
 | --- | --- |
@@ -72,11 +72,13 @@ The run's token goes on working. Keep it alive with `extend`, and end it with `r
 
 ## subscriptions/release
 
-`{"lease": "…", "error": "…"}`. Frees the key without moving it on. With an `error`, it counts as a failed attempt. Without one, such as when the worker is stopping, it doesn't.
-
-A lease that runs out is a failed attempt too. After `MAX ATTEMPTS`, the key parks.
+`{"lease": "…", "error": "…"}`. Frees the key without moving it on. With an `error`, it counts as a failed attempt. Without one, such as when the worker is stopping, it doesn't, and the key can be taken again at once.
 
 After an `ack`, `release` ends the run's token and nothing else, with or without an `error`.
+
+### Failed attempts
+
+A `release` with an `error` is a failed attempt, and so is a lease that runs out before its `ack`. The server spaces the attempts out, so a worker doesn't have to: the key can't be taken for 1 second after the first, then 2, 4, 8 and so on, up to 60. Other keys go on, and `retry_at` in [`system.keys`](system-objects.md#systemkeys) says when it's due. After `MAX ATTEMPTS`, the key parks.
 
 ## Errors
 

@@ -16,6 +16,7 @@ mod subscriptions;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod};
 use switchboard_dialect::catalog::Catalog;
@@ -32,6 +33,9 @@ pub use statements::{MAX_ROWS, Outcome};
 /// What the compiled SQL expects: UTC, and quotes as the only special character in a string.
 const SESSION: &str = "-c TimeZone=UTC -c standard_conforming_strings=on";
 
+/// Who appends what the layer records by itself.
+const LAYER: &str = "switchboard";
+
 pub struct Store {
     pool: Pool,
     catalog: catalog::Cache,
@@ -41,6 +45,8 @@ pub struct Store {
     projected: watch::Sender<BTreeMap<String, (i64, i64)>>,
     /// Changes when a key may have become free.
     freed: watch::Sender<()>,
+    /// How long a key waits after its first failed attempt.
+    first_wait: Duration,
 }
 
 impl Store {
@@ -64,6 +70,7 @@ impl Store {
             appended: watch::Sender::new(0),
             projected: watch::Sender::default(),
             freed: watch::Sender::new(()),
+            first_wait: Duration::from_secs(1),
         };
         let mut client = store.connection().await?;
         events::create_table(&mut client).await?;
@@ -71,6 +78,15 @@ impl Store {
         subscriptions::create_tables(&mut client).await?;
         projections::create_tables(&mut client).await?;
         Ok(store)
+    }
+
+    /// Makes a key wait `first` after its first failed attempt instead of a second, so that tests
+    /// don't have to.
+    pub fn retry_after(self, first: Duration) -> Self {
+        Self {
+            first_wait: first,
+            ..self
+        }
     }
 
     pub async fn catalog(&self) -> Result<Arc<Catalog>> {

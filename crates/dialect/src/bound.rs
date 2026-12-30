@@ -233,7 +233,6 @@ impl View {
                 ("option_columns", Type::Jsonb),
                 ("origin", Type::Text),
                 ("origin_key", Type::Text),
-                ("error", Type::Text),
             ],
             Self::Keys => &[
                 ("subscription", Type::Text),
@@ -243,6 +242,7 @@ impl View {
                 ("leased_by", Type::Text),
                 ("leased_until", Type::Timestamptz),
                 ("attempts", Type::Int),
+                ("retry_at", Type::Timestamptz),
                 ("status", Type::Text),
             ],
         }
