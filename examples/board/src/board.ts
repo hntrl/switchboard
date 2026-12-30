@@ -21,6 +21,8 @@ export class Refused extends Error {
 export interface Claim {
   task: number;
   id: number;
+  /** Who had the task before. */
+  before?: string | undefined;
 }
 
 /** Which tasks to take from. */
@@ -177,7 +179,7 @@ export class Board {
       held_until: after(seconds),
     });
     const now = await this.#task(task);
-    if (now.decided_by === id) return { task, id };
+    if (now.decided_by === id) return { task, id, before: tasks[0]?.agent ?? undefined };
     if (now.status === "claimed")
       throw new Refused("task_claimed", `${nameOf(now.agent ?? "")} has #${task}.`);
     if (now.assignee && !speaksFor(this.me, now.assignee))

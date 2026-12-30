@@ -53,27 +53,32 @@ const you = whoami();
 const root = new Board(layer, you);
 const project = await Project.copy();
 
-/** The agents that are at work, and what stops each of them. */
-const running = new Map<string, AbortController>();
+interface Running {
+  own: AbortController;
+  task?: number | undefined;
+}
+/** The agents that are at work: what stops each of them, and the task it has. */
+const running = new Map<string, Running>();
 
 async function start(name: string, role: Role): Promise<void> {
   const own = new AbortController();
-  running.set(name, own);
+  const now: Running = { own };
+  running.set(name, now);
   const signal = AbortSignal.any([stop.signal, own.signal]);
   const shop = { board: root.as(`${you}/${name}`), project, owner: you, lease: LEASE };
   const model = real ?? new ScriptedModel(role, Number(values.pace));
-  let task = 0;
   while (!signal.aborted) {
     try {
       await workOnNext(shop, role, model, signal, (claimed) => {
-        task = claimed;
-        console.log(`${name} claimed #${task}`);
+        now.task = claimed;
+        console.log(`${name} claimed #${claimed}`);
       });
     } catch (error) {
       if (signal.aborted) break;
       if (!(error instanceof Refused)) throw error;
-      console.log(`${name} lost #${task}: ${error.message}`);
+      console.log(`${name} lost #${now.task}: ${error.message}`);
     }
+    now.task = undefined;
   }
 }
 
@@ -81,16 +86,15 @@ function listen(line: string): void {
   const name = line.trim();
   const role = AGENTS[name];
   if (!role) return console.log(`The agents are ${Object.keys(AGENTS).join(", ")}.`);
-  const own = running.get(name);
-  if (!own) {
+  const now = running.get(name);
+  if (!now) {
     console.log(`${name} is back`);
     return void start(name, role).catch(crash);
   }
-  own.abort();
+  now.own.abort();
   running.delete(name);
-  return console.log(
-    `${name} stopped. If it had a task, its claim runs out within ${LEASE} seconds.`,
-  );
+  const lapse = `on #${now.task}. Its claim runs out within ${LEASE} seconds.`;
+  return console.log(`${name} stopped ${now.task ? lapse : "before it had a task."}`);
 }
 
 function crash(error: unknown): void {

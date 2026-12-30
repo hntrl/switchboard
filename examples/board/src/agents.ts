@@ -52,7 +52,7 @@ export interface Shop {
 export async function work(
   { board, project, owner, lease }: Shop,
   role: Role,
-  { task, id }: Claim,
+  { task, id, before }: Claim,
   model: BaseChatModel,
   signal: AbortSignal,
 ): Promise<void> {
@@ -76,8 +76,8 @@ export async function work(
   try {
     const { threads } = await board.view({ messages: `thread = ${task}` });
     const [root, ...replies] = threads.get(task) ?? [];
-    const before = replies.findLast(({ author }) => author.includes("/") && author !== board.me);
-    if (before) await board.reply(task, `Taking over from ${nameOf(before.author)}.`);
+    if (before && before !== board.me)
+      await board.reply(task, `Taking over from ${nameOf(before)}.`);
     const log = replies.map(({ author, text }) => `${nameOf(author)}: ${text}`).join("\n");
     const agent = createDeepAgent({
       model,

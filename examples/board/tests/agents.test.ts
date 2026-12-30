@@ -85,7 +85,7 @@ test("when a worker stops, another one takes its task over", async (t) => {
   const task = await add("worker", "Fix cart.test.js");
   const crash = new AbortController();
   const first = run("worker-1", "worker", 2, crash.signal, 0.2);
-  await until(async () => (await ada.view()).messages.some(({ thread, id }) => thread < id));
+  await until(async () => (await find(task))?.state === "claimed");
   crash.abort();
   await first.catch(() => {});
   assert.equal((await find(task))?.agent, "ada/worker-1");
