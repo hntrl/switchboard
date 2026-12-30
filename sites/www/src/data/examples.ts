@@ -22,7 +22,8 @@ export type Show =
   | { code: string }
   /** A few things, and then what an agent is doing about them. */
   | { list: string[]; working?: string }
-  | { question: string; answer: string };
+  | { question: string; answer: string }
+  | { title: string; body: string };
 
 export const examples: Example[] = [
   {
@@ -55,6 +56,25 @@ export const examples: Example[] = [
       {
         text: "From then on, Claude starts by itself.",
         show: { list: ["Codex opened #102"], working: "Claude is reviewing #102" },
+      },
+    ],
+  },
+  {
+    title: "Get a daily report",
+    page: "guide/daily-report",
+    steps: [
+      { text: "Ask once.", show: { says: "Write me a report each day of what merged." } },
+      { text: "Your agent writes a subscription.", show: { code: "A report for each day" } },
+      {
+        text: "Monday's merges are collected.",
+        show: { list: ["Faster exports", "Dark mode", "Fix Safari sign-in"] },
+      },
+      {
+        text: "A day after the last one, you get the report.",
+        show: {
+          title: "Monday, December 28",
+          body: "Three pull requests merged. Exports are faster and the app has a dark mode. Signing in works in Safari again.",
+        },
       },
     ],
   },
