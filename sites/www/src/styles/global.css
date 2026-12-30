@@ -4,36 +4,36 @@
   --font-display: var(--face-display);
   --font-sans: var(--face-text);
   --font-mono: var(--face-mono);
-  --color-ink: #16181d;
-  --color-soft: #545a68;
-  --color-line: #e0e3e9;
-  --color-wash: #f5f6f8;
-  --color-paper: #fff3e2;
-  --color-red: #c0321d;
-  --color-amber: #f0a92e;
+  --color-ink: #0f1830;
+  --color-soft: #4a5672;
+  --color-line: #ccd5e3;
+  --color-wash: #f6f8fc;
+  --color-paper: #e8edf4;
+  --color-blue: #0c47c9;
+  --color-orange: #eb5500;
 }
 
 @layer base {
   html {
-    scroll-padding-top: 5rem;
+    @apply scroll-pt-28 sm:scroll-pt-20;
   }
   body {
-    @apply bg-white font-sans text-ink antialiased;
+    @apply bg-paper font-sans text-ink antialiased;
   }
   mark {
-    @apply bg-amber/35 text-inherit;
+    @apply bg-orange/25 text-inherit;
   }
   :focus-visible {
-    @apply outline-2 outline-offset-2 outline-red;
+    @apply outline-2 outline-offset-2 outline-blue;
   }
 }
 
 @layer components {
   .code {
-    @apply overflow-hidden rounded-xs border border-line bg-white;
+    @apply overflow-hidden rounded-xs border border-line bg-wash;
 
     figcaption {
-      @apply border-b border-line bg-wash px-4 py-2 text-[0.8125rem] text-soft;
+      @apply border-b border-line px-4 py-2 text-[0.8125rem] text-soft;
     }
     pre {
       @apply overflow-x-auto px-4 py-3.5 font-mono text-[0.8125rem] leading-[1.65];
@@ -48,12 +48,25 @@
     @apply bg-ink text-white hover:bg-black;
   }
 
+  .icon-button {
+    @apply inline-flex size-11 items-center justify-center hover:text-blue;
+
+    svg {
+      @apply size-5;
+    }
+  }
+
   .heading {
-    @apply font-display text-5xl leading-[0.95] font-extrabold text-balance lg:text-6xl;
+    @apply font-display text-4xl leading-none font-bold text-balance lg:text-5xl;
+  }
+
+  /* A section of the homepage: its heading, and beside it what there is to say. */
+  .band {
+    @apply grid gap-6 py-12 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-14 lg:py-20;
   }
 
   .link {
-    @apply font-medium text-red underline decoration-red/35 underline-offset-3 hover:decoration-red;
+    @apply font-medium text-blue underline decoration-blue/35 underline-offset-3 hover:decoration-blue;
   }
 
   .prose {
@@ -72,7 +85,7 @@
       @apply mt-3;
     }
     a {
-      @apply text-red underline decoration-red/35 underline-offset-3 hover:decoration-red;
+      @apply text-blue underline decoration-blue/35 underline-offset-3 hover:decoration-blue;
     }
     ul {
       @apply list-disc pl-5;
@@ -90,7 +103,7 @@
       @apply font-semibold;
     }
     blockquote {
-      @apply rounded-xs border border-amber/60 bg-amber/10 px-4 py-3 text-[0.9375rem] leading-6;
+      @apply rounded-xs border border-orange/50 bg-orange/10 px-4 py-3 text-[0.9375rem] leading-6;
     }
     :not(pre) > code {
       @apply rounded-sm bg-wash px-1 py-0.5 font-mono text-[0.86em] wrap-break-word;

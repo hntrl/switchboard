@@ -78,6 +78,11 @@ impl<'a> Writer<'a> {
         Ok(Self { tx, caller, head })
     }
 
+    /// The log's last position.
+    pub fn head(&self) -> i64 {
+        self.head
+    }
+
     /// The position the next event gets.
     pub fn next_position(&self) -> i64 {
         self.head + 1
@@ -101,6 +106,11 @@ impl<'a> Writer<'a> {
 
     /// Appends `event`. The caller has checked [`Self::existing`].
     pub async fn append(&mut self, event: NewEvent<'_>) -> Result<Appended> {
+        self.append_as(self.caller, event).await
+    }
+
+    /// [`Self::append`], as someone else.
+    pub async fn append_as(&mut self, caller: &str, event: NewEvent<'_>) -> Result<Appended> {
         let id = match event.id {
             Some(id) => id.to_owned(),
             None => Uuid::now_v7().to_string(),
@@ -118,7 +128,7 @@ impl<'a> Writer<'a> {
                     &id,
                     &Value::Object(event.data),
                     &event.occurred_at,
-                    &self.caller,
+                    &caller,
                     &event.in_response_to,
                 ],
             )

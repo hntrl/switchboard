@@ -14,7 +14,7 @@ use axum::http::{Request, header};
 use fastrand::Rng;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
-use switchboard_conformance::{fresh_log, postgres};
+use switchboard_conformance::{fresh_store, postgres};
 use switchboard_mcp_events::{Config as Mcp, Listeners};
 use switchboard_server::sql;
 use switchboard_store::{Error, Outcome, Store};
@@ -33,18 +33,22 @@ const WORKERS: u64 = 6;
 const EVENTS_EACH: usize = 40;
 const LEASE: f64 = 0.15;
 const MAX_ATTEMPTS: i64 = 3;
+/// Between the first failed attempt and the second.
+const WAIT: Duration = Duration::from_millis(40);
 /// Long enough to deliver everything once the faults stop.
 const DRAIN: Duration = Duration::from_secs(30);
 
 const SETUP: &str = "
-CREATE EVENT job.queued VERSION 1 (k TEXT, wanted BOOLEAN NOT NULL, poison BOOLEAN NOT NULL);
+CREATE EVENT job.queued VERSION 1 (
+  k TEXT, wanted BOOLEAN NOT NULL, poison BOOLEAN NOT NULL, w INT NOT NULL, s INT NOT NULL
+);
 CREATE TARGET TYPE worker VERSION 1;
 CREATE TARGET pool TYPE worker;
-CREATE SUBSCRIPTION each AS SELECT * FROM job.queued WHERE wanted
+CREATE SUBSCRIPTION each AS SELECT *, 1 / s AS one FROM job.queued WHERE wanted AND 1 / w = 1
   PARTITION BY k MAX ATTEMPTS 3 DELIVER TO pool;
-CREATE SUBSCRIPTION bursts AS SELECT * FROM job.queued WHERE wanted
+CREATE SUBSCRIPTION bursts AS SELECT *, 1 / s AS one FROM job.queued WHERE wanted AND 1 / w = 1
   PARTITION BY k COALESCE AFTER 1 SECOND MAX ATTEMPTS 3 DELIVER TO pool;
-INSERT INTO job.queued (_id, k, wanted, poison) VALUES ('first', 'a', TRUE, FALSE);
+INSERT INTO job.queued (_id, k, wanted, poison, w, s) VALUES ('first', 'a', TRUE, FALSE, 1, 1);
 ";
 /// Made by a run of `each` on key `a`, so what it delivers has that key too.
 const SHARES: &str = "CREATE SUBSCRIPTION shares AS SELECT * FROM job.queued
@@ -83,6 +87,8 @@ struct Delivery {
     granted: Timestamp,
     /// By the last answer the worker got.
     until: Timestamp,
+    /// When its worker asked to release it with an error, if it did.
+    failed: Option<Timestamp>,
     end: End,
 }
 
@@ -111,7 +117,8 @@ struct World {
 
 async fn case(seed: u64) -> Result<(), String> {
     let mut rng = Rng::with_seed(seed);
-    let log = fresh_log(DATABASE).await.expect("a log");
+    let store = fresh_store(DATABASE).await.expect("a log");
+    let log = listeners(store);
     let url = postgres().await.expect("started");
     let (admin, connection) = url
         .parse::<Config>()
@@ -151,8 +158,8 @@ async fn case(seed: u64) -> Result<(), String> {
         writer.await.expect("a writer finishes");
     }
     // Matches again everything that's waiting, and comes to the same.
-    let alter = "ALTER SUBSCRIPTION each AS SELECT * FROM job.queued WHERE wanted AND TRUE \
-                 PARTITION BY k MAX ATTEMPTS 3 DELIVER TO pool";
+    let alter = "ALTER SUBSCRIPTION each AS SELECT *, 1 / s AS one FROM job.queued \
+                 WHERE wanted AND 1 / w = 1 AND TRUE PARTITION BY k MAX ATTEMPTS 3 DELIVER TO pool";
     world.insist("setup", alter).await;
     sleep(Duration::from_millis(300)).await;
     world.calm.cancel();
@@ -173,6 +180,11 @@ async fn case(seed: u64) -> Result<(), String> {
     }
     supervisor.await.expect("the supervisor finishes");
     check(&world).await
+}
+
+fn listeners(store: Store) -> Arc<Listeners> {
+    let store = Arc::new(store.retry_after(WAIT));
+    Arc::new(Listeners::new(store, Mcp::default()))
 }
 
 fn serve(log: Arc<Listeners>) -> (Arc<Listeners>, Router) {
@@ -243,11 +255,16 @@ async fn write(world: Arc<World>, n: u64, mut rng: Rng) {
     let caller = format!("writer-{n}");
     for id in 0..EVENTS_EACH {
         let key = rng.choice(["'a'", "'b'", "'c'", "'d'", "'e'", "NULL"]);
+        // The WHERE fails on a `w` of 0, and the SELECT on an `s` of 0.
+        let (wanted, poison, w, s) = match rng.u32(..100) {
+            0..5 => (true, false, 0, 1),
+            5..10 => (true, false, 1, 0),
+            _ => (rng.u32(..100) < 85, rng.u32(..100) < 4, 1, 1),
+        };
         let text = format!(
-            "INSERT INTO job.queued (_id, k, wanted, poison) VALUES ('{id}', {}, {}, {})",
+            "INSERT INTO job.queued (_id, k, wanted, poison, w, s) \
+             VALUES ('{id}', {}, {wanted}, {poison}, {w}, {s})",
             key.expect("not empty"),
-            rng.u32(..100) < 85,
-            rng.u32(..100) < 4,
         );
         // Cut off, so whether it was appended is unknown until it's sent again.
         if rng.u32(..100) < 15 {
@@ -292,6 +309,7 @@ async fn work(world: Arc<World>, n: u64, mut rng: Rng) {
                 positions: events.iter().map(position).collect(),
                 granted: until - SignedDuration::from_secs_f64(LEASE),
                 until,
+                failed: None,
                 end: End::None,
             };
             let poisoned = events.iter().any(|event| event["poison"] == true);
@@ -314,6 +332,7 @@ async fn deliver(world: &World, rng: &mut Rng, delivery: &mut Delivery, poisoned
     }
     if poisoned {
         delivery.end = End::Released;
+        delivery.failed = Some(Timestamp::now());
         let params = json!({ "lease": delivery.lease, "error": "poison" });
         world.call(&worker, "subscriptions/release", params).await;
         return true;
@@ -398,8 +417,7 @@ async fn crash(world: Arc<World>, mut rng: Rng) {
         let sql = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1";
         world.admin.query(sql, &[&DATABASE]).await.expect("runs");
         let store = Store::connect(world.config.clone()).await.expect("a log");
-        let log = Arc::new(Listeners::new(Arc::new(store), Mcp::default()));
-        *world.log.write().expect("no panics") = serve(log);
+        *world.log.write().expect("no panics") = serve(listeners(store));
     }
 }
 
@@ -435,6 +453,9 @@ async fn check(world: &World) -> Result<(), String> {
                 _ if subscription == "shares" => continue,
                 key => key.unwrap_or_default(),
             };
+            if subscription != "shares" && (event["w"] == 0 || event["s"] == 0) {
+                continue;
+            }
             let queue = queued.entry(key.to_owned()).or_default();
             queue.push((position(event), event["poison"] == true));
         }
@@ -449,11 +470,44 @@ async fn check(world: &World) -> Result<(), String> {
     }
     match lanes.keys().next() {
         Some(key) => Err(format!("{key:?} has no events")),
-        None => check_parked(world).await,
+        None => {
+            check_failed(world, &events).await?;
+            check_parked(world).await
+        }
     }
 }
 
-/// Checks that nobody got a key while someone else held it.
+/// Checks that each event a query fails on was recorded once for each subscription.
+async fn check_failed(world: &World, events: &[Value]) -> Result<(), String> {
+    let mut expected = Vec::new();
+    for subscription in ["each", "bursts"] {
+        for event in events {
+            let key = match (event["w"].as_i64(), event["s"].as_i64()) {
+                (Some(0), _) => Value::Null,
+                (_, Some(0)) => json!(event["k"].as_str().unwrap_or_default()),
+                _ => continue,
+            };
+            expected.push((position(event), subscription, key.to_string()));
+        }
+    }
+    let failed = world.rows("SELECT * FROM system.query.failed").await;
+    let mut actual: Vec<_> = failed
+        .iter()
+        .map(|failed| {
+            let at = failed["position"].as_i64().expect("a position");
+            let name = failed["subscription"].as_str().expect("a name");
+            (at, name, failed["key"].to_string())
+        })
+        .collect();
+    expected.sort();
+    actual.sort();
+    if expected != actual {
+        return Err(format!("failed on {actual:?}, not {expected:?}"));
+    }
+    Ok(())
+}
+
+/// Checks that nobody got a key while someone else held it, or too soon after a failed attempt.
 fn check_holders(lane: &[Delivery]) -> Result<(), String> {
     for (one, next) in lane.iter().zip(lane.iter().skip(1)) {
         if one.end == End::None && next.granted < one.until {
@@ -461,6 +515,18 @@ fn check_holders(lane: &[Delivery]) -> Result<(), String> {
                 "{} got it while {} held it",
                 next.worker, one.worker
             ));
+        }
+        if next.attempt != one.attempt + 1 {
+            continue;
+        }
+        let failed = match one.end {
+            End::None => one.until,
+            // The one that failed may have been a take that was cut off.
+            _ => one.failed.unwrap_or(one.granted).min(one.until),
+        };
+        let wait = WAIT * (1 << (one.attempt - 1));
+        if next.granted < failed + wait {
+            return Err(format!("{} got it too soon to try again", next.worker));
         }
     }
     Ok(())

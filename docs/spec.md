@@ -272,9 +272,9 @@ A key is the `PARTITION BY` value, such as call 42. It's the unit of:
 - **Order:** a key's events are delivered one at a time, in log order.
 - **Exclusivity:** a key's lease goes to one worker at a time, so two workers can't both start a run for the same event.
 - **Identity:** a worker gives each key a harness session of its own, unless an option says which to use (see Threads).
-- **Failure:** a bad event parks only its key, and the other keys keep flowing.
+- **Failure:** an event that can't be delivered parks only its key, and the other keys keep flowing.
 
-As text, a key is the column's value, or a JSON array when there are several columns. NULL is the empty string, and so is the key of a subscription without `PARTITION BY`. A key over 512 bytes is cut to its first 100 characters and a hash. The one event that stops every key is one the `WHERE` or `PARTITION BY` itself fails on, such as a cast of text that isn't a number: the subscription waits there, with the reason in `system.subscriptions`, until an `ALTER` gives it a query that works.
+As text, a key is the column's value, or a JSON array when there are several columns. NULL is the empty string, and so is the key of a subscription without `PARTITION BY`. A key over 512 bytes is cut to its first 100 characters and a hash.
 
 Keys belong only to subscriptions. Events don't have them, and projections don't use them.
 
@@ -294,7 +294,7 @@ CREATE SUBSCRIPTION ticket_comments AS
 ```
 
 - **A column** is found as in `PARTITION BY`: an output of the query first, then a column of the event. It has to have the option's type, which is checked on create.
-- **NULL** in the column is as if the option weren't set, so its default applies. If it's `NOT NULL` without one, the delivery is a failed attempt.
+- **NULL** in the column is as if the option weren't set, so its default applies. If it's `NOT NULL` without one, the event is skipped, as when the query fails on it (see Failure).
 - **With `COALESCE AFTER`** a delivery can hold several events, so an option can only use a `PARTITION BY` column, which has the same value in all of them.
 - **The layer gives an option no meaning.** The lease carries the values, and what they do is up to the worker.
 
@@ -339,6 +339,8 @@ A token is the `Switchboard-Token` header of a request to `/mcp`. It outlives th
 
 ### Failure
 
+After a failed attempt, the key waits before its events are delivered again: 1 second after the first, then 2, 4, 8 and so on, up to a minute. The layer keeps the time, so every worker holds to it, and `retry_at` in `system.keys` shows it. Other keys don't wait. A `release` without an `error` isn't a failed attempt, so the key is free at once. `SKIP EVENT` ends the wait, and a parked key that's resumed starts over without one.
+
 A key that uses up `MAX ATTEMPTS` **parks**, and the layer inserts `system.key.parked`. A supervisor is just a subscription on that event. Recovery:
 
 ```sql
@@ -347,6 +349,13 @@ SKIP EVENT call_notes '42' AT 1849302;    -- move past the poison event, then re
 ```
 
 A key keeps queueing events while it's parked. `SKIP EVENT` takes any event that's waiting out of the queue, unless the key is leased, and `RESUME KEY` needs a key that's parked.
+
+**A query that fails on an event skips it.** The `WHERE`, `PARTITION BY` or `SELECT` can fail on a value, such as a cast of text that isn't a number. Trying again wouldn't help, so the layer inserts `system.query.failed` and moves past that event, in one transaction. Everything else still goes out, including the rest of a coalesced batch, and it isn't a failed attempt.
+
+- **A NULL that an option can't take** is treated the same way: when a `NOT NULL` option without a default gets its value from a column, and that's NULL in the event.
+- **It's recorded once** for each subscription and event. `key` is NULL if the `WHERE` or `PARTITION BY` failed, because the event has no key yet.
+- **A failure can't cause another.** When a query fails on a `system.query.failed` event, that event is skipped and nothing is inserted.
+- **An `ALTER` applies the new query to events that are waiting.** One that it fails on is skipped the same way.
 
 Whether a key is parked right now is state, shown in `system.keys`. There is no "resumed" event.
 
@@ -561,16 +570,22 @@ CREATE EVENT system.subscription.dropped VERSION 1 (name TEXT NOT NULL);
 CREATE EVENT system.key.parked VERSION 1 (
   subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL, error TEXT, attempts INT
 );
+
+-- a subscription's query failed on the event at `position`, or a NOT NULL option got NULL from it,
+-- so it was skipped
+CREATE EVENT system.query.failed VERSION 1 (
+  subscription TEXT NOT NULL, position BIGINT NOT NULL, event TEXT NOT NULL, key TEXT, error TEXT NOT NULL
+);
 ```
 
 | view | one row per | adds |
 | --- | --- | --- |
-| `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `origin`, `origin_key` and `error`, and `system.targets` has `workers_online` and `backlog` |
+| `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `origin` and `origin_key`, and `system.targets` has `workers_online` and `backlog` |
 | `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. While it's rebuilding, `position` is that of the rows it's read from |
 | `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap` |
-| `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, status` (`idle`, `leased`, `parked`) |
+| `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, retry_at, status` (`idle`, `leased`, `parked`) |
 
-`position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.
+`position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `retry_at` is when that's tried again, and NULL if the key isn't waiting to. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.
 
 Workers write no events of their own. The worker protocol changes only lease state, which `system.keys` shows.
 

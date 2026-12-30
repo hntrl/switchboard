@@ -1,14 +1,16 @@
 //! The worker protocol as a worker sees it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use jiff::Timestamp;
 use serde_json::{Value, json};
-use switchboard_conformance::fresh_log;
-use switchboard_mcp_events::Listeners;
+use switchboard_conformance::{fresh_log, fresh_store, postgres};
+use switchboard_mcp_events::{Config, Listeners};
 use switchboard_server::sql;
 use switchboard_store::Outcome;
 use tokio_util::sync::CancellationToken;
@@ -26,6 +28,10 @@ struct Service {
 /// A service with a subscription `s` on `job.queued`, keyed by `k`.
 async fn service(database: &str, clauses: &str) -> Service {
     let log = fresh_log(database).await.expect("a fresh log");
+    service_of(log, clauses).await
+}
+
+async fn service_of(log: Arc<Listeners>, clauses: &str) -> Service {
     let stopping = CancellationToken::new();
     let service = Service {
         router: switchboard_server::router(log.clone(), Vec::new(), Vec::new(), stopping.clone()),
@@ -221,6 +227,76 @@ async fn a_key_parks_when_its_attempts_run_out() {
 }
 
 #[tokio::test]
+async fn each_failed_attempt_waits_longer_for_the_next() {
+    let database = "swb_worker_retry";
+    let store = fresh_store(database).await.expect("a fresh log");
+    let store = Arc::new(store.retry_after(Duration::from_secs(1)));
+    let log = Arc::new(Listeners::new(store, Config::default()));
+    let service = service_of(log, "MAX ATTEMPTS 9").await;
+    let mut config: tokio_postgres::Config =
+        postgres().await.expect("started").parse().expect("a URL");
+    let (admin, connection) = config
+        .dbname(database)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("connects");
+    tokio::spawn(connection);
+    service.queue("a", 1).await;
+    let shown = "SELECT retry_at, status FROM system.keys WHERE key = 'a'";
+    let fail = |lease: &Value| json!({ "lease": lease["lease"], "error": "no" });
+    // As if the wait was over.
+    let pass = "UPDATE subscription_keys SET retry_at = clock_timestamp()";
+
+    for wait in [1, 2, 4, 8, 16, 32, 60, 60] {
+        let lease = service.take(1, 0.0).await.remove(0);
+        let failed = Timestamp::now();
+        let released = service.call("subscriptions/release", fail(&lease)).await;
+        released.expect("releases");
+        let key = service.sql(shown).await.remove(0);
+        assert_eq!(key["status"], "idle");
+        let retry_at = key["retry_at"].as_str().expect("a time");
+        let retry_at: Timestamp = retry_at.parse().expect("a time");
+        let waits = retry_at.duration_since(failed).as_secs_f64();
+        let wait = f64::from(wait);
+        assert!((wait..wait + 0.9).contains(&waits), "{waits}, not {wait}");
+        assert_eq!(service.take(1, 0.0).await, [] as [Value; 0]);
+        // Only that key waits.
+        service.queue("b", 1).await;
+        let other = service.take(1, 0.0).await.remove(0);
+        assert_eq!(other["key"], "b");
+        let acked = service.on("subscriptions/ack", &other).await;
+        acked.expect("acks");
+        admin.execute(pass, &[]).await.expect("updates");
+    }
+
+    // Giving it back isn't a failure, so it doesn't wait.
+    let lease = service.take(1, 0.0).await.remove(0);
+    let released = service.on("subscriptions/release", &lease).await;
+    released.expect("releases");
+    let lease = service.take(1, 0.0).await.remove(0);
+    assert_eq!(lease["attempt"], 9);
+    let released = service.call("subscriptions/release", fail(&lease)).await;
+    released.expect("releases");
+    let parked = json!({ "retry_at": null, "status": "parked" });
+    assert_eq!(service.sql(shown).await, [parked]);
+    service.sql("RESUME KEY s 'a'").await;
+    let lease = service.take(1, 0.0).await.remove(0);
+    assert_eq!(lease["attempt"], 1);
+
+    // A lease that runs out is a failure too, and skipping the event ends the wait.
+    let extend = json!({ "lease": lease["lease"], "duration": 0.01 });
+    let extended = service.call("subscriptions/extend", extend).await;
+    extended.expect("extends");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    service.queue("a", 2).await;
+    assert_eq!(service.take(1, 0.0).await, [] as [Value; 0]);
+    let at = &lease["positions"][0];
+    service.sql(&format!("SKIP EVENT s 'a' AT {at}")).await;
+    let next = service.take(1, 0.0).await.remove(0);
+    assert_eq!(next["events"][0]["n"], 2);
+}
+
+#[tokio::test]
 async fn a_lease_runs_out_unless_its_extended() {
     let service = service("swb_worker_expire", "").await;
     service.queue("a", 1).await;
@@ -308,23 +384,54 @@ async fn take_waits_for_work() {
 }
 
 #[tokio::test]
-async fn an_event_its_query_cant_select_stops_only_its_key() {
+async fn an_event_its_query_cant_select_is_skipped() {
     let service = service("swb_worker_poison", "").await;
-    let alter = "ALTER SUBSCRIPTION s AS SELECT k, 10 / n AS share FROM job.queued
-                 PARTITION BY k MAX ATTEMPTS 2 DELIVER TO pool";
-    service.sql(alter).await;
-    service.queue("a", 0).await;
-    service.queue("b", 5).await;
-    let mut taken = Vec::new();
-    for _ in 0..4 {
-        taken.extend(service.take(5, 0.0).await);
+    let alter = |clauses: &str| {
+        format!(
+            "ALTER SUBSCRIPTION s AS SELECT k, 10 / n AS share FROM job.queued
+             PARTITION BY k {clauses} DELIVER TO pool"
+        )
+    };
+    service.sql(&alter("")).await;
+    for (k, n) in [("a", 0), ("a", 5), ("b", 2), ("b", 0)] {
+        service.queue(k, n).await;
     }
-    let taken: Vec<_> = taken.iter().map(|lease| &lease["events"]).collect();
-    assert_eq!(taken, [&json!([{ "k": "b", "share": 2 }])]);
-    let parked = service
-        .sql("SELECT key, error FROM system.key.parked")
-        .await;
-    assert_eq!(parked, [json!({ "key": "a", "error": "division by zero" })]);
+    // Whoever gets there first skips it, and it's recorded once.
+    let takes = (0..8).map(|_| service.take(5, 0.0));
+    let taken = futures_util::future::join_all(takes).await.concat();
+    let mut events: Vec<_> = taken.iter().map(|lease| &lease["events"]).collect();
+    events.sort_by_key(|events| events.to_string());
+    let share = |k: &str, share: u32| json!([{ "k": k, "share": share }]);
+    assert_eq!(events, [&share("a", 2), &share("b", 5)]);
+    assert!(taken.iter().all(|lease| lease["attempt"] == 1), "{taken:?}");
+    let at = "SELECT _position FROM job.queued WHERE k = 'a' AND n = 0";
+    let at = service.sql(at).await[0]["_position"].clone();
+    let failed = "SELECT subscription, position, event, key, error FROM system.query.failed";
+    let row = json!({
+        "subscription": "s", "position": at, "event": "job.queued", "key": "a",
+        "error": "division by zero",
+    });
+    assert_eq!(service.sql(failed).await, [row]);
+    for lease in &taken {
+        service.on("subscriptions/ack", lease).await.expect("acks");
+    }
+
+    // The rest of a batch still goes out.
+    service.sql(&alter("COALESCE AFTER 1 SECOND")).await;
+    for n in [1, 0, 2, 0] {
+        service.queue("c", n).await;
+    }
+    let taken = service.take(5, 5.0).await;
+    let batch = json!([{ "k": "c", "share": 10 }, { "k": "c", "share": 5 }]);
+    let taken: BTreeMap<_, _> = taken
+        .iter()
+        .map(|lease| (lease["key"].as_str().expect("text"), &lease["events"]))
+        .collect();
+    assert_eq!(taken["c"], &batch);
+    let count = "SELECT key, count(*) AS n FROM system.query.failed GROUP BY key";
+    let counts =
+        ["a", "b", "c"].map(|key| json!({ "key": key, "n": if key == "c" { 2 } else { 1 } }));
+    assert_eq!(service.sql(count).await, counts);
 }
 
 #[tokio::test]
@@ -565,7 +672,7 @@ async fn an_option_can_come_from_the_event() {
             "CREATE TARGET TYPE agent VERSION 1
              SUBSCRIPTION OPTIONS (about TEXT NOT NULL, share DOUBLE PRECISION DEFAULT 5, note TEXT);
              CREATE TARGET agents TYPE agent;
-             INSERT INTO job.queued (k, n) VALUES ('a', 1), ('a', NULL), (NULL, 3);
+             INSERT INTO job.queued (k, n) VALUES ('a', 1), (NULL, 3), ('a', NULL);
              CREATE SUBSCRIPTION fed AS SELECT n FROM job.queued MAX ATTEMPTS 1
              FROM POSITION 1 DELIVER TO agents WITH (about = k, share = n, note = 'hi')",
         )
@@ -577,6 +684,7 @@ async fn an_option_can_come_from_the_event() {
     ] {
         let lease = service.take_from("fed", 1, 0.0).await.remove(0);
         assert_eq!(lease["origin"], "fed");
+        assert_eq!(lease["attempt"], 1);
         assert_eq!(lease["options"]["about"], options["about"]);
         assert_eq!(
             lease["options"]["share"].as_f64(),
@@ -585,10 +693,31 @@ async fn an_option_can_come_from_the_event() {
         assert_eq!(lease["options"]["note"], options["note"]);
         service.on("subscriptions/ack", &lease).await.expect("acks");
     }
-    let none = [] as [Value; 0];
-    assert_eq!(service.take_from("fed", 1, 0.0).await, none);
-    assert_eq!(service.take_from("fed", 1, 0.0).await, none);
-    let parked = "SELECT error FROM system.key.parked";
-    let error = "the option `about` has to be set, and its column is NULL";
-    assert_eq!(service.sql(parked).await, [json!({ "error": error })]);
+    // A NULL that a required option can't take skips that event, and only that one.
+    let failed = |name: &str| {
+        format!(
+            "SELECT position, key, error FROM system.query.failed WHERE subscription = '{name}'"
+        )
+    };
+    let nulls = "SELECT _position FROM job.queued WHERE k IS NULL";
+    let skipped = |at: &Value| {
+        let error = "the option `about` has to be set, and its column is NULL";
+        json!({ "position": at["_position"], "key": "", "error": error })
+    };
+    let at = service.sql(nulls).await;
+    assert_eq!(service.sql(&failed("fed")).await, [skipped(&at[0])]);
+
+    // NULL and an empty string are the same key, so one batch can have both.
+    service
+        .sql(
+            "INSERT INTO job.queued (k, n) VALUES ('', 4), (NULL, 5), ('', 6);
+             CREATE SUBSCRIPTION batches AS SELECT n FROM job.queued WHERE n > 2 PARTITION BY k
+             COALESCE AFTER 1 SECOND FROM POSITION 1 DELIVER TO agents WITH (about = k)",
+        )
+        .await;
+    let lease = service.take_from("batches", 1, 5.0).await.remove(0);
+    assert_eq!(lease["events"], json!([{ "n": 4 }, { "n": 6 }]));
+    let at = service.sql(nulls).await;
+    let all: Vec<Value> = at.iter().map(skipped).collect();
+    assert_eq!(service.sql(&failed("batches")).await, all);
 }

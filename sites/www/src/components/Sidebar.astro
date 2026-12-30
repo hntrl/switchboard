@@ -1,21 +1,27 @@
 ---
 import { pageUrl } from "../lib/links.ts";
-import { sections } from "../lib/navigation.ts";
+import type { Section } from "../lib/navigation.ts";
 
-const { current } = Astro.props as { current: string };
+interface Props {
+  section: Section;
+  /** The id of the page it's on. */
+  current: string;
+}
+
+const { section, current } = Astro.props;
 ---
 
-<nav aria-label="Docs" class="space-y-7 text-[0.9375rem]">
-  {sections.map(({ title, pages }) => (
+<nav aria-label={`${section.title} pages`} class="space-y-7 text-[0.9375rem]">
+  {section.groups.map(({ title, pages }) => (
     <div>
-      <p class="mb-2 font-semibold">{title}</p>
+      {title && <p class="mb-2 font-semibold">{title}</p>}
       <ul class="border-l border-line">
         {pages.map(({ id, label }) => (
           <li>
             <a
               href={pageUrl(id)}
               aria-current={id === current ? "page" : undefined}
-              class="-ml-px block border-l border-transparent py-1 pl-4 text-soft wrap-break-word hover:text-ink aria-[current]:border-red aria-[current]:font-medium aria-[current]:text-ink"
+              class="-ml-px block border-l border-transparent py-1 pl-4 text-soft wrap-break-word hover:text-ink aria-[current]:border-blue aria-[current]:font-medium aria-[current]:text-ink"
             >
               {label}
             </a>

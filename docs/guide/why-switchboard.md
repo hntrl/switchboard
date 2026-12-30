@@ -49,10 +49,12 @@ VALUES ('acme/app', 101, 'c0ffee1', 'Pinned the fixture that raced.');
 
 That event is all Claude needs. Codex doesn't need to know that a reviewer exists:
 
-```sql title="Claude reviews every fix"
+```sql title="Where Claude works"
 CREATE TARGET reviewer TYPE claude
   OPTIONS (repo_path = '/workspace/app', allowed_tools = ARRAY['Read', 'Grep']);
+```
 
+```sql title="Review every fix"
 CREATE SUBSCRIPTION review_fixes AS
   SELECT * FROM agent.ci_fixer.fix_pushed
   PARTITION BY repo, number
@@ -94,7 +96,7 @@ WHERE (data ->> 'number')::INT = 101;
 
 - **One order.** Every event has a `_position` in a single log. There are no streams to choose between, and any filter returns events in order.
 - **Events in order for each key.** A key is leased to one worker at a time, so two workers can't both start a run for the same event.
-- **Failures that stay put.** A delivery that can't be started is tried again. A key that runs out of attempts parks, and the other keys go on.
+- **Failures that stay put.** A delivery that can't be started is tried again, after a longer wait each time. A key that runs out of attempts parks, and the other keys go on.
 - **State you can rebuild.** A projection is a query kept up to date from the log. It can be read as it was at any earlier position, and each row says which events it came from.
 - **One interface.** People and agents use the same statements, through the same tool.
 

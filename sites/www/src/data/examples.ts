@@ -1,74 +1,97 @@
 /**
- * The homepage's usage examples, in order. To add one, write it up in docs/ and list it here: the SQL
- * is the block with that title on the page, so the docs' tests cover it.
+ * The homepage's examples, in order: a card for each, which the reader steps through. To add one, write
+ * it up in docs/ and list it here. A step shows one thing, and what an example says is what its page says.
  */
 export interface Example {
   title: string;
-  /** What's in backticks is set as code, here and in the steps. */
-  text: string;
   /** The page of the docs it comes from. */
   page: string;
-  steps: { text: string; sql: string }[];
+  steps: Step[];
 }
+
+export interface Step {
+  /** One short line about it. */
+  text: string;
+  show: Show;
+}
+
+export type Show =
+  /** What someone asks for. */
+  | { says: string }
+  /** The block with this title on the example's page, so the docs' tests cover it. */
+  | { code: string }
+  /** A few things, and then what an agent is doing about them. */
+  | { list: string[]; working?: string }
+  | { question: string; answer: string }
+  | { title: string; body: string };
 
 export const examples: Example[] = [
   {
-    title: "A check fails, Codex fixes it, Claude reviews the fix",
-    text: "Each pull request keeps one Codex thread. When a second check fails there, it goes to the thread that fixed the first.",
-    page: "guide/why-switchboard",
+    title: "Calculate ARR",
+    page: "guide/shared-definitions",
     steps: [
+      { text: "Attach Stripe and Salesforce.", show: { list: ["Stripe", "Salesforce"] } },
       {
-        text: "Failed checks go to Codex, grouped by pull request.",
-        sql: "Codex fixes failed checks",
+        text: "Tell your agent how to count.",
+        show: {
+          says: "ARR is Stripe subscriptions times twelve, plus Salesforce contracts. Once a customer signs a contract, only count that.",
+        },
       },
+      { text: "It saves the rule as a projection.", show: { code: "How ARR is calculated" } },
       {
-        text: "Before its run ends, Codex records what it pushed.",
-        sql: "Codex records the fix",
-      },
-      {
-        text: "That record is what starts Claude. Codex never has to know there's a reviewer.",
-        sql: "Claude reviews every fix",
+        text: "Now any agent can answer.",
+        show: { question: "What's our ARR?", answer: "$50,400" },
       },
     ],
   },
   {
-    title: "Answer a support thread once the customer stops typing",
-    text: "People send three messages in a row. Switchboard waits for five quiet seconds, then hands Claude all three at once.",
-    page: "guide/subscriptions",
+    title: "Claude reviews Codex",
+    page: "guide/review-pull-requests",
     steps: [
       {
-        text: "Each support thread is its own Claude session. The `WHERE` keeps Claude from answering itself.",
-        sql: "Answer support threads",
+        text: "Ask once.",
+        show: { says: "When Codex opens a pull request or pushes to one, have Claude review it." },
       },
+      { text: "Your agent writes a subscription.", show: { code: "Claude reviews Codex" } },
       {
-        text: "Claude asks for a reply by recording a request. If it runs twice, the second request is refused.",
-        sql: "One reply for each message",
+        text: "From then on, Claude starts by itself.",
+        show: { list: ["Codex opened #102"], working: "Claude is reviewing #102" },
       },
     ],
   },
   {
-    title: "Send an agent to look at work that got stuck",
-    text: "After five failed tries, Switchboard stops retrying and records why. Another agent can start from that record.",
-    page: "guide/subscriptions",
+    title: "Get a daily report",
+    page: "guide/daily-report",
     steps: [
+      { text: "Ask once.", show: { says: "Write me a report each day of what merged." } },
+      { text: "Your agent writes a subscription.", show: { code: "A report for each day" } },
       {
-        text: "The supervisor hears about every stuck queue except its own.",
-        sql: "An agent that looks after the others",
+        text: "Monday's merges are collected.",
+        show: { list: ["Faster exports", "Dark mode", "Fix Safari sign-in"] },
+      },
+      {
+        text: "A day after the last one, you get the report.",
+        show: {
+          title: "Monday, December 28",
+          body: "Three pull requests merged. Exports are faster and the app has a dark mode. Signing in works in Safari again.",
+        },
       },
     ],
   },
   {
-    title: "See which agents are running, on a page that updates itself",
-    text: "A middleware records when each deep agent starts and finishes. The page follows a query, so cards come and go without polling.",
+    title: "See which agents are running",
     page: "guide/live-agent-cards",
     steps: [
       {
-        text: "The two events become one row for each run.",
-        sql: "A row for each run",
+        text: "Each agent records when it starts and finishes.",
+        show: {
+          list: ["release-notes started", "changelog-reader started", "copy-editor started"],
+        },
       },
+      { text: "A web page follows a query.", show: { code: "Which ones, and since when?" } },
       {
-        text: "The page follows this one, and draws a card for each row.",
-        sql: "Which ones, and since when?",
+        text: "It shows the ones running, and updates itself.",
+        show: { list: ["release-notes", "changelog-reader", "copy-editor"] },
       },
     ],
   },
