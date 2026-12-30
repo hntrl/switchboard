@@ -14,9 +14,9 @@ use switchboard_dialect::catalog::{McpServer, Offer};
 use switchboard_dialect::types::{Const, Type};
 use switchboard_dialect::{Diagnostic, SqlState};
 use switchboard_store::{
-    Arrival, Batch, Error, Listener, Outcome, Skipped, Status, Store, replace_text,
+    Arrival, Batch, Error, Listener, Outage, Outcome, Skipped, Status, Store, replace_text,
 };
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::client::{
@@ -58,6 +58,8 @@ pub struct Listeners {
     refresh_every: Duration,
     /// Wakes [`Self::run`] when a server is attached, altered or detached.
     changed: watch::Sender<()>,
+    /// Whether the log takes what these report.
+    outage: Mutex<Outage>,
 }
 
 /// What [`Listeners::run`] keeps running.
@@ -69,9 +71,9 @@ enum Task {
 /// Why a listener isn't listening.
 pub(crate) enum Trouble {
     /// It may pass.
-    Retry(String),
+    Retry(Diagnostic),
     /// It won't, until someone changes something.
-    Stop(String),
+    Stop(Diagnostic),
     /// The listener was replaced or detached.
     Unwanted,
 }
@@ -82,20 +84,24 @@ impl From<Fault> for Trouble {
     fn from(fault: Fault) -> Self {
         let lasting = match &fault {
             Fault::Refused(error) => refusal_lasts(error),
-            Fault::Failed(_) => false,
+            Fault::Failed(..) => false,
         };
         if lasting {
-            Self::Stop(fault.to_string())
+            Self::Stop(fault.diagnostic())
         } else {
-            Self::Retry(fault.to_string())
+            Self::Retry(fault.diagnostic())
         }
     }
 }
 
 impl From<Error> for Trouble {
     fn from(error: Error) -> Self {
-        Self::Retry(error.to_string())
+        Self::Retry(diagnostic(&error))
     }
+}
+
+fn diagnostic(error: &Error) -> Diagnostic {
+    Diagnostic::new(error.to_string(), None).code(error.code())
 }
 
 /// Whether asking again would get the same refusal. A changed schema is worth another try,
@@ -131,6 +137,7 @@ impl Listeners {
             receiver: Receiver::new(config.public_url),
             refresh_every: config.refresh_every,
             changed: watch::Sender::new(()),
+            outage: Mutex::new(Outage::new("mcp_servers")),
         }
     }
 
@@ -181,7 +188,9 @@ impl Listeners {
         let mut running: HashMap<(String, i64), AbortHandle> = HashMap::new();
         loop {
             changed.borrow_and_update();
-            match self.store.listeners().await {
+            let listeners = self.store.listeners().await;
+            self.note(&listeners).await;
+            match listeners {
                 Ok(listeners) => {
                     let mut wanted = HashMap::new();
                     for listener in listeners {
@@ -211,10 +220,7 @@ impl Listeners {
                     // `self` holds the sender, so this can't fail.
                     let _ = changed.changed().await;
                 }
-                Err(error) => {
-                    eprintln!("couldn't read the attached MCP servers: {error}");
-                    tokio::time::sleep(POLL_FLOOR).await;
-                }
+                Err(_) => tokio::time::sleep(POLL_FLOOR).await,
             }
         }
     }
@@ -233,14 +239,9 @@ impl Listeners {
                 Err(_) => None,
             };
             let problem = self.refresh(&server).await.err();
-            let problem = problem.map(|error| error.to_string());
-            let reported = self.store.report_refresh(&server, problem.as_deref());
-            if let Err(error) = reported.await {
-                eprintln!(
-                    "couldn't record how refreshing {} went: {error}",
-                    server.name
-                );
-            }
+            let problem = problem.as_ref().map(diagnostic);
+            let reported = self.store.report_refresh(&server, problem.as_ref());
+            self.note(&reported.await).await;
             let Some(changes) = changes else {
                 tokio::time::sleep(self.refresh_every).await;
                 continue;
@@ -260,7 +261,7 @@ impl Listeners {
         };
         let token = self.store.token(server).await?;
         let offers = self.client(server, token).list().await;
-        let offers = offers.map_err(|fault| Diagnostic::new(fault.to_string(), None))?;
+        let offers = offers.map_err(|fault| fault.diagnostic())?;
         let offers: Vec<Offer> = offers.into_iter().map(offer).collect();
         let catalog = self.store.catalog().await?;
         if !catalog.attach(&statement, &offers)?.changes_nothing(server) {
@@ -276,17 +277,18 @@ impl Listeners {
         let mut failures = 0;
         loop {
             let cursor = listener.cursor.clone();
-            let trouble = match self.connect(&mut listener).await {
-                Ok(()) => Trouble::Retry("the MCP server closed the stream".to_owned()),
-                Err(trouble) => trouble,
-            };
+            let went = self.connect(&mut listener).await;
             if listener.cursor != cursor {
                 failures = 0;
             }
-            let (status, problem) = match trouble {
-                Trouble::Retry(problem) => (Status::Retrying, problem),
-                Trouble::Stop(problem) => (Status::Stopped, problem),
-                Trouble::Unwanted => return,
+            let (status, problem) = match went {
+                Ok(()) => (
+                    Status::Reopening,
+                    closed("the MCP server closed the stream"),
+                ),
+                Err(Trouble::Retry(problem)) => (Status::Retrying, problem),
+                Err(Trouble::Stop(problem)) => (Status::Stopped, problem),
+                Err(Trouble::Unwanted) => return,
             };
             self.report(&listener, status, Some(&problem)).await;
             if status == Status::Stopped {
@@ -305,9 +307,8 @@ impl Listeners {
         let client = self.client(&listener.server, token);
         let mut events = client.list().await?.into_iter();
         let Some(event) = events.find(|event| event.name == listener.offered) else {
-            return Err(Trouble::Stop(
-                "the MCP server no longer offers this event".to_owned(),
-            ));
+            let problem = Diagnostic::new("the MCP server no longer offers this event", None);
+            return Err(Trouble::Stop(problem.code(SqlState::UNDEFINED_OBJECT)));
         };
         let offers = |mode: &str| event.delivery.iter().any(|offered| offered == mode);
         let (push, poll, webhook) = (offers("push"), offers("poll"), offers("webhook"));
@@ -322,9 +323,9 @@ impl Listeners {
         } else if webhook {
             self.webhook(&client, &subscription, listener).await
         } else {
-            Err(Trouble::Stop(
-                "the MCP server offers no way to receive this event".to_owned(),
-            ))
+            let problem = "the MCP server offers no way to receive this event";
+            let problem = Diagnostic::new(problem, None).code(SqlState::FEATURE_NOT_SUPPORTED);
+            Err(Trouble::Stop(problem))
         }
     }
 
@@ -370,6 +371,7 @@ impl Listeners {
         // Whatever arrives together is stored together.
         let mut messages = messages.ready_chunks(100);
         let mut silence = CONFIRM;
+        let mut confirmed = false;
         while let Some(messages) = next(&mut messages, silence).await? {
             let mut batch = Batch::default();
             for message in messages {
@@ -383,6 +385,7 @@ impl Listeners {
                         self.receive(listener, std::mem::take(&mut batch)).await?;
                         batch.cursor = cursor;
                         batch.gap = truncated;
+                        confirmed = true;
                         silence = Duration::from_millis(heartbeat_ms.max(1000)) * 3;
                         self.report(listener, Status::Listening, None).await;
                     }
@@ -393,14 +396,14 @@ impl Listeners {
                     Pushed::Heartbeat { cursor } => batch.cursor = cursor.or(batch.cursor),
                     Pushed::Ended(trouble) => {
                         self.receive(listener, batch).await?;
-                        return trouble;
+                        return trouble.and_then(|()| ended(confirmed));
                     }
                     Pushed::Other => {}
                 }
             }
             self.receive(listener, batch).await?;
         }
-        Ok(())
+        ended(confirmed)
     }
 
     /// Stores `batch` and moves `listener` to its end.
@@ -422,14 +425,33 @@ impl Listeners {
     }
 
     /// The status is only for people to read, so losing one isn't worth stopping for.
-    pub(crate) async fn report(&self, listener: &Listener, status: Status, error: Option<&str>) {
-        if let Err(problem) = self.store.report(listener, status, error).await {
-            eprintln!(
-                "couldn't record how {} is doing: {problem}",
-                listener.event()
-            );
-        }
+    pub(crate) async fn report(
+        &self,
+        listener: &Listener,
+        status: Status,
+        problem: Option<&Diagnostic>,
+    ) {
+        let reported = self.store.report(listener, status, problem).await;
+        self.note(&reported).await;
     }
+
+    /// Notes whether the log could be reached.
+    async fn note<T>(&self, went: &Result<T, Error>) {
+        self.outage.lock().await.note(&self.store, went).await;
+    }
+}
+
+fn closed(problem: &str) -> Diagnostic {
+    Diagnostic::new(problem, None).code(SqlState::CONNECTION_FAILURE)
+}
+
+/// What it means that a stream ended, given whether the server confirmed it first.
+fn ended(confirmed: bool) -> Listening {
+    if confirmed {
+        return Ok(());
+    }
+    let problem = closed("the MCP server closed the stream before it confirmed it");
+    Err(Trouble::Retry(problem))
 }
 
 /// Waits until `messages` say that the event types changed. False if they end first.
@@ -446,7 +468,7 @@ async fn next<S: futures_util::Stream + Unpin>(
     messages: &mut S,
     silence: Duration,
 ) -> Listening<Option<S::Item>> {
-    let quiet = |_| Trouble::Retry("the stream went quiet".to_owned());
+    let quiet = |_| Trouble::Retry(closed("the stream went quiet"));
     tokio::time::timeout(silence, messages.next())
         .await
         .map_err(quiet)
@@ -480,7 +502,7 @@ impl Pushed {
             heartbeat_ms: u64,
         }
         let malformed =
-            |error| Fault::Failed(format!("the MCP server sent a malformed message: {error}"));
+            |error| Fault::malformed(format!("the MCP server sent a malformed message: {error}"));
         let params = message["params"].take();
         Ok(match message["method"].as_str() {
             Some("notifications/events/active") => {
@@ -524,10 +546,11 @@ impl Pushed {
 pub(crate) fn terminated(error: &Value) -> Trouble {
     let message = error["message"].as_str().unwrap_or("no reason given");
     let message = format!("the MCP server ended the subscription: {message}");
+    let problem = closed(&message);
     if error["code"] == rpc::FORBIDDEN {
-        Trouble::Stop(message)
+        Trouble::Stop(problem.code(SqlState::INVALID_AUTHORIZATION))
     } else {
-        Trouble::Retry(message)
+        Trouble::Retry(problem)
     }
 }
 

@@ -1,14 +1,15 @@
 //! What's recorded as `system.error` when something fails while the layer works by itself: each
 //! source, once for each failure, and never because of another one.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
-use switchboard_conformance::{fresh_log, open_store, postgres};
-use switchboard_mcp_events::Listeners;
+use switchboard_conformance::{fresh_log, open_store, postgres, serve};
+use switchboard_mcp_events::{Config, Listeners};
 use switchboard_server::sql;
-use switchboard_store::{Lease, Outcome, Store};
+use switchboard_store::{Batch, Lease, Outcome, Store};
 use tokio_postgres::NoTls;
 
 async fn run(log: &Listeners, text: &str) -> Vec<Map<String, Value>> {
@@ -26,6 +27,24 @@ async fn failures(log: &Listeners, columns: &str) -> Value {
     let rows = run(log, &select).await.into_iter();
     rows.map(|row| Value::Array(row.into_values().collect()))
         .collect()
+}
+
+/// Waits for `columns` of the failures to be `expected`, and checks that no more come.
+async fn eventually(log: &Listeners, columns: &str, expected: Value) {
+    let give_up = Instant::now() + Duration::from_secs(20);
+    while failures(log, columns).await != expected {
+        let found = failures(log, columns).await;
+        assert!(Instant::now() < give_up, "{found} isn't {expected}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(failures(log, columns).await, expected);
+}
+
+/// The log in `database`, as after a restart.
+async fn restarted(database: &str, config: Config) -> Arc<Listeners> {
+    let store = open_store(database).await.expect("the same log");
+    Arc::new(Listeners::new(Arc::new(store), config))
 }
 
 async fn admin(database: &str) -> tokio_postgres::Client {
@@ -225,6 +244,127 @@ async fn a_failed_delivery_of_a_failure_isnt_recorded() {
     assert_eq!(parked.len(), 1);
     let only = json!([["casts", "event_skipped"]]);
     assert_eq!(failures(&log, "name, outcome").await, only);
+}
+
+const LISTENING: &str = "SELECT event FROM system.mcp_servers WHERE status = 'listening'";
+
+async fn until(log: &Listeners, select: &str, count: usize) {
+    let give_up = Instant::now() + Duration::from_secs(20);
+    while run(log, select).await.len() != count {
+        assert!(Instant::now() < give_up, "{select}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_cant_be_reached_is_recorded_once_for_each_outage() {
+    let upstream = fresh_log("swb_failures_upstream").await.expect("a log");
+    let events = "CREATE EVENT a.b VERSION 1 (n INT); CREATE EVENT a.c VERSION 1 (n INT)";
+    run(&upstream, events).await;
+    let (url, server) = serve(upstream.clone(), 0, Vec::new()).await;
+    let port = url.split([':', '/']).nth(4).expect("a port");
+    let port = port.parse().expect("a number");
+    let database = "swb_failures_outage";
+    let log = fresh_log(database).await.expect("a log");
+    let attach = format!("ATTACH MCP SERVER up URL '{url}' LISTEN a.b, a.c");
+    run(&log, &attach).await;
+    let listening = tokio::spawn(log.clone().run());
+    until(&log, LISTENING, 2).await;
+
+    // Both listeners lose it.
+    drop(server);
+    until(&log, LISTENING, 0).await;
+    let columns = "kind, name, outcome";
+    let down = json!(["mcp_server", "up", "retrying"]);
+    eventually(&log, columns, json!([down])).await;
+    let code = &failures(&log, "code").await[0][0];
+    assert!(["08001", "08006"].contains(&code.as_str().expect("a code")));
+
+    // After a restart, it's the same outage.
+    listening.abort();
+    let log = restarted(database, Config::default()).await;
+    let _listening = tokio::spawn(log.clone().run());
+    eventually(&log, columns, json!([down])).await;
+
+    // Once both have moved on, the next one is another.
+    let server = serve(upstream.clone(), port, Vec::new()).await;
+    until(&log, LISTENING, 2).await;
+    let more = "INSERT INTO a.b (n) VALUES (1); INSERT INTO a.c (n) VALUES (1)";
+    run(&upstream, more).await;
+    until(&log, "SELECT n FROM up.a.*", 2).await;
+    drop(server);
+    until(&log, LISTENING, 0).await;
+    eventually(&log, columns, json!([down, down])).await;
+}
+
+#[tokio::test]
+async fn a_listener_that_stops_is_recorded_once() {
+    let upstream = fresh_log("swb_failures_dropped").await.expect("a log");
+    run(&upstream, "CREATE EVENT a.b VERSION 1 (n INT)").await;
+    let (url, _server) = serve(upstream.clone(), 0, Vec::new()).await;
+    let database = "swb_failures_stopped";
+    let log = fresh_log(database).await.expect("a log");
+    run(&log, &format!("ATTACH MCP SERVER up URL '{url}'")).await;
+    run(&upstream, "DROP EVENT a.b").await;
+    let columns = "kind, name, outcome, code, event";
+    let stopped = json!([["mcp_server", "up", "stopped", "42704", "up.a.b"]]);
+    let listening = tokio::spawn(log.clone().run());
+    eventually(&log, columns, stopped.clone()).await;
+    listening.abort();
+    let log = restarted(database, Config::default()).await;
+    let _listening = tokio::spawn(log.clone().run());
+    eventually(&log, columns, stopped).await;
+}
+
+#[tokio::test]
+async fn a_gap_is_recorded_once() {
+    let upstream = fresh_log("swb_failures_gap_upstream").await.expect("a log");
+    run(&upstream, "CREATE EVENT a.b VERSION 1 (n INT)").await;
+    let (url, _server) = serve(upstream, 0, Vec::new()).await;
+    let log = fresh_log("swb_failures_gap").await.expect("a log");
+    run(&log, &format!("ATTACH MCP SERVER up URL '{url}'")).await;
+    let mut listener = log.store().listeners().await.expect("read").remove(0);
+    listener.cursor = Some("1".to_owned());
+    let batch = |cursor: &str| Batch {
+        cursor: Some(Some(cursor.to_owned())),
+        gap: true,
+        ..Batch::default()
+    };
+    // The server sends the first one again.
+    for cursor in ["5", "5", "9"] {
+        let received = log.store().receive(&listener, batch(cursor)).await;
+        assert!(received.expect("stored"));
+    }
+    let missed = json!(["mcp_server", "up", "events_missed", "SB002", "up.a.b"]);
+    let columns = "kind, name, outcome, code, event";
+    assert_eq!(failures(&log, columns).await, json!([missed, missed]));
+}
+
+#[tokio::test]
+async fn a_refresh_that_fails_is_recorded_once() {
+    let upstream = fresh_log("swb_failures_renamed").await.expect("a log");
+    let events = "CREATE EVENT a.b VERSION 1 (n INT); CREATE EVENT a.c VERSION 1 (n INT)";
+    run(&upstream, events).await;
+    let (url, _server) = serve(upstream.clone(), 0, Vec::new()).await;
+    let database = "swb_failures_refresh";
+    let log = fresh_log(database).await.expect("a log");
+    let config = Config {
+        refresh_every: Duration::from_millis(100),
+        ..Config::default()
+    };
+    let attach = format!("ATTACH MCP SERVER up URL '{url}' LISTEN a.b, a.c AUTO REFRESH ON");
+    run(&log, &attach).await;
+    let log = restarted(database, config).await;
+    let _listening = tokio::spawn(log.clone().run());
+    until(&log, LISTENING, 2).await;
+    run(&upstream, "DROP EVENT a.c").await;
+    let refused = "SELECT name FROM system.error WHERE outcome = 'refresh_failed'";
+    until(&log, refused, 1).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let failed = "SELECT name, code, error FROM system.error WHERE outcome = 'refresh_failed'";
+    let failed = run(&log, failed).await;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["code"], "42704");
 }
 
 #[tokio::test]

@@ -175,6 +175,8 @@ async fn deliveries_are_checked_and_stored() {
     let row = service.status("listening").await;
     assert_eq!(row["cursor"], "c5");
     assert!(!row["last_gap"].is_null());
+    let missed = "SELECT event FROM system.error WHERE outcome = 'events_missed'";
+    assert_eq!(service.rows(missed).await.len(), 1);
 
     // An event that breaks the server's own schema is passed over, and so is one with no id.
     let mut bad = event("e2", json!("two"), "c6");
@@ -198,7 +200,7 @@ async fn deliveries_are_checked_and_stored() {
         (&row["cursor"], &row["skipped_id"]),
         (&json!("c7"), &Value::Null)
     );
-    let skips = "SELECT event_id, payload FROM system.error ORDER BY _position";
+    let skips = "SELECT event_id, payload FROM system.error WHERE outcome = 'event_skipped' ORDER BY _position";
     let skips = service.rows(skips).await;
     assert_eq!(skips.len(), 2);
     assert_eq!(skips[0]["event_id"], "e2");

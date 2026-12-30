@@ -644,4 +644,5 @@ pub(crate) fn breaks(kind: &str, name: &str, problem: &str, at: Option<Location>
         format!("this would break the {kind} `{name}`: {problem}"),
         at,
     )
+    .code(SqlState::DEPENDENT_OBJECTS_STILL_EXIST)
 }

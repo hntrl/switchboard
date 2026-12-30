@@ -47,10 +47,10 @@ An event that can't be stored, such as one that doesn't match the server's own s
 ```sql title="What was skipped, and why?"
 SELECT event, event_id, code, error, payload
 FROM system.error
-WHERE kind = 'mcp_server' AND name = 'pagerduty';
+WHERE name = 'pagerduty' AND outcome = 'event_skipped';
 ```
 
-You can [subscribe](subscriptions.md) to these too, to hear about them.
+The server's other failures are there too: when it starts `retrying`, is `stopped`, or says that it skipped events. You can [subscribe](subscriptions.md) to them, to hear about them.
 
 A `stopped` listener tries again when you `REFRESH` the server or restart Switchboard.
 
@@ -87,7 +87,7 @@ Or have Switchboard do it. It's off unless you ask for it, in `ATTACH` or later:
 ALTER MCP SERVER pagerduty AUTO REFRESH ON;
 ```
 
-Switchboard then reads the list again when the server says that it changed, and every 10 minutes in case it doesn't. A refresh that can't be made, such as one that drops a column a subscription reads, changes nothing, and `refresh_error` in `system.mcp_servers` says why.
+Switchboard then reads the list again when the server says that it changed, and every 10 minutes in case it doesn't. A refresh that can't be made, such as one that drops a column a subscription reads, changes nothing. `refresh_error` in `system.mcp_servers` says why, and so does a [`system.error`](../reference/system-objects.md#systemerror).
 
 The server owns these definitions, so `ALTER EVENT` doesn't work on them. To listen to something else, detach the server and attach it again:
 

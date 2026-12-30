@@ -378,6 +378,7 @@ async fn a_token_is_sent_and_never_shown() {
         "system.events",
         "system.mcp_servers",
         "system.mcp_server.*",
+        "system.error",
     ];
     for view in views {
         said.push(format!(
