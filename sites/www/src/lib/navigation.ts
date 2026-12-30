@@ -38,15 +38,10 @@ export const sections: Section[] = [
           { id: "guide/running-the-server", label: "Running the server" },
         ],
       },
-    ],
-  },
-  {
-    title: "Workers",
-    groups: [
-      { pages: [{ id: "workers/overview", label: "Overview" }] },
       {
-        title: "Ready to run",
+        title: "Workers",
         pages: [
+          { id: "workers/overview", label: "Overview" },
           { id: "workers/codex", label: "Codex" },
           { id: "workers/claude", label: "Claude" },
           { id: "workers/pi", label: "Pi" },
@@ -54,7 +49,7 @@ export const sections: Section[] = [
         ],
       },
       {
-        title: "Write your own",
+        title: "Write your own worker",
         pages: [
           { id: "workers/custom", label: "Write a worker" },
           { id: "workers/typescript-sdk", label: "TypeScript SDK" },
@@ -66,7 +61,13 @@ export const sections: Section[] = [
   {
     title: "Reference",
     groups: [
-      { pages: [{ id: "reference/run-statement", label: "run_statement" }] },
+      {
+        title: "MCP Server",
+        pages: [
+          { id: "reference/run-statement", label: "run_statement" },
+          { id: "reference/mcp-events", label: "MCP Events" },
+        ],
+      },
       {
         title: "SQL",
         pages: [
@@ -82,10 +83,9 @@ export const sections: Section[] = [
         ],
       },
       {
-        title: "Protocols and spec",
+        title: "Protocol and spec",
         pages: [
           { id: "reference/worker-protocol", label: "Worker protocol" },
-          { id: "reference/mcp-events", label: "MCP Events" },
           { id: "reference/spec", label: "Spec" },
         ],
       },
