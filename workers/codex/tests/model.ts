@@ -1,10 +1,10 @@
 /** A model for the real Codex: an OpenAI Responses API that does what the prompt says. */
+import { act } from "@switchboard/sdk/testing";
+import { type Transcript } from "@switchboard/sdk/transcript";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import type { TestContext } from "node:test";
+import { type AddressInfo } from "node:net";
 import { json } from "node:stream/consumers";
-
-import { type Turn, act } from "@switchboard/sdk/testing";
+import { type TestContext } from "node:test";
 
 interface Item {
   type: string;
@@ -12,8 +12,9 @@ interface Item {
   content?: { text?: string }[];
 }
 
-/** Returns its URL. It adds each turn it's asked for to `turns`. */
-export async function model(t: TestContext, turns: Turn[]): Promise<string> {
+/** Returns its URL. It notes each turn it's asked for, and what it calls. */
+export async function model(t: TestContext, note: Transcript["note"]): Promise<string> {
+  let turns = 0;
   const server = createServer(async (request, response) => {
     if (request.method !== "POST" || !request.url?.endsWith("/responses")) {
       response.writeHead(404).end();
@@ -25,8 +26,13 @@ export async function model(t: TestContext, turns: Turn[]): Promise<string> {
     // Codex adds messages of its own.
     const prompts = texts.filter((text) => text.includes("The events, oldest first"));
     const answered = input.at(-1)?.type === "function_call_output";
-    if (!answered) turns.push({ prompts });
+    if (!answered) {
+      turns += 1;
+      note({ asked: prompts });
+    }
+    const start = Date.now();
     const next = answered ? "end" : await act(prompts);
+    if (typeof next === "object") note({ call: next.sql, after: Date.now() - start });
     if (next === "fail") {
       response.writeHead(400, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message: "the model refused" } }));
@@ -37,7 +43,7 @@ export async function model(t: TestContext, turns: Turn[]): Promise<string> {
         ? {
             type: "function_call",
             id: "f1",
-            call_id: `call_${turns.length}`,
+            call_id: `call_${turns}`,
             namespace: "mcp__switchboard",
             name: "run_statement",
             arguments: JSON.stringify({ sql: next.sql }),

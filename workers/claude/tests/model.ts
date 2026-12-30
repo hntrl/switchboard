@@ -1,11 +1,11 @@
 /** A model for the real Claude Code: an Anthropic Messages API that does what the prompt says. */
+import { act } from "@switchboard/sdk/testing";
+import { type Transcript } from "@switchboard/sdk/transcript";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import type { TestContext } from "node:test";
+import { type AddressInfo } from "node:net";
 import { json } from "node:stream/consumers";
+import { type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-
-import { type Turn, act } from "@switchboard/sdk/testing";
 
 const TOOL = "mcp__switchboard__run_statement";
 
@@ -14,8 +14,10 @@ interface Message {
   content: string | { type: string; text?: string }[];
 }
 
-/** Returns its URL. It adds each turn it's asked for to `turns`. */
-export async function model(t: TestContext, turns: Turn[]): Promise<string> {
+/** Returns its URL. It notes each turn it's asked for, and what it calls. */
+export async function model(t: TestContext, note: Transcript["note"]): Promise<string> {
+  let turns = 0;
+  let asked: string[] = [];
   const server = createServer(async (request, response) => {
     if (request.method !== "POST" || !/^\/v1\/messages(\?|$)/.test(request.url ?? "")) {
       response.writeHead(404).end();
@@ -39,9 +41,14 @@ export async function model(t: TestContext, turns: Turn[]): Promise<string> {
     const answered = JSON.stringify(last).includes('"tool_result"');
     const isAgent = tools.some((tool) => tool.name === TOOL);
     // It asks again by itself when it's refused.
-    const isNew = !isDeepStrictEqual(turns.at(-1)?.prompts, prompts);
-    if (isAgent && !answered && isNew) turns.push({ prompts });
+    if (isAgent && !answered && !isDeepStrictEqual(asked, prompts)) {
+      turns += 1;
+      asked = prompts;
+      note({ asked });
+    }
+    const start = Date.now();
     const next = isAgent && !answered ? await act(prompts) : "end";
+    if (typeof next === "object") note({ call: next.sql, after: Date.now() - start });
     if (next === "fail") {
       const error = { type: "invalid_request_error", message: "the model refused" };
       response.writeHead(400, { "content-type": "application/json" });
@@ -50,7 +57,7 @@ export async function model(t: TestContext, turns: Turn[]): Promise<string> {
     }
     const uses = typeof next === "object";
     const block = uses
-      ? { type: "tool_use", id: `tool_${turns.length}`, name: TOOL, input: {} }
+      ? { type: "tool_use", id: `tool_${turns}`, name: TOOL, input: {} }
       : { type: "text", text: "" };
     const delta = uses
       ? { type: "input_json_delta", partial_json: JSON.stringify({ sql: next.sql }) }

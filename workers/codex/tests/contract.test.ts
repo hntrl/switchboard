@@ -1,12 +1,12 @@
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { type TestContext, test } from "node:test";
-
 import { type Switchboard, serve } from "@switchboard/sdk";
 import { connect, events, until } from "@switchboard/sdk/testing";
+import assert from "node:assert/strict";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
 
 import { TARGET_TYPE, Worker } from "../src/index.js";
-import { type Harness, LIVE, harness } from "./harness.js";
+import { type Harness, harness } from "./harness.js";
 
 /** A server with a target `fixer`, and a worker that serves it until the test ends. */
 async function serving(t: TestContext, name: string): Promise<Harness & { layer: Switchboard }> {
@@ -18,7 +18,7 @@ async function serving(t: TestContext, name: string): Promise<Harness & { layer:
     await running;
   });
   const layer = await connect(t, `codex_${name}`);
-  const codex = await harness(t);
+  const codex = await harness(t, name);
   await layer.runStatement(
     `${TARGET_TYPE}
      CREATE TARGET fixer TYPE codex OPTIONS (repo_path = '${codex.repo}', sandbox = 'read-only');
@@ -49,7 +49,7 @@ test("the spec declares the same target type", () => {
 });
 
 test("a key is a thread, and a delivery is a turn", async (t) => {
-  const { layer, turns, repo } = await serving(t, "threads");
+  const { layer, turns, starts, repo } = await serving(t, "threads");
   await layer.runStatement(subscribe("Fix it."));
   await fail(layer, 1, "lint");
   await settled(layer, 1);
@@ -64,7 +64,8 @@ test("a key is a thread, and a delivery is a turn", async (t) => {
   assert.equal(second?.prompts.length, 2, "it's the same thread");
   assert.deepEqual(events(second?.prompts[1]), [{ pr: 1, name: "test" }]);
   assert.equal(other?.prompts.length, 1, "another key is another thread");
-  if (!LIVE) assert.deepEqual([first?.cwd, first?.sandbox], [repo, "read-only"]);
+  const args = starts()[0]?.args.join(" ");
+  assert.ok(args?.includes(`--sandbox read-only --cd ${repo}`));
 });
 
 test("a run's statements are its own, and CURRENT is its thread", async (t) => {
@@ -114,8 +115,24 @@ test("a turn that fails once it's started isn't tried again", async (t) => {
   assert.deepEqual(parked, []);
 });
 
+test("a turn that Codex refuses to start is a failed attempt", async (t) => {
+  const { layer, turns, starts, repo } = await serving(t, "refused");
+  await layer.runStatement(subscribe("Fix it."));
+  await fail(layer, 1, "lint");
+  await settled(layer, 1);
+  await until(() => turns().length === 1);
+  // Codex loses the thread that the worker's state still has.
+  rmSync(join(repo, "..", "sessions"), { recursive: true, force: true });
+  await fail(layer, 1, "test");
+  await until(
+    async () => (await layer.select("SELECT status FROM system.keys"))[0]?.status === "parked",
+  );
+  assert.equal(starts().length, 3, "it's tried again");
+  assert.equal(turns().length, 1);
+});
+
 test("a target it can't serve parks the key, and says why", async (t) => {
-  const { layer, turns } = await serving(t, "refused");
+  const { layer, turns } = await serving(t, "target");
   await layer.runStatement("ALTER TARGET fixer OPTIONS (sandbox = 'none')");
   await layer.runStatement(subscribe("Fix it."));
   await fail(layer, 1, "lint");
@@ -129,7 +146,7 @@ test("a target it can't serve parks the key, and says why", async (t) => {
 
 test("stopping the worker waits for a turn that has started", async (t) => {
   const layer = await connect(t, "codex_stop");
-  const { repo, options, turns } = await harness(t);
+  const { repo, options, turns } = await harness(t, "stop");
   await layer.runStatement(
     `${TARGET_TYPE}
      CREATE TARGET fixer TYPE codex OPTIONS (repo_path = '${repo}');

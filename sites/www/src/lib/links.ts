@@ -1,7 +1,7 @@
 /** Where the files of docs/ end up on the site, and what the links between them become. */
-import { cwd } from "node:process";
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob, relative, resolve } from "node:path";
+import { cwd } from "node:process";
 
 export const GITHUB = "https://github.com/hntrl/switchboard";
 
