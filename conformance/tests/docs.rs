@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use switchboard_conformance::{DATABASE_URL, fresh_log, serve};
+use switchboard_conformance::{fresh_log, serve};
 use switchboard_dialect::parse;
 use switchboard_mcp_events::Listeners;
 use switchboard_server::sql;
@@ -58,12 +58,11 @@ async fn lease(log: &Listeners, doc: &str) -> String {
 
 #[tokio::test]
 async fn documented_statements_run() {
-    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
-    let upstream = fresh_log(&url, "swb_docs_upstream").await.expect("a log");
+    let upstream = fresh_log("swb_docs_upstream").await.expect("a log");
     sql::run(&upstream, "docs", None, OFFERED)
         .await
         .expect("defined");
-    let (upstream, _stop) = serve(upstream, 0).await;
+    let (upstream, _stop) = serve(upstream, 0, Vec::new()).await;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let pages = docs::pages(&root);
     let documents = ["docs/spec.md", "skills/switchboard/SKILL.md"].map(str::to_owned);
@@ -71,7 +70,7 @@ async fn documented_statements_run() {
     let mut types = String::new();
     for doc in documents.iter().chain(&pages) {
         let text = std::fs::read_to_string(root.join(doc)).expect("read doc");
-        let log = fresh_log(&url, "swb_docs").await.expect("a fresh log");
+        let log = fresh_log("swb_docs").await.expect("a fresh log");
         let blocks = docs::sql_blocks(&text).filter(|block| !block.fails);
         let blocks = blocks.map(|block| block.sql);
         let blocks = blocks.filter(|block| parse(block).is_ok());

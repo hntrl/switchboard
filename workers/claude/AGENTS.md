@@ -9,26 +9,28 @@ Postgres.
 | Switchboard | Claude |
 | --- | --- |
 | a target | a directory (`repo_path`), `allowed_tools`, a `permission_mode` and a `model` |
-| a key of a subscription | a session, `uuid5(uuid5(NAMESPACE_URL, "switchboard:<origin>"), key)`, created if missing. The origin is the subscription, or the one whose run made it with `DELIVER TO CURRENT` |
+| the SDK's `threadId(lease)`, from the option `thread_id` or else the key | the session with that id, created if missing |
 | a delivery | a query: the subscription's `prompt`, then the events as JSON |
 | the lease's token | a header of the `switchboard` MCP server, mounted for that query |
-| the query succeeds | ack |
-| the query ends in an error, or Claude exits before its result | a failed attempt, with Claude's error |
-| the lease ends, or the worker stops | the query is aborted |
+| the session starts (`system/init`) | ack |
+| Claude fails before that | a failed attempt, with Claude's error |
+| the query ends, or fails | the lease's token ends. A failure is logged, not repeated |
+| the lease ends, or the worker stops | a query that hasn't started is aborted. One that has goes on, and the worker waits for it |
 
 - **A redelivery goes on with the session**, in a new query. It says which attempt it is, as the
-  earlier one may have done part of the work.
+  earlier worker may have died between the start of the query and its ack.
 - **Sessions are Claude's files**, by directory. Moving a target's `repo_path` starts new ones.
-  Workers on several machines need `CLAUDE_CONFIG_DIR` on a shared disk.
 - **Nobody's there to approve anything.** By default `permission_mode` is `dontAsk`, which refuses
   what `allowed_tools` and the directory's own settings don't allow. The layer's tool is always
   allowed.
+- **One query at a time in a session**, within one process: `Turns` in sdks/ts. Claude doesn't check,
+  so two processes for one target can open the same session.
 - **One query at a time per subscription** by default, as they'd all share the same `repo_path`.
 
 ## Tests
 
 ```sh
-cargo xtask sdks claude      # from the repo root, with SWITCHBOARD_DATABASE_URL set
+cargo xtask sdks claude      # from the repo root
 ```
 
 tests/stand-in.ts stands in for the `claude` binary, and tests/model.ts for the model behind it,

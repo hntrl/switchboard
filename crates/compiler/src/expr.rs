@@ -1,6 +1,6 @@
 //! Expressions over the columns of a subquery named `e`.
 
-use switchboard_dialect::ast::BinaryOp;
+use switchboard_dialect::ast::{BinaryOp, Function};
 use switchboard_dialect::bound::{Expr, ExprKind};
 use switchboard_dialect::types::{Const, Type};
 
@@ -35,6 +35,18 @@ pub fn expr(bound: &Expr) -> String {
             let items: Vec<String> = list.iter().map(expr).collect();
             format!("({} {not}IN ({}))", expr(of), items.join(", "))
         }
+        ExprKind::Like {
+            expr: of,
+            pattern,
+            ignores_case,
+            negated,
+        } => {
+            let not = if *negated { "NOT " } else { "" };
+            match ignores_case {
+                true => format!("({} {not}ILIKE {})", cased(of), cased(pattern)),
+                false => format!("({} {not}LIKE {})", expr(of), expr(pattern)),
+            }
+        }
         ExprKind::EqAny { expr: of, array } => format!("({} = ANY({}))", expr(of), expr(array)),
         ExprKind::Case {
             branches,
@@ -47,10 +59,7 @@ pub fn expr(bound: &Expr) -> String {
             format!("(CASE{branches} ELSE {} END)", expr(otherwise))
         }
         ExprKind::Cast(inner) => format!("({})::{}", expr(inner), type_name(bound.ty)),
-        ExprKind::Coalesce(args) => {
-            let args: Vec<String> = args.iter().map(expr).collect();
-            format!("COALESCE({})", args.join(", "))
-        }
+        ExprKind::Call { function, args } => call(*function, args),
         ExprKind::JsonbSet {
             target,
             path,
@@ -66,6 +75,29 @@ pub fn expr(bound: &Expr) -> String {
         }
         ExprKind::ToJsonb(value) => output(value),
     }
+}
+
+fn call(function: Function, args: &[Expr]) -> String {
+    let list = |arg: fn(&Expr) -> String| args.iter().map(arg).collect::<Vec<_>>().join(", ");
+    let name = function.name();
+    // A collation goes on to whatever uses the result, and two of them can't meet.
+    match function {
+        Function::Lower | Function::Upper => {
+            format!("({name}({}) COLLATE \"default\")", list(cased))
+        }
+        Function::Greatest | Function::Least if args[0].ty == Type::Text => {
+            format!("({name}({}) COLLATE \"default\")", list(sort_key))
+        }
+        // `trim` is syntax, and this is the function behind it.
+        Function::Trim => format!("btrim({})", list(expr)),
+        _ => format!("{name}({})", list(expr)),
+    }
+}
+
+/// `bound` where its case matters. Upper and lower case are Unicode's, whatever collation the
+/// database has.
+fn cased(bound: &Expr) -> String {
+    format!("({} COLLATE \"pg_c_utf8\")", expr(bound))
 }
 
 /// `bound` where its order matters.

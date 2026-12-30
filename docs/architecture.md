@@ -4,11 +4,20 @@ How docs/spec.md is built. The spec is normative; this page explains where each 
 
 ## Components
 
-- **Core (pure and storage):** `switchboard-dialect` (sqlparser-rs dialect, typed AST, agent-facing diagnostics, binder; no IO), `switchboard-compiler` (AST to Postgres SQL: event views with upcasts, prefix unions, AS OF filters, subscription predicates, projection fold plans), `switchboard-store` (schema, the single-writer insert path, catalog folding, leases, listener cursors, projection state).
-- **Service:** `switchboard-server`, one static binary: the `run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
+- **Core (pure and storage):** `switchboard-dialect` (sqlparser-rs dialect, typed AST, agent-facing diagnostics, binder; no IO), `switchboard-compiler` (AST to Postgres SQL: event views with upcasts, prefix unions, AS OF filters, subscription predicates, projection fold plans), `switchboard-store` (schema, the single-writer insert path, catalog folding, leases, listener cursors, projection state). `switchboard-postgres` carries the Postgres 17 that all of this runs on, and starts and stops it.
+- **Service:** `switchboard-server`, one binary with its Postgres inside: the `run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, live reads, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
 - **Edge (dials in):** thin worker SDKs (`sdks/ts`, `sdks/python`), the workers (`workers/langgraph` in Python, `workers/codex`, `workers/claude` and `workers/pi` in TypeScript), and the `swb` CLI.
 
 Dependencies only point inward: edge → service → core. `dialect` imports nothing of ours, and no core package imports a worker or knows about threads or sessions.
+
+### The server and its Postgres
+
+Postgres can't run inside another process, so the server runs it as a child, on a data directory that one server at a time owns.
+
+- **Bundled.** The binary carries `postgres`, `initdb` and the libraries they load, from a pinned and checked archive. The first start unpacks them into the data directory, so it works offline and ignores any Postgres that's installed.
+- **Private.** It listens on a Unix socket in the data directory, or on a free port of 127.0.0.1 with a generated password where a socket can't be made.
+- **They stop together.** On SIGINT or SIGTERM the server finishes its calls, then stops Postgres. If the server is killed, a small shell process sees its pipe close and stops Postgres. If Postgres dies, the server exits with an error rather than go on without a log, and whatever runs it can start it again.
+- **Starting again is the recovery.** The server stops a Postgres that was left running and sets aside a stale pid file. Postgres then replays its own log.
 
 ### How each part of the spec is built
 
@@ -20,8 +29,9 @@ Dependencies only point inward: edge → service → core. `dialect` imports not
 | `SELECT`, unions, `AS OF POSITION` | compiled to Postgres SQL over the `events` table, with `_position <= n` for as-of reads. A projection as of `n` is its query worked out over those events |
 | `ATTACH MCP SERVER` | our own SEP-3415 client (`events/list`, poll, stream, webhook receiver). Its cursor is written in the same transaction as each appended batch. It prefers push, then poll, then webhook |
 | Read-only MCP Events surface | our own `events/list`, `events/poll` and `events/stream` handlers over the log. A stream wakes when this process appends, and checks for other processes' appends every second |
-| Subscriptions and leases | `subscription_events` queues each key's events, and `subscription_keys` holds its position and lease. `take` first queues what the subscription hasn't read, then leases free keys with `SELECT … FOR UPDATE SKIP LOCKED`. A lock per origin keeps subscriptions that share a key from leasing it at once |
-| Lease tokens | a random `token` on `subscription_keys`, set by `take` and separate from the lease's id. On `/mcp` it says which run is asking, and gives no power over the lease |
+| Live reads | `GET /live`, as server-sent events. A read of projections waits for `Store::project` to move one, and any other for the log to grow, so nothing polls for each client. The projector's pass every second also finds what other processes did. Each client keeps its last result, and a new one is sent only if it differs |
+| Subscriptions and leases | `subscription_events` queues each key's events, and `subscription_keys` holds its position and lease. `take` first queues what the subscription hasn't read, then leases free keys with `SELECT … FOR UPDATE SKIP LOCKED`. It works out the options that come from the event there too |
+| Lease tokens | a random `token` on `subscription_keys`, set by `take` and separate from the lease's id. An ack moves it to `runs`, where it stays until the worker ends the run or stops extending it. On `/mcp` it says which run is asking, and gives no power over the lease |
 | Worker protocol | JSON-RPC over HTTP on the service (`subscriptions/take`, `/ack`, `/extend`, `/release`), with long-polling `take` |
 | Catalog events and live tails | catalog DDL inserts `system.*` events. Tails use `LISTEN/NOTIFY` plus position catch-up |
 | Projections | the compiler turns a query into a plan: statements that bring its rows up to date with one event. A build in `projection_builds` keeps its plan and position, and `projection_rows` its rows. `Store::project` runs up to 100 events through each build in one transaction. A changed plan starts a second build, and the first goes once that has caught up. Each build keeps its own copy of the projections inside its query, so they're always at its position |
@@ -43,8 +53,8 @@ We don't want all of SQL. `sqlparser` parses a superset of every dialect, and th
 | --- | --- |
 | our statements: `CREATE / ALTER / DROP EVENT`, `SUBSCRIPTION`, `TARGET TYPE`, `TARGET`, `PROJECTION`, `AGGREGATE`, `ATTACH / DETACH MCP SERVER`, `RESUME KEY`, `SKIP EVENT`, `SHOW` | `UPDATE`, `DELETE`, `TRUNCATE`, `MERGE`: the log is append-only |
 | `INSERT INTO <event> … VALUES …`, plus `IN RESPONSE TO` | `CREATE / ALTER TABLE`, `CREATE VIEW`, `CREATE INDEX`, and every other Postgres DDL |
-| `SELECT` over events, `log`, prefixes and projections: `WHERE`, `GROUP BY` with an aggregate allowlist, inner and left equi-joins, `ORDER BY`, `LIMIT`, `AS OF POSITION`, `WITH (MIN_POSITION)` | CTEs, set operations, `OVER (…)` window functions, and subqueries other than `EXISTS` (each comes back only when a spec example needs it) |
-| expressions: literals, columns, comparisons, boolean logic, `IN`, `IS NULL`, arithmetic, `->` / `->>`, `CASE`, and a function allowlist | arbitrary function calls, `COPY`, transactions, `SET`, roles and grants |
+| `SELECT` over events, `log`, prefixes and projections: `DISTINCT`, `WHERE`, `GROUP BY` with an aggregate allowlist, `HAVING`, inner and left equi-joins, `ORDER BY`, `LIMIT`, `OFFSET`, `AS OF POSITION`, `WITH (MIN_POSITION)` | CTEs, set operations, `OVER (…)` window functions, and subqueries other than `EXISTS` (each comes back only when a spec example needs it) |
+| expressions: literals, columns, comparisons, boolean logic, `IN`, `BETWEEN`, `LIKE`, `IS NULL`, arithmetic, `||`, `->` / `->>`, `CASE`, and a function allowlist | arbitrary function calls, `COPY`, transactions, `SET`, roles and grants |
 
 Two consequences:
 
@@ -62,10 +72,10 @@ switchboard/
     spec.md                      # the spec plus EBNF of our statements. Status: normative
     architecture.md              # this page
     invariants.md                # owners table, layering rules, review bar. Status: normative
-    workflow.md                  # inner loop, finish gate, local Postgres
+    workflow.md                  # inner loop, finish gate, updating Postgres
     {guide,reference,workers,cli}/ # the docs site's pages, which explain the spec
   Cargo.toml                     # workspace
-  crates/{dialect,compiler,store,mcp-events,server,cli}/
+  crates/{dialect,compiler,store,postgres,mcp-events,server,cli}/
   sdks/{ts,python}/              # thin worker SDKs (protocol client only)
   workers/{langgraph,codex,claude,pi}/  # harness-native languages, each with its own AGENTS.md
   sites/www/                     # the homepage and docs site (Astro), built from docs/
@@ -86,6 +96,7 @@ Each suite is part of the codebase it covers. `AGENTS.md` asks contributors to r
 | parser properties and fuzzing (`proptest`, `cargo-fuzz`) | no panics, and printing then re-parsing gives the same AST |
 | reference interpreter plus differential runner (`reference/`) | an in-memory interpreter of our AST agrees with Postgres running the compiled SQL, over generated logs and queries |
 | conformance (`sqllogictest` on real Postgres) | the system matches the spec end to end. Every SQL block in `docs/spec.md`, `SKILL.md` and the site's pages is extracted into it |
+| daemon | the server keeps its log through stops, kills and crashes, of itself and of its Postgres |
 | lease fault checker | per-key order, one holder per key, at-least-once delivery, and no lost or duplicated appends, under killed workers, server crashes and expired leases |
 | MCP Events conformance | one Switchboard attached to another, in the gate. The `everything` server and the MCP conformance Events suite run by hand (docs/workflow.md) |
 | worker contract suites | each worker against recorded harness behavior, with live harness runs opt-in |

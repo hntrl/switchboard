@@ -6,7 +6,15 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { ZodError } from "zod";
 
-import { type Deliver, LeaseEnded, StatementFailed, Switchboard, serve } from "../src/index.js";
+import {
+  type Deliver,
+  LeaseEnded,
+  StatementFailed,
+  Switchboard,
+  Turns,
+  serve,
+  threadId,
+} from "../src/index.js";
 import * as testing from "./testing.js";
 import { callTool, until } from "./testing.js";
 
@@ -53,8 +61,9 @@ async function serving(
 test("it follows the catalog", async (t) => {
   const layer = await connect(t, "catalog");
   const delivered: unknown[] = [];
-  const deliver: Deliver = async ({ name, options, target }, { events }) => {
+  const deliver: Deliver = async ({ name, target }, { options, events, ack }) => {
     delivered.push([name, options.command, target.options.path, events[0]?.n]);
+    await ack();
   };
   const next = () => until(() => delivered.shift());
   await serving(layer, deliver, { targets: ["box"] }, async () => {
@@ -93,8 +102,9 @@ test("a subscription never gets options its target had before it", async (t) => 
     return results;
   };
   const paths: unknown[] = [];
-  const deliver: Deliver = async ({ target }) => {
+  const deliver: Deliver = async ({ target }, { ack }) => {
     paths.push(target.options.path);
+    await ack();
   };
   await serving(layer, deliver, {}, async () => {
     await until(() => paths.length > 0);
@@ -106,7 +116,7 @@ test("a rejection is a failed attempt, and parks the key", async (t) => {
   const layer = await connect(t, "fails");
   const attempts: number[] = [];
   const deliver: Deliver = async (_, lease) => {
-    if (lease.key !== "a") return;
+    if (lease.key !== "a") return lease.ack();
     attempts.push(lease.attempt);
     throw new TypeError("no such file");
   };
@@ -122,11 +132,58 @@ test("a rejection is a failed attempt, and parks the key", async (t) => {
   assert.match(JSON.stringify(parked), /TypeError: no such file/);
 });
 
+test("ending without an ack is a failed attempt", async (t) => {
+  const layer = await connect(t, "forgets");
+  await layer.runStatement(subscribe("s"));
+  await serving(
+    layer,
+    async () => {},
+    {},
+    async () => {
+      await queue(layer, "a", 1);
+      await until(async () => (await key(layer))?.status === "parked");
+    },
+  );
+  const [parked] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'");
+  assert.match(JSON.stringify(parked), /without an ack/);
+});
+
+test("the key goes on after the ack, and the run keeps its token", async (t) => {
+  const layer = await connect(t, "acks");
+  await layer.runStatement("CREATE EVENT job.done VERSION 1 (n INT)");
+  await layer.runStatement(subscribe("s"));
+  const attempts: number[] = [];
+  const answers: boolean[] = [];
+  const tokens: string[] = [];
+  const deliver: Deliver = async (_, { attempt, token, events, ack }) => {
+    attempts.push(attempt);
+    tokens.push(token);
+    await ack();
+    if (events[0]?.n !== 1) return;
+    await until(() => tokens.length === 2);
+    // Longer than its lease was.
+    await sleep(2500);
+    const sql = "INSERT INTO job.done (n) VALUES (1)";
+    answers.push((await callTool(layer.mcp({ token }), sql)).isError);
+    throw new Error("a run that fails isn't delivered again");
+  };
+  await serving(layer, deliver, { lease: 1 }, async () => {
+    await queue(layer, "a", 1);
+    await queue(layer, "a", 2);
+    await until(() => answers.length > 0);
+  });
+  assert.deepEqual([attempts, answers], [[1, 1], [false]]);
+  assert.deepEqual((await key(layer))?.lag, 0);
+  const late = await callTool(layer.mcp({ token: tokens[0] ?? "" }), "SELECT 1 FROM job.done");
+  assert.equal(late.isError, true, "the token ended with the run");
+});
+
 test("a long delivery keeps its lease", async (t) => {
   const layer = await connect(t, "long");
   const done: number[] = [];
   const deliver: Deliver = async (_, lease) => {
     await sleep(2500);
+    await lease.ack();
     done.push(lease.attempt);
   };
   await layer.runStatement(subscribe("s"));
@@ -170,6 +227,28 @@ test("stopping gives the key back", async (t) => {
   assert.deepEqual([freed?.leased_by, freed?.attempts, freed?.lag], [null, 0, 1]);
 });
 
+test("stopping lets an ack through, and waits for the run", async (t) => {
+  const layer = await connect(t, "drains");
+  await layer.runStatement(subscribe("s"));
+  const stop = new AbortController();
+  const ack = layer.ack.bind(layer);
+  layer.ack = async (lease) => {
+    stop.abort();
+    await sleep(100);
+    await ack(lease);
+  };
+  let ran = false;
+  const deliver: Deliver = async (_, lease, signal) => {
+    await lease.ack();
+    await sleep(500, undefined, { signal });
+    ran = true;
+  };
+  await queue(layer, "a", 1);
+  await serve(layer, deliver, { type: "shell", signal: stop.signal });
+  assert.equal(ran, true);
+  assert.equal((await key(layer))?.lag, 0);
+});
+
 test("the client says what was refused", async (t) => {
   const layer = await connect(t, "refused");
   await assert.rejects(layer.runStatement("SELECT * FROM nope"), StatementFailed);
@@ -178,6 +257,8 @@ test("the client says what was refused", async (t) => {
   const [lease] = await layer.take("s", { lease: 60 });
   assert.ok(lease);
   await layer.ack(lease);
+  await layer.extend(lease, 60);
+  await layer.release(lease);
   await assert.rejects(layer.extend(lease, 60), LeaseEnded);
 });
 
@@ -203,23 +284,67 @@ test("a run's own statements come back to its key", async (t) => {
   await layer.runStatement("CREATE EVENT job.checked VERSION 1 (n INT)");
   await layer.runStatement(subscribe("s"));
   const delivered: unknown[] = [];
-  const deliver: Deliver = async ({ name, origin }, { key, token, events }) => {
+  const threads = new Set<string>();
+  const deliver: Deliver = async ({ name }, lease) => {
+    const { key, token, events, ack } = lease;
     if (name === "s") {
       const sql = `CREATE SUBSCRIPTION watch AS SELECT n FROM job.checked DELIVER TO CURRENT;
                    INSERT INTO job.checked (n) VALUES (2)`;
       assert.equal((await callTool(layer.mcp({ token }), sql)).isError, false);
     }
-    delivered.push([name, origin, key, events[0]?.n]);
+    threads.add(await threadId(lease));
+    delivered.push([name, key, events[0]?.n]);
+    await ack();
   };
   await serving(layer, deliver, {}, async () => {
     await queue(layer, "a", 1);
     await until(() => delivered.length === 2);
   });
   assert.deepEqual(delivered, [
-    ["s", "s", "a", 1],
-    ["watch", "s", "a", 2],
+    ["s", "a", 1],
+    ["watch", "a", 2],
   ]);
+  assert.equal(threads.size, 1);
   const [checked] = await layer.select("SELECT _appended_by, _in_response_to FROM job.checked");
   const [job] = await layer.select("SELECT _id FROM job.queued");
   assert.deepEqual(checked, { _appended_by: "box", _in_response_to: [job?._id] });
+});
+
+test("a thread is one caller's at a time", async () => {
+  const turns = new Turns();
+  const never = new AbortController().signal;
+  const order: string[] = [];
+  const end = await turns.take("a", never);
+  const second = turns.take("a", never).then((end) => {
+    order.push("second");
+    end();
+  });
+  const stop = new AbortController();
+  const stopped = assert.rejects(turns.take("a", stop.signal));
+  const last = turns.take("a", never).then((end) => {
+    order.push("last");
+    end();
+  });
+  (await turns.take("b", never))();
+  stop.abort();
+  await stopped;
+  assert.deepEqual(order, [], "the first still has it");
+  end();
+  await Promise.all([second, last]);
+  assert.deepEqual(order, ["second", "last"]);
+});
+
+test("a thread's id is the option's, or stands for it, or is the key's own", async () => {
+  const id = (origin: string, thread_id: string | null) => {
+    const rest = { attempt: 1, leasedUntil: "", positions: [], events: [] };
+    return threadId({ id: "", token: "", key: "a", origin, options: { thread_id }, ...rest });
+  };
+  // Python's uuid5(uuid5(NAMESPACE_URL, "switchboard:s"), "a").
+  assert.equal(await id("s", null), "8bc23dbc-50ba-5b7e-aa70-a61ad2a8b2df");
+  assert.equal(await id("s", "a"), "21b3c78f-ba06-5a22-899e-018d75b22097");
+  assert.equal(await id("other", "a"), await id("s", "a"));
+  assert.equal(
+    await id("s", "0197A3C0-7E1D-7C0B-8F0E-3B1F2A4C5D6E"),
+    "0197a3c0-7e1d-7c0b-8f0e-3b1f2a4c5d6e",
+  );
 });

@@ -1,7 +1,7 @@
 {
   "name": "@switchboard/sdk",
   "version": "0.1.0",
-  "description": "Consume Switchboard subscriptions from TypeScript",
+  "description": "Consume Switchboard subscriptions and follow queries from TypeScript",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node --test dist/tests/serve.test.js"
+    "test": "tsc && node --test dist/tests/*.test.js"
   },
   "dependencies": {
     "zod": "^4.6.7"

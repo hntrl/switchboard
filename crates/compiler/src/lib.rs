@@ -14,7 +14,7 @@ use switchboard_dialect::bound::{Expr, ExprKind, PAYLOAD, Read, Relation, Select
 use switchboard_dialect::catalog::{EventType, Version};
 use switchboard_dialect::types::{Scalar, Type};
 
-pub use delivery::{deliver, reroute, route};
+pub use delivery::{deliver, reads_event, reroute, route};
 use expr::{expr, sort_key};
 pub use fold::create_aggregate;
 pub use projection::{Live, Plan, Projections, TABLES, plan};
@@ -69,8 +69,12 @@ pub fn select(select: &Select, reads: &Reads, max_rows: u64) -> String {
         })
         .collect();
     let limit = select.limit.map_or(max_rows, |limit| limit.min(max_rows));
+    let offset = match select.offset {
+        0 => String::new(),
+        offset => format!(" OFFSET {}", offset.min(i64::MAX.unsigned_abs())),
+    };
     format!(
-        "SELECT {} FROM ({}) AS e{filter} ORDER BY {} LIMIT {limit}",
+        "SELECT {} FROM ({}) AS e{filter} ORDER BY {} LIMIT {limit}{offset}",
         outputs(select),
         relation(&select.relation, reads),
         order_by.join(", "),

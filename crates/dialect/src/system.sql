@@ -49,14 +49,14 @@ CREATE EVENT system.target.dropped VERSION 1 (
 
 CREATE EVENT system.subscription.created VERSION 1 (
   name TEXT NOT NULL, query TEXT NOT NULL, partition_by TEXT[],
-  deliver_to TEXT NOT NULL, options JSONB,
+  deliver_to TEXT NOT NULL, options JSONB, option_columns JSONB,
   coalesce_after INTERVAL, max_attempts INT NOT NULL, from_position BIGINT,
   origin TEXT, origin_key TEXT
-) DESCRIPTION 'A subscription was created. `origin` and `origin_key` are the subscription and key that `DELIVER TO CURRENT` stands for.';
+) DESCRIPTION 'A subscription was created. `origin` and `origin_key` are the subscription and key that `DELIVER TO CURRENT` stands for. `option_columns` names the column that each option gets its value from, for the ones that aren''t constants.';
 
 CREATE EVENT system.subscription.altered VERSION 1 (
   name TEXT NOT NULL, query TEXT NOT NULL, partition_by TEXT[],
-  deliver_to TEXT NOT NULL, options JSONB,
+  deliver_to TEXT NOT NULL, options JSONB, option_columns JSONB,
   coalesce_after INTERVAL, max_attempts INT NOT NULL, from_position BIGINT,
   origin TEXT, origin_key TEXT
 ) DESCRIPTION 'A subscription was altered. The columns hold its whole new definition.';
@@ -69,6 +69,11 @@ CREATE EVENT system.key.parked VERSION 1 (
   subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL,
   error TEXT, attempts INT
 ) DESCRIPTION 'A subscription''s key used up its attempts. `positions` are the events it stopped at.';
+
+CREATE EVENT system.query.failed VERSION 1 (
+  subscription TEXT NOT NULL, position BIGINT NOT NULL, event TEXT NOT NULL,
+  key TEXT, error TEXT NOT NULL
+) DESCRIPTION 'A subscription''s query failed on the event at `position`, or a `NOT NULL` option got NULL from it, so it was skipped. `key` is NULL if it failed before there was one.';
 
 CREATE EVENT system.projection.created VERSION 1 (
   name TEXT NOT NULL, version INT NOT NULL, definition TEXT NOT NULL

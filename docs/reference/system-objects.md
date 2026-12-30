@@ -77,9 +77,8 @@ One row for each event type of each attached server.
 
 | column | |
 | --- | --- |
-| `name`, `query`, `partition_by`, `coalesce_after`, `max_attempts`, `deliver_to`, `options` | its definition |
+| `name`, `query`, `partition_by`, `coalesce_after`, `max_attempts`, `deliver_to`, `options`, `option_columns` | its definition. `option_columns` has the options that come from the event, each with its column. For those, `options` shows the default |
 | `origin`, `origin_key` | the subscription and key it belongs to, if it was made with `DELIVER TO CURRENT` |
-| `error` | why it can't go on, if its query failed on an event |
 
 ### system.keys
 
@@ -92,6 +91,7 @@ One row for each key of each subscription.
 | `position` | the last event it got past |
 | `lag` | how many events wait |
 | `attempts` | failed deliveries of the next event |
+| `retry_at` | when that event is tried again, if the key is [waiting to](worker-protocol.md#failed-attempts) |
 | `leased_by`, `leased_until` | the worker that has it, and until when |
 
 ### system.projections
@@ -120,13 +120,16 @@ LIMIT 20;
 | `system.mcp_server.attached`, `.altered` | `name`, `url`, `definition`, `events` |
 | `system.target_type.created`, `.altered` | `name`, `version`, `definition` |
 | `system.target.created`, `.altered` | `name`, `type`, `options` |
-| `system.subscription.created`, `.altered` | `name`, `query`, `partition_by`, `deliver_to`, `options`, `coalesce_after`, `max_attempts`, `from_position`, `origin`, `origin_key` |
+| `system.subscription.created`, `.altered` | `name`, `query`, `partition_by`, `deliver_to`, `options`, `option_columns`, `coalesce_after`, `max_attempts`, `from_position`, `origin`, `origin_key` |
 | `system.projection.created`, `.altered` | `name`, `version`, `definition` |
 | `system.aggregate.created` | `name`, `definition` |
 | `system.event.dropped`, and `.dropped` for a target type, target, subscription or projection | `name` |
 | `system.mcp_server.detached` | `name` |
 | `system.key.parked` | `subscription`, `key`, `positions`, `error`, `attempts` |
+| `system.query.failed` | `subscription`, `position`, `event`, `key`, `error` |
 
-Their `_appended_by` is whoever ran the statement, except for `system.key.parked`, which is by `switchboard`.
+`system.query.failed` means that a subscription skipped the event at `position`, of the type `event`, because its query [failed on it](sql/subscriptions.md#events-the-query-fails-on), or it had NULL for a `NOT NULL` option. `key` is NULL if the `WHERE` or `PARTITION BY` failed. If it fails on a `system.query.failed` event itself, that's skipped without another.
+
+`_appended_by` is whoever ran the statement, except for `system.key.parked` and `system.query.failed`, which are by `switchboard`.
 
 There's no event for a delivery that worked, or for a key that was resumed. `system.keys` has the current state.

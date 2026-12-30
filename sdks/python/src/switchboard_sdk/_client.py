@@ -24,12 +24,16 @@ class StatementFailed(Exception):
 
 @dataclass(frozen=True)
 class Lease:
-    """A key that's this worker's until `leased_until`, and what to deliver for it."""
+    """A key that's this worker's until it's acked or `leased_until`, and what to deliver for it."""
 
     id: str
     token: str
     """For the run this delivery starts: see `Switchboard.mcp`."""
     key: str
+    origin: str
+    """The subscription the key belongs to. It's another one after `DELIVER TO CURRENT`."""
+    options: dict[str, Any]
+    """What the subscription's `WITH` comes to for these events, and defaults for the rest."""
     attempt: int
     leased_until: str
     positions: list[int]

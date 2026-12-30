@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use sqllogictest::Runner;
-use switchboard_conformance::{Caller, DATABASE_URL, fresh_log};
+use switchboard_conformance::{Caller, fresh_log};
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("slt");
@@ -38,8 +38,6 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 fn run(name: &str, path: &Path) -> Result<(), Failed> {
-    let url = std::env::var(DATABASE_URL)
-        .map_err(|_| format!("{DATABASE_URL} isn't set: run `cargo xtask db`"))?;
     let database = format!(
         "swb_conformance_{}",
         name.trim_end_matches(".slt")
@@ -49,7 +47,7 @@ fn run(name: &str, path: &Path) -> Result<(), Failed> {
         .enable_all()
         .build()?
         .block_on(async {
-            let log = fresh_log(&url, &database).await?;
+            let log = fresh_log(&database).await?;
             // A file's connections are caller-1, caller-2 and so on, in order of first use.
             let mut callers = 0;
             let mut runner = Runner::new(|| {

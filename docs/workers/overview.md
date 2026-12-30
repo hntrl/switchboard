@@ -7,7 +7,7 @@ The server never calls an agent. A worker does: it connects to the server, takes
 
 Switchboard comes with four:
 
-| worker | target type | a key is | a delivery is |
+| worker | target type | a thread is | a delivery is |
 | --- | --- | --- | --- |
 | [Codex](codex.md) | `codex` | a Codex thread | a turn |
 | [Claude](claude.md) | `claude` | a Claude session | a query |
@@ -66,15 +66,29 @@ CREATE SUBSCRIPTION fix_checks AS
 
 `SHOW TARGET TYPES` lists the options each type takes. `OPTIONS` belong to the target, and `WITH` to the subscription.
 
+## Threads
+
+All four types have the option `thread_id`, for the thread or session that a delivery goes to. It's text, or a column of the event, as in `WITH (thread_id = thread)`:
+
+| `thread_id` | the thread |
+| --- | --- |
+| a UUID | the one with that id |
+| other text, such as `'daily-triage'` | one that every subscription with that text shares. The worker makes a UUID from it |
+| not set, or NULL in the event | the key's own |
+
+The worker creates a thread that doesn't exist. Deliveries to one thread run one at a time, as long as one worker process takes them. For LangGraph that's true of any number.
+
 ## What happens to a delivery
 
 1. The worker takes a key's next event, or a batch of them with `COALESCE AFTER`. The key is leased, so nobody else gets it.
-2. It finds the key's session, or starts one, and gives the agent the events.
+2. It finds the delivery's thread, or creates it, and gives the agent the events. Each key has its own thread, unless the subscription [names one](#threads).
 3. Codex, Claude and Pi get `run_statement` for that run, and what they insert names the events they were given. The LangGraph worker doesn't pass it on, so a graph that writes events has to connect to the server itself.
-4. When the run succeeds, the key moves on. When it fails, that's a failed attempt, and the same events are delivered again.
+4. Once the harness has started the run, the worker acks the delivery and the key moves on. If the run can't be started, that's a failed attempt, and the same events are delivered again after a wait: 1 second, then 2, then 4, up to a minute.
 5. After five failed attempts, or your `MAX ATTEMPTS`, the key parks. `RESUME KEY` tries again and `SKIP EVENT` moves past the event.
 
-The worker extends the lease for as long as the run takes. If the worker dies, the lease runs out and another worker can take the key. An agent can see the same event twice, so record anything that must happen once as an event with a `UNIQUE` constraint first.
+A run that fails after it has started is [the harness's to recover](../guide/agent-runs.md#when-a-run-fails), and isn't delivered again.
+
+If the worker dies before the ack, the lease runs out and the events are delivered again, even if a run had just started on them. An agent can see the same event twice, so record anything that must happen once as an event with a `UNIQUE` constraint first.
 
 ## See what's going on
 

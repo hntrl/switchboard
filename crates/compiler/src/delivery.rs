@@ -1,10 +1,10 @@
 //! Subscriptions: which events are a key's, and what a delivery holds.
 
-use switchboard_dialect::bound::{Expr, Select, Subscription, View};
+use switchboard_dialect::bound::{Expr, Subscription, View};
 use switchboard_dialect::types::{Const, Type};
 
 use crate::expr::{constant, expr};
-use crate::{Reads, output, outputs, quoted, relation};
+use crate::{Reads, output, outputs, quoted, record, relation};
 
 /// The longest key kept whole, in bytes. An index can't hold a much longer one.
 const MAX_KEY: usize = 512;
@@ -32,6 +32,15 @@ pub fn reroute(subscription: &Subscription) -> String {
          JOIN subscription_keys AS held ON held.subscription = $1 AND held.key = matched.key \
          WHERE matched.position >= held.next",
         matched(subscription)
+    )
+}
+
+/// One row if `subscription` reads the event at `$1`, whether or not it matches.
+pub fn reads_event(subscription: &Subscription) -> String {
+    let read = Reads::only("e._position = $1::int8");
+    format!(
+        "SELECT FROM ({}) AS e",
+        relation(&subscription.query.relation, &read)
     )
 }
 
@@ -67,11 +76,20 @@ fn key(parts: &[Expr]) -> String {
     )
 }
 
-/// What `query` selects from the events at `$1::int8[]`, in order.
-pub fn deliver(query: &Select) -> String {
+/// What the subscription selects from the events at `$1::int8[]`, in order, and then the options
+/// that get their value from the event.
+pub fn deliver(subscription: &Subscription) -> String {
+    let query = &subscription.query;
     format!(
-        "SELECT {} FROM ({}) AS e WHERE e._position = ANY($1::int8[]) ORDER BY e._position",
+        "SELECT {}, {} AS options FROM ({}) AS e WHERE e._position = ANY($1::int8[]) \
+         ORDER BY e._position",
         outputs(query),
+        record(
+            subscription
+                .options
+                .iter()
+                .map(|(name, value)| (name, value))
+        ),
         relation(&query.relation, &Reads::default())
     )
 }
@@ -92,6 +110,7 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
              CASE WHEN is_leased THEN leased_by END AS leased_by, \
              CASE WHEN is_leased THEN leased_until END AS leased_until, \
              attempts + (lease IS NOT NULL AND NOT is_leased)::int4 AS attempts, \
+             CASE WHEN retry_at > statement_timestamp() THEN retry_at END AS retry_at, \
              CASE WHEN parked THEN 'parked' WHEN is_leased THEN 'leased' ELSE 'idle' END \
              AS status FROM (SELECT *, \
              lease IS NOT NULL AND leased_until > statement_timestamp() AS is_leased \
@@ -109,8 +128,9 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
              AS projections",
             known(view, rows)
         ),
-        View::Events => format!("SELECT {columns} FROM ({}) AS known", known(view, rows)),
-        View::TargetTypes => format!("SELECT {columns} FROM ({}) AS known", known(view, rows)),
+        View::Events | View::TargetTypes | View::Subscriptions => {
+            format!("SELECT {columns} FROM ({}) AS known", known(view, rows))
+        }
         View::Targets => format!(
             "SELECT {columns} FROM (SELECT *, (SELECT count(*) FROM workers \
              WHERE workers.target = known.name \
@@ -120,11 +140,6 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
              FROM ({}) AS known) AS targets",
             known(view, rows)
         ),
-        View::Subscriptions => format!(
-            "SELECT {columns} FROM (SELECT *, (SELECT error FROM subscriptions AS state \
-             WHERE state.name = known.name) AS error FROM ({}) AS known) AS subscriptions",
-            known(view, rows)
-        ),
     }
 }
 
@@ -132,7 +147,6 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
 fn known(view: View, rows: &[Vec<Const>]) -> String {
     let added = match view {
         View::Targets => 2,
-        View::Subscriptions => 1,
         View::Projections => 4,
         _ => 0,
     };

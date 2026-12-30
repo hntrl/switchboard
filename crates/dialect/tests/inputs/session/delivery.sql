@@ -64,11 +64,27 @@ CREATE SUBSCRIPTION s AS SELECT * FROM job.queued COALESCE AFTER 5 FORTNIGHTS DE
 
 CREATE SUBSCRIPTION s AS SELECT * FROM system.keys DELIVER TO fixer WITH (prompt = 'go')
 
-CREATE SUBSCRIPTION s AS SELECT upper(repo) AS r FROM job.queued PARTITION BY repo DELIVER TO fixer WITH (prompt = 'go')
+CREATE SUBSCRIPTION s AS SELECT reverse(repo) AS r FROM job.queued PARTITION BY repo DELIVER TO fixer WITH (prompt = 'go')
 
 CREATE SUBSCRIPTION s AS SELECT repo, number + 1 AS next FROM job.queued WHERE number > 1 PARTITION BY repo, next DELIVER TO fixer WITH (prompt = 'go')
 
 CREATE SUBSCRIPTION s AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = 'go')
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = title)
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = number)
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued DELIVER TO fixer WITH (prompt = repo, prompt = 'go')
+
+CREATE SUBSCRIPTION t AS SELECT * FROM job.queued PARTITION BY number COALESCE AFTER 5 SECONDS DELIVER TO fixer WITH (prompt = repo)
+
+CREATE SUBSCRIPTION t AS SELECT number FROM job.queued PARTITION BY number DELIVER TO fixer WITH (prompt = repo)
+
+SELECT name, options, option_columns FROM system.subscriptions WHERE name = 't'
+
+ALTER SUBSCRIPTION t AS SELECT number FROM job.queued PARTITION BY number DELIVER TO fixer
+
+DROP SUBSCRIPTION t
 
 ALTER SUBSCRIPTION s AS SELECT repo, number AS next FROM job.queued PARTITION BY repo, next DELIVER TO fixer WITH (prompt = 'go')
 
@@ -107,3 +123,13 @@ DROP SUBSCRIPTION s
 DROP TARGET fixer
 
 DROP TARGET TYPE codex
+
+CREATE SUBSCRIPTION fix AS SELECT DISTINCT repo FROM job.queued DELIVER TO fixer
+
+CREATE SUBSCRIPTION fix AS SELECT * FROM job.queued a, job.done b WHERE a.repo = b.repo DELIVER TO fixer
+
+CREATE SUBSCRIPTION fix AS SELECT * FROM job.queued HAVING count(*) > 1 DELIVER TO fixer
+
+CREATE SUBSCRIPTION fix AS SELECT * FROM job.queued OFFSET 3 DELIVER TO fixer
+
+CREATE SUBSCRIPTION matching AS SELECT *, lower(repo) || '#' || number AS k FROM job.queued WHERE repo ILIKE 'a%' AND number BETWEEN 1 AND 9 DELIVER TO fixer

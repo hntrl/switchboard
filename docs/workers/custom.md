@@ -21,7 +21,7 @@ The server checks options against it, so a target without a `url` is refused whe
 
 ## Write deliver
 
-The worker calls `deliver` with the subscription and a lease, which holds the events. If it returns, the key moves on. If it throws, that's a failed attempt, and the message is kept as the error.
+The worker calls `deliver` with the subscription and a lease, which holds the events and the subscription's options. Call `lease.ack()` once whatever you deliver to has accepted them, and the key moves on. If `deliver` throws or returns without that, it's a failed attempt, and the message is kept as the error.
 
 ```ts title="worker.ts"
 import process from "node:process";
@@ -39,10 +39,11 @@ const deliver: Deliver = async (subscription, lease, signal) => {
   const response = await fetch(subscription.target.options.url as string, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ title: subscription.options.title, events: lease.events }),
+    body: JSON.stringify({ title: lease.options.title, events: lease.events }),
     signal,
   });
   if (!response.ok) throw new Error(`the webhook answered ${response.status}`);
+  await lease.ack();
 };
 
 const stop = new AbortController();
@@ -54,7 +55,7 @@ await serve(layer, deliver, { type: "webhook", signal: stop.signal });
 import asyncio
 
 import httpx
-from switchboard_sdk import Lease, Subscription, Switchboard, serve
+from switchboard_sdk import Delivery, Subscription, Switchboard, serve
 
 TARGET_TYPE = """
 CREATE TARGET TYPE IF NOT EXISTS webhook VERSION 1
@@ -63,11 +64,12 @@ CREATE TARGET TYPE IF NOT EXISTS webhook VERSION 1
 """
 
 
-async def deliver(subscription: Subscription, lease: Lease) -> None:
-    body = {"title": subscription.options["title"], "events": lease.events}
+async def deliver(subscription: Subscription, lease: Delivery) -> None:
+    body = {"title": lease.options["title"], "events": lease.events}
     async with httpx.AsyncClient() as client:
         response = await client.post(subscription.target.options["url"], json=body)
         response.raise_for_status()
+    await lease.ack()
 
 
 async def main() -> None:
@@ -101,10 +103,13 @@ The worker notices the subscription within about a second. You don't need to res
 
 ## Get it right
 
-- **Stop when you're told to.** In TypeScript, pass `signal` on to whatever you call. In Python, `deliver` is cancelled. Once the lease is lost, another worker may have the key.
-- **Expect repeats.** A worker can die after the work and before it's acknowledged. `lease.attempt` is above 1 when an earlier try failed, and `lease.positions` identifies the events, so it makes a good idempotency key.
-- **Keep one session per key.** If you run an agent, store its session by `subscription.origin` and `lease.key`. Use `origin` and not `name`, so that a subscription made with `DELIVER TO CURRENT` finds the same session.
+- **Ack when it's accepted, not before.** An ack before the harness has the events loses them if the worker dies. There's no need to wait for an agent's run to end: once it has started, recovering it is up to the harness.
+- **Return when the run ends.** If an agent uses the tool, stay in `deliver` until it's done, because its token ends with `deliver`.
+- **Stop when you're told to.** In TypeScript, pass `signal` on to whatever you call. In Python, `deliver` is cancelled. Once the lease is lost, another worker may have the key. After the ack, nothing stops `deliver`, and a worker that's stopping waits for it.
+- **Expect repeats.** A worker can die after the harness accepts and before the ack. `lease.attempt` is above 1 when an earlier try failed, and `lease.positions` identifies the events, so it makes a good idempotency key.
+- **Let a subscription pick the thread.** If you run an agent, declare the subscription option `thread_id TEXT`. The SDK's `threadId(lease)` (`thread_id(lease)` in Python) turns it into the UUID of the session to run in, or gives each key its own. Create the session if it doesn't exist. If your harness picks its own ids, store which one stands for it.
+- **Take turns on a thread.** Two keys or subscriptions can share one. If your harness can't queue, wait with `Turns` in TypeScript or a lock for each thread in Python.
 - **Give an agent the tool.** `layer.mcp(…)` returns an MCP server configuration for one run. Mount it in your harness, and what the agent writes [says what it's in response to](../guide/agent-runs.md).
-- **Take long if you need to.** The lease is extended for as long as `deliver` runs.
+- **Take long if you need to.** The lease, and then the token, is extended for as long as `deliver` runs.
 
 The two SDK pages list everything else: [TypeScript](typescript-sdk.md) and [Python](python-sdk.md). To write a worker in another language, use [the worker protocol](../reference/worker-protocol.md) directly.

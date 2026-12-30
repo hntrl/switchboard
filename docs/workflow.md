@@ -8,9 +8,13 @@ Status: normative
 - `cargo install --locked cargo-deny`, or use a prebuilt binary.
 - `cargo install cargo-insta`, for reviewing snapshots.
 - [uv](https://docs.astral.sh/uv/), for the Python packages. It installs everything else they need, Python included.
-- Postgres 17: `cargo xtask db` starts one in Docker (container switchboard-postgres, port 5432) and prints the `export SWITCHBOARD_DATABASE_URL=...` line to run. Or point `SWITCHBOARD_DATABASE_URL` at any Postgres 17 you own. The conformance harness gives each .slt file its own database on it (`swb_conformance_<path>`), dropped and recreated on every run.
+- Postgres 17: nothing to do. Building crates/postgres downloads it with `curl`, once for each build profile, and every test process starts its own. It won't run as root, so use an ordinary user, also in a container.
 
 There are no migrations before 1.0. Dev databases are dropped and recreated.
+
+## Postgres
+
+crates/postgres/build.rs pins a release of [theseus-rs/postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries) by the SHA-256 of each platform's archive, and packs only what the server runs. To move to a newer 17.x, change the version and the four hashes, which are on the release's page. If Postgres then doesn't start, look for a library that `LIBRARIES` leaves out.
 
 ## Inner loop
 
@@ -27,7 +31,7 @@ Dialect snapshots map crates/dialect/tests/inputs/*.sql to crates/dialect/tests/
 
 ## Conformance
 
-Scenarios are sqllogictest files at conformance/slt/<area>/<name>.slt. Each file runs on its own freshly created database on `SWITCHBOARD_DATABASE_URL`, so files never share state. The databases have fixed names, so run one conformance command at a time.
+Scenarios are sqllogictest files at conformance/slt/<area>/<name>.slt. Each file runs on its own freshly created database (`swb_conformance_<path>`), so files never share state. Each test process runs a Postgres on the first free data directory in .postgres, and stops it when it ends. The databases stay there until the next run, to look into.
 
 ```sh
 cargo xtask conformance subscriptions/        # files matching the filter; no filter runs all
@@ -43,7 +47,7 @@ Statements go through the `run_statement` tool's own path. Each named `connectio
 cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex`, `claude` or `pi` runs one
 ```
 
-Each test gets a server on its own fresh log. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each TypeScript package is checked with oxfmt and oxlint: `pnpm exec oxfmt sdks workers` formats them all. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
+Each test gets a server on its own fresh log. The TypeScript SDK's suite also opens a page in Chrome, or in the browser that `CHROME` names, and leaves that out if there's none. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each TypeScript package is checked with oxfmt and oxlint: `pnpm exec oxfmt sdks workers` formats them all. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.
 
 ## Docs site
 
@@ -73,7 +77,7 @@ The drift test parses every `sql` code block in docs/spec.md, skills/switchboard
 cargo xtask gate
 ```
 
-In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks` and `cargo xtask site`. Snapshots, drift and conformance all run inside the tests, so it needs `SWITCHBOARD_DATABASE_URL`, and the SDKs and the site need Node 22.23.4 or newer, pnpm and uv. Run it once at the end. CI runs the same command against a Postgres 17 service.
+In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks` and `cargo xtask site`. Snapshots, drift and conformance all run inside the tests, and the SDKs and the site need Node 22.23.4 or newer, pnpm and uv. Run it once at the end. CI runs the same command.
 
 ## Randomized suites
 
@@ -111,6 +115,6 @@ cargo run -p switchboard-evals -- claude -p
 cargo run -p switchboard-server            # http://127.0.0.1:7922/mcp
 ```
 
-It needs `SWITCHBOARD_DATABASE_URL` and creates its tables. Point an MCP client at the URL, with a `Switchboard-Caller` header to name the caller.
+It keeps its log where an installed one would, so give it `--data-dir` to try something on another. Point an MCP client at the URL, with a `Switchboard-Caller` header to name the caller.
 
 For attached MCP servers, `--mcp-tokens` names a JSON file of bearer tokens by server URL, and `--public-url` is where servers that deliver by webhook can reach `/webhooks/mcp`.

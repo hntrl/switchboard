@@ -15,11 +15,16 @@ anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 switchboard-dialect.workspace = true
 switchboard-mcp-events.workspace = true
+switchboard-postgres.workspace = true
 switchboard-store.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

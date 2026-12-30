@@ -115,15 +115,22 @@ impl Store {
     }
 
     /// Moves every projection on by up to a batch of events, and says whether any has more to
-    /// read.
+    /// read. Live reads hear from this what other processes did.
     pub async fn project(&self) -> Result<bool> {
+        self.is_at(self.head().await?);
         let client = self.connection().await?;
         let sql = "SELECT projection FROM projection_builds WHERE is_live ORDER BY projection";
         let names = client.query(sql, &[]).await?;
         drop(client);
+        let names: Vec<String> = names.iter().map(|name| name.get(0)).collect();
+        self.projected.send_if_modified(|projected| {
+            let before = projected.len();
+            projected.retain(|name, _| names.contains(name));
+            projected.len() < before
+        });
         let mut has_more = false;
-        for name in names {
-            has_more |= self.advance(name.get(0)).await?;
+        for name in &names {
+            has_more |= self.advance(name).await?;
         }
         Ok(has_more)
     }
@@ -143,16 +150,21 @@ impl Store {
             }
             has_more |= build.error.is_none() && build.position < head;
             match live {
-                None => live = Some(build.position),
-                Some(position) if build.position >= position && build.error.is_none() => {
+                None => live = Some((build.id, build.position)),
+                Some((_, position)) if build.position >= position && build.error.is_none() => {
                     forget(&tx, name, build.id).await?;
                     let sql = "UPDATE projection_builds SET is_live = TRUE WHERE id = $1";
                     tx.execute(sql, &[&build.id]).await?;
+                    live = Some((build.id, build.position));
                 }
                 Some(_) => {}
             }
         }
         tx.commit().await?;
+        if let Some(live) = live {
+            self.projected
+                .send_if_modified(|seen| seen.insert(name.to_owned(), live) != Some(live));
+        }
         Ok(has_more)
     }
 
@@ -226,7 +238,8 @@ fn stopped(name: &str, error: &str) -> Error {
     )
 }
 
-fn projections(select: &ast::Select) -> impl Iterator<Item = &str> {
+/// The projections that `select` reads.
+pub(crate) fn projections(select: &ast::Select) -> impl Iterator<Item = &str> {
     select.sources().filter_map(|source| match source {
         Source::Event { name, .. } if !name.value.contains('.') => Some(name.value.as_str()),
         _ => None,

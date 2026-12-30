@@ -6,6 +6,7 @@ input_file: crates/dialect/tests/inputs/ast/select.sql
 [
     Select(
         Select {
+            distinct: false,
             items: [
                 Wildcard,
                 Expr {
@@ -100,6 +101,7 @@ input_file: crates/dialect/tests/inputs/ast/select.sql
                 },
             ),
             group_by: [],
+            having: None,
             order_by: [
                 OrderBy {
                     expr: Column {
@@ -122,6 +124,192 @@ input_file: crates/dialect/tests/inputs/ast/select.sql
             ],
             limit: Some(
                 10,
+            ),
+            offset: None,
+        },
+    ),
+    Select(
+        Select {
+            distinct: true,
+            items: [
+                Expr {
+                    expr: Binary {
+                        op: Concat,
+                        left: Binary {
+                            op: Concat,
+                            left: Column {
+                                qualifier: None,
+                                name: `a`,
+                            },
+                            right: Literal(
+                                String(
+                                    "x",
+                                ),
+                            ),
+                        },
+                        right: Binary {
+                            op: Concat,
+                            left: Column {
+                                qualifier: None,
+                                name: `b`,
+                            },
+                            right: Column {
+                                qualifier: None,
+                                name: `c`,
+                            },
+                        },
+                    },
+                    alias: Some(
+                        `d`,
+                    ),
+                },
+                Expr {
+                    expr: Call {
+                        function: Trim,
+                        args: [
+                            Column {
+                                qualifier: None,
+                                name: `a`,
+                            },
+                        ],
+                    },
+                    alias: None,
+                },
+                Expr {
+                    expr: Call {
+                        function: Substring,
+                        args: [
+                            Column {
+                                qualifier: None,
+                                name: `a`,
+                            },
+                            Literal(
+                                Int(
+                                    2,
+                                ),
+                            ),
+                        ],
+                    },
+                    alias: None,
+                },
+                Expr {
+                    expr: Call {
+                        function: Round,
+                        args: [
+                            Column {
+                                qualifier: None,
+                                name: `n`,
+                            },
+                        ],
+                    },
+                    alias: None,
+                },
+            ],
+            from: [
+                Prefix(
+                    `github`,
+                ),
+            ],
+            alias: None,
+            join: None,
+            as_of: None,
+            min_position: None,
+            session: None,
+            filter: Some(
+                Binary {
+                    op: Or,
+                    left: Binary {
+                        op: And,
+                        left: Between {
+                            expr: Column {
+                                qualifier: None,
+                                name: `a`,
+                            },
+                            low: Binary {
+                                op: Add,
+                                left: Literal(
+                                    Int(
+                                        1,
+                                    ),
+                                ),
+                                right: Literal(
+                                    Int(
+                                        1,
+                                    ),
+                                ),
+                            },
+                            high: Literal(
+                                Int(
+                                    2,
+                                ),
+                            ),
+                            negated: true,
+                        },
+                        right: Like {
+                            expr: Column {
+                                qualifier: None,
+                                name: `b`,
+                            },
+                            pattern: Literal(
+                                String(
+                                    "x%",
+                                ),
+                            ),
+                            ignores_case: true,
+                            negated: false,
+                        },
+                    },
+                    right: Not(
+                        Like {
+                            expr: Column {
+                                qualifier: None,
+                                name: `c`,
+                            },
+                            pattern: Column {
+                                qualifier: None,
+                                name: `d`,
+                            },
+                            ignores_case: false,
+                            negated: false,
+                        },
+                    ),
+                },
+            ),
+            group_by: [
+                Column {
+                    qualifier: None,
+                    name: `a`,
+                },
+            ],
+            having: Some(
+                Binary {
+                    op: Gt,
+                    left: Aggregate {
+                        name: `count`,
+                        arg: None,
+                    },
+                    right: Literal(
+                        Int(
+                            1,
+                        ),
+                    ),
+                },
+            ),
+            order_by: [
+                OrderBy {
+                    expr: Column {
+                        qualifier: None,
+                        name: `d`,
+                    },
+                    descending: false,
+                    nulls_first: None,
+                },
+            ],
+            limit: Some(
+                10,
+            ),
+            offset: Some(
+                20,
             ),
         },
     ),

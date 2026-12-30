@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use switchboard_conformance::{DATABASE_URL, fresh_store};
+use switchboard_conformance::{fresh_store, postgres};
 use switchboard_dialect::parse;
 use switchboard_store::{Error, Outcome, Store};
 
@@ -13,8 +13,7 @@ const EVENTS: &str = "
     INSERT INTO job.done (name, minutes) VALUES ('a', '1'), ('b', '2'), ('a', '3');";
 
 async fn log(database: &str) -> Store {
-    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
-    let store = fresh_store(&url, database).await.expect("a log");
+    let store = fresh_store(database).await.expect("a log");
     run(&store, EVENTS).await.expect("runs");
     store
 }
@@ -208,7 +207,7 @@ async fn the_projector_follows_the_log_and_other_processes() {
         .expect("inserts");
     reaches(4).await;
     // One that this store doesn't hear about.
-    let url = std::env::var(DATABASE_URL).expect("set");
+    let url = postgres().await.expect("started");
     let mut config: tokio_postgres::Config = url.parse().expect("a URL");
     config.dbname("swb_projection_loop");
     let other = Store::connect(config).await.expect("connects");

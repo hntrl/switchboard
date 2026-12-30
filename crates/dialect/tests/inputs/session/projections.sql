@@ -40,6 +40,12 @@ SELECT count(*) AS n FROM github.pr.opened GROUP BY 1
 
 SELECT repo FROM github.pr.opened HAVING count(*) > 1
 
+CREATE PROJECTION busy AS SELECT repo, count(*) AS n FROM github.pr.opened GROUP BY repo HAVING count(*) > 1
+
+CREATE PROJECTION repos AS SELECT DISTINCT repo FROM github.pr.opened
+
+CREATE PROJECTION closed AS SELECT o.repo FROM github.pr.opened o, github.pr.closed c WHERE o.repo = c.repo
+
 SELECT * FROM prs p JOIN agent.t.triaged t ON p.repo = t.repo
 
 SELECT repo FROM prs p JOIN agent.t.triaged t ON p.repo = t.repo

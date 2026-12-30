@@ -90,15 +90,14 @@ SELECT _id FROM log WHERE data->'severity' = 'high'
 => error: 1:46: 'high' isn't JSON (expected value at line 1 column 1): a JSON string needs its own double quotes
 
 SELECT repo FROM github.pr.opened WHERE number BETWEEN 1 AND 2
-=> error: 1:41: `BETWEEN` isn't supported
-hint: use `x >= low AND x <= high`
+=> SELECT repo FROM github.pr.opened WHERE number BETWEEN 1 AND 2
 
 SELECT repo FROM github.pr.opened WHERE title LIKE '%fix%'
-=> error: 1:41: `LIKE` isn't supported
+=> SELECT repo FROM github.pr.opened WHERE title LIKE '%fix%'
 
 SELECT repo FROM github.pr.opened WHERE at > now()
 => error: 1:46: `now()` isn't supported
-hint: the functions are `coalesce`, `jsonb_set`, `to_jsonb`, and the aggregates `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set`
+hint: the functions are `coalesce`, `jsonb_set`, `to_jsonb`, `nullif`, `greatest`, `least`, `lower`, `upper`, `length`, `trim`, `substring`, `round`, and the aggregates `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set`
 
 SELECT repo FROM github.pr.opened WHERE number IN (SELECT 1)
 => error: 1:41: a subquery isn't supported
@@ -118,8 +117,7 @@ SELECT repo FROM github.pr.opened AS OF POSITION 5
 => SELECT repo FROM github.pr.opened AS OF POSITION 5
 
 SELECT * FROM log LIMIT 10 OFFSET 5
-=> error: 1:28: `OFFSET` isn't supported
-hint: page with `WHERE _position > <last seen> LIMIT n`
+=> SELECT * FROM log LIMIT 10 OFFSET 5
 
 SELECT * FROM log ORDER BY 1
 => error: 1:28: ORDER BY needs a column, not a constant
@@ -136,13 +134,167 @@ SELECT * FROM log ORDER BY _position NULLS BIG
 
 SELECT * FROM log ORDER BY _position LIMIT 5 WHERE _position > 1
 => error: 1:46: clauses are out of order
-hint: the order is FROM, JOIN, AS OF POSITION, WITH, WINDOW, WHERE, GROUP BY, ORDER BY, LIMIT
+hint: the order is FROM, JOIN, AS OF POSITION, WITH, WINDOW, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, OFFSET
 
 SELECT 1
 => error: expected `,`, AS or FROM, found the end
 
 SELECT DISTINCT repo FROM github.*
-=> error: 1:8: `DISTINCT` isn't supported
+=> SELECT DISTINCT repo FROM github.*
+
+SELECT DISTINCT repo AS r FROM github.* WHERE repo <> 'a' ORDER BY r DESC LIMIT 5 OFFSET 5
+=> SELECT DISTINCT repo AS r FROM github.* WHERE repo <> 'a' ORDER BY r DESC LIMIT 5 OFFSET 5
+
+SELECT DISTINCT repo FROM github.* ORDER BY _position
+=> error: 1:45: with DISTINCT, ORDER BY takes only what's selected
+hint: rows that are the same can differ in anything else
+
+SELECT DISTINCT repo, data FROM github.*
+=> error: DISTINCT can't compare `data`: it's JSONB
+hint: leave it out, or select a part of it
+
+SELECT DISTINCT ON (repo) repo, number FROM github.pr.opened
+=> error: 1:8: `DISTINCT ON` isn't supported
+hint: use `GROUP BY`, and `latest_by_position(x)` for the other columns
+
+SELECT DISTINCT * FROM system.events
+=> error: `system.events` can't be read with DISTINCT
+
+SELECT repo, count(*) AS n FROM github.* GROUP BY repo HAVING count(*) > 1 AND repo LIKE 'a%'
+=> SELECT repo, count(*) AS n FROM github.* GROUP BY repo HAVING (count(*) > 1) AND (repo LIKE 'a%')
+
+SELECT DISTINCT count(*) AS n FROM github.* GROUP BY repo ORDER BY n
+=> SELECT DISTINCT count(*) AS n FROM github.* GROUP BY repo ORDER BY n
+
+SELECT repo FROM github.* GROUP BY repo HAVING _position > 1
+=> error: 1:48: `_position` isn't in GROUP BY, so a group has many of it
+hint: add it to GROUP BY, or fold it: `LATEST_BY_POSITION(_position)`
+
+SELECT repo FROM github.* GROUP BY repo HAVING count(*)
+=> error: 1:48: expected a condition, got BIGINT
+
+SELECT repo FROM github.* HAVING count(*) > 1 WHERE repo = 'a'
+=> error: 1:47: clauses are out of order
+hint: the order is FROM, JOIN, AS OF POSITION, WITH, WINDOW, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, OFFSET
+
+SELECT repo FROM github.pr.opened WHERE at NOT BETWEEN '2026-01-01' AND '2026-02-01'
+=> SELECT repo FROM github.pr.opened WHERE "at" NOT BETWEEN '2026-01-01' AND '2026-02-01'
+
+SELECT repo FROM github.pr.opened WHERE body BETWEEN '1' AND '2'
+=> error: 1:41: `>=` can't compare JSONB
+hint: read it as text with `->>`, then cast it: `(data->>'key')::INT`
+
+SELECT repo FROM github.pr.opened WHERE title NOT ILIKE repo || '%'
+=> SELECT repo FROM github.pr.opened WHERE title NOT ILIKE (repo || '%')
+
+SELECT repo FROM github.pr.opened WHERE number LIKE '1%'
+=> error: 1:41: expected TEXT, got INT
+hint: cast it: `(…)::TEXT`
+
+SELECT repo FROM github.pr.opened WHERE title LIKE '100\'
+=> error: 1:52: a pattern can't end with a backslash: it escapes what comes next
+hint: write `\\` to match a backslash
+
+SELECT repo FROM github.pr.opened WHERE title LIKE 'a!%' ESCAPE '!'
+=> error: 1:41: `ESCAPE` isn't supported
+hint: a backslash is the escape: `LIKE '100\%'`
+
+SELECT repo FROM github.pr.opened WHERE title LIKE ANY(tags)
+=> error: 1:41: `LIKE ANY` isn't supported
+hint: write each pattern, joined by `OR`
+
+SELECT repo || '#' || number || ' ' || open AS label FROM github.pr.opened
+=> SELECT repo || '#' || number || ' ' || "open" AS label FROM github.pr.opened
+
+SELECT number || number AS x FROM github.pr.opened
+=> error: 1:8: `||` joins text, got INT
+
+SELECT repo || body AS x FROM github.pr.opened
+=> error: 1:16: expected TEXT, got JSONB
+hint: read JSONB as text with `->>`, then cast it: `(data->>'key')::INT`
+
+SELECT repo || at AS x FROM github.pr.opened
+=> error: 1:16: expected TEXT, got TIMESTAMPTZ
+
+SELECT nullif(title, '') AS a, greatest(number, 1.5) AS b, least(at, '2026-01-01') AS c, lower(title) AS d, upper(title) AS e, length(title) AS f, trim(title) AS g FROM github.pr.opened
+=> SELECT nullif(title, '') AS a, greatest(number, 1.5) AS b, least("at", '2026-01-01') AS c, lower(title) AS d, upper(title) AS e, length(title) AS f, trim(title) AS g FROM github.pr.opened
+
+SELECT substring(title, 2) AS a, substring(title FROM 2 FOR 3) AS b, round(number / 2.0) AS c, round(number) AS d FROM github.pr.opened
+=> SELECT substring(title, 2) AS a, substring(title, 2, 3) AS b, round(number / 2.0) AS c, round(number) AS d FROM github.pr.opened
+
+SELECT greatest(body, body) AS x FROM github.pr.opened
+=> error: 1:8: `>` can't compare JSONB
+hint: read it as text with `->>`, then cast it: `(data->>'key')::INT`
+
+SELECT round(title) AS x FROM github.pr.opened
+=> error: 1:14: expected DOUBLE PRECISION, got TEXT
+hint: cast it: `(…)::DOUBLE PRECISION`
+
+SELECT lower(number) AS x FROM github.pr.opened
+=> error: 1:14: expected TEXT, got INT
+hint: cast it: `(…)::TEXT`
+
+SELECT round(number * 1.5, 2) AS x FROM github.pr.opened
+=> error: 1:8: it's `round(number)`
+hint: for two decimals, write `round(x * 100) / 100`
+
+SELECT nullif(title) AS x FROM github.pr.opened
+=> error: 1:8: it's `nullif(value, null_if_it_is)`
+
+SELECT trim(BOTH 'x' FROM title) AS x FROM github.pr.opened
+=> error: 1:18: this form of `trim` isn't supported
+hint: `trim(text)` takes the spaces off both ends
+
+SELECT substring(title FOR 2) AS x FROM github.pr.opened
+=> error: 1:18: this form of `substring` isn't supported
+hint: write `substring(text, start, length)`
+
+SELECT floor(number) AS x FROM github.pr.opened
+=> error: 1:14: `floor()` isn't supported
+hint: `round(x)` gives the nearest
+
+SELECT row_number() OVER (ORDER BY _position) AS n FROM log
+=> error: 1:8: `OVER (…)` isn't supported
+hint: fold with `GROUP BY`; `latest_by_position(x)` gives the last value
+
+SELECT random() AS x FROM log
+=> error: 1:8: `random()` isn't supported
+hint: the functions are `coalesce`, `jsonb_set`, `to_jsonb`, `nullif`, `greatest`, `least`, `lower`, `upper`, `length`, `trim`, `substring`, `round`, and the aggregates `count`, `sum`, `min`, `max`, `latest_by_position`, `collect_list`, `collect_set`
+
+SELECT repo FROM github.pr.opened UNION SELECT repo FROM github.pr.closed
+=> error: 1:35: set operations aren't supported
+hint: list the events: `FROM a.b, c.d` reads both
+
+SELECT o.repo, c.reason FROM github.pr.opened o, github.pr.closed c WHERE o.repo = c.repo AND o.number = c.number AND c.reason <> 'x'
+=> error: 1:47: a comma in FROM is a union here, not a join
+hint: to join them, write `SELECT o.repo, c.reason FROM github.pr.opened AS o JOIN github.pr.closed AS c ON (o.repo = c.repo) AND (o.number = c.number) WHERE c.reason <> 'x'`
+
+SELECT * FROM github.pr.opened, github.pr.closed WHERE opened.repo = closed.repo
+=> error: 1:56: a comma in FROM is a union here, not a join
+hint: to join them, write `SELECT * FROM github.pr.opened AS opened JOIN github.pr.closed AS closed ON opened.repo = closed.repo`, with the columns you need for `*`
+
+SELECT repo FROM github.pr.opened, github.pr.closed WHERE github.pr.opened.repo = github.pr.closed.repo ORDER BY opened.at LIMIT 3
+=> error: 1:59: a comma in FROM is a union here, not a join
+hint: to join them, write `SELECT repo FROM github.pr.opened AS opened JOIN github.pr.closed AS closed ON opened.repo = closed.repo ORDER BY opened."at" LIMIT 3`
+
+SELECT o.repo FROM github.pr.opened o, github.pr.closed
+=> error: 1:37: a comma in FROM is a union here, not a join
+hint: to join them, write `FROM github.pr.opened AS o JOIN github.pr.closed AS closed ON o.<column> = closed.<column>`
+
+SELECT o.repo FROM github.pr.opened o, github.pr.closed c, log l WHERE o.repo = c.repo
+=> error: 1:37: a comma in FROM is a union here, not a join
+hint: a query has one `JOIN … ON`: join two of them in a projection, and join that with the next
+
+SELECT e.repo FROM github.pr.opened, github.pr.closed AS e WHERE e.repo = 'a'
+=> SELECT e.repo FROM github.pr.opened, github.pr.closed AS e WHERE e.repo = 'a'
+
+SELECT x.repo FROM github.pr.opened, github.pr.closed
+=> error: 1:8: `x` isn't an alias here
+hint: write `repo` alone; to read inside JSONB, use `->>`
+
+SELECT a.b.repo FROM github.pr.opened
+=> error: 1:8: `a.b.repo` has too many parts for a column
+hint: write the column alone, or `alias.column`
 
 WITH x AS (SELECT 1) SELECT * FROM x
 => error: 1:1: `WITH` queries aren't supported

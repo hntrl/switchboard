@@ -7,9 +7,10 @@ Once you have more than one agent, something has to decide who starts when, keep
 Underneath is one ordered log with one SQL interface. Producers attach, subscriptions route keyed events to typed targets that workers serve by lease, and projections keep durable state.
 
 ```sh
-cargo xtask db                       # local Postgres; export the URL it prints
 cargo run -p switchboard-server      # the `run_statement` tool, at http://127.0.0.1:7922/mcp
 ```
+
+That's all of it: the server keeps the log on your disk, in a Postgres of its own that comes with it.
 
 A worker connects the same way. To run LangGraph assistants on events:
 

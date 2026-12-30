@@ -1,8 +1,22 @@
-<button type="button" id="search-open" class="cursor-pointer hover:text-blue">
-  Search{" "}
-  <kbd class="ml-1 rounded-sm border border-line px-1.5 font-mono text-xs text-soft max-sm:hidden">
-    /
-  </kbd>
+<button
+  type="button"
+  id="search-open"
+  aria-label="Search the docs"
+  aria-haspopup="dialog"
+  aria-keyshortcuts="/ Meta+K Control+K"
+  title="Search the docs (/)"
+  class="icon-button cursor-pointer"
+>
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.75"
+    stroke-linecap="round"
+    aria-hidden="true"
+  >
+    <path d="M10.6 10.6 15 15M12.2 6.6a5.6 5.6 0 1 1-11.2 0 5.6 5.6 0 0 1 11.2 0Z" />
+  </svg>
 </button>
 
 <dialog
@@ -21,6 +35,9 @@
   <p role="status" class="px-5 py-4 text-soft">
     Search by statement, clause or idea.
   </p>
+  <p class="border-t border-line px-5 py-2.5 text-sm text-soft pointer-coarse:hidden">
+    Open this from any page with <kbd>/</kbd>, <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd>.
+  </p>
 </dialog>
 
 <script>
@@ -38,7 +55,7 @@
   const dialog = document.querySelector<HTMLDialogElement>("#search")!;
   const input = dialog.querySelector("input")!;
   const list = dialog.querySelector("ul")!;
-  const status = dialog.querySelector("p")!;
+  const status = dialog.querySelector<HTMLElement>("[role=status]")!;
   const index = `${import.meta.env.BASE_URL}pagefind/pagefind.js`;
   let pagefind: Promise<Pagefind> | undefined;
 
@@ -53,9 +70,11 @@
   document.querySelector("#search-open")!.addEventListener("click", open);
   document.addEventListener("keydown", (event) => {
     const typing = event.target instanceof Element && event.target.matches("input, textarea");
-    if (event.key !== "/" || typing || dialog.open) return;
-    event.preventDefault();
-    open();
+    const slash = event.key === "/" && !typing;
+    const commandK = event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey);
+    if (!slash && !commandK) return;
+    event.preventDefault(); // Ctrl+K is a shortcut of some browsers.
+    if (!dialog.open) open();
   });
   dialog.addEventListener("click", (event) => {
     const link = event.target instanceof Element && event.target.closest("a");

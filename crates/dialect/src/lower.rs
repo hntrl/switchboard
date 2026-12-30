@@ -28,19 +28,17 @@ fn lower(parsed: &ast::Expr, depth: usize) -> Result<Expr> {
             qualifier: None,
             name: column_name(name)?,
         },
-        ast::Expr::CompoundIdentifier(parts) => match &parts[..] {
-            [qualifier, name] => ExprKind::Column {
-                qualifier: Some(column_name(qualifier)?),
+        ast::Expr::CompoundIdentifier(parts) => {
+            let (name, before) = parts.split_last().ok_or_else(|| unsupported(parsed))?;
+            let before = before.iter().map(|part| Ok(column_name(part)?.value));
+            ExprKind::Column {
+                qualifier: Some(Name {
+                    value: before.collect::<Result<Vec<_>>>()?.join("."),
+                    at: start(parsed),
+                }),
                 name: column_name(name)?,
-            },
-            _ => {
-                return Err(Diagnostic::new(
-                    format!("`{parsed}` has too many parts for a column"),
-                    start(parsed),
-                )
-                .hint("write the column alone, or `alias.column`"));
             }
-        },
+        }
         ast::Expr::Value(value) => ExprKind::Literal(literal(value)?),
         ast::Expr::UnaryOp { op, expr } => match (op, &**expr) {
             (UnaryOperator::Not, expr) => ExprKind::Not(lower(expr)?),
@@ -72,6 +70,36 @@ fn lower(parsed: &ast::Expr, depth: usize) -> Result<Expr> {
         } if !list.is_empty() => ExprKind::In {
             expr: lower(expr)?,
             list: list.iter().map(lower).collect::<Result<_>>()?,
+            negated: *negated,
+        },
+        ast::Expr::Between {
+            expr,
+            negated,
+            low,
+            high,
+        } => ExprKind::Between {
+            expr: lower(expr)?,
+            low: lower(low)?,
+            high: lower(high)?,
+            negated: *negated,
+        },
+        ast::Expr::Like {
+            negated,
+            any: false,
+            expr,
+            pattern,
+            escape_char: None,
+        }
+        | ast::Expr::ILike {
+            negated,
+            any: false,
+            expr,
+            pattern,
+            escape_char: None,
+        } => ExprKind::Like {
+            expr: lower(expr)?,
+            pattern: lower(pattern)?,
+            ignores_case: matches!(parsed, ast::Expr::ILike { .. }),
             negated: *negated,
         },
         ast::Expr::AnyOp {
@@ -106,6 +134,24 @@ fn lower(parsed: &ast::Expr, depth: usize) -> Result<Expr> {
             ty: data_type_at(data_type, start(parsed))?,
         },
         ast::Expr::Function(function) => call(function, parsed, lower)?,
+        // These have a syntax of their own in SQL, so they aren't parsed as calls.
+        ast::Expr::Trim {
+            trim_where: None,
+            trim_what: None,
+            expr,
+            trim_characters: None,
+        } => built_in(Function::Trim, vec![lower(expr)?], parsed)?,
+        ast::Expr::Substring {
+            expr,
+            substring_from: Some(from),
+            substring_for,
+            shorthand: false,
+            ..
+        } => {
+            let args = [expr, from].into_iter().chain(substring_for);
+            let args = args.map(|arg| lower(arg)).collect::<Result<_>>()?;
+            built_in(Function::Substring, args, parsed)?
+        }
         _ => return Err(unsupported(parsed)),
     };
     Ok(Expr {
@@ -170,14 +216,14 @@ fn call(
     if !within_group.is_empty() || list.duplicate_treatment.is_some() || !list.clauses.is_empty() {
         return Err(unsupported(parsed));
     }
-    if function.is_none() {
+    let Some(function) = function else {
         let arg = match &list.args[..] {
             [ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Wildcard)] => None,
             [ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(arg))] => Some(lower(arg)?),
             _ => return Err(no_function(&name.value, start(parsed))),
         };
         return Ok(ExprKind::Aggregate { name, arg });
-    }
+    };
     let args: Vec<Expr> = list
         .args
         .iter()
@@ -186,14 +232,20 @@ fn call(
             _ => Err(unsupported(parsed)),
         })
         .collect::<Result<_>>()?;
-    let function = *function.expect("checked above");
-    let problem = match function {
-        Function::Coalesce if args.is_empty() => "`coalesce()` needs an argument",
-        Function::JsonbSet if args.len() != 3 => "it's `jsonb_set(json, '{path}', value)`",
-        Function::ToJsonb if args.len() != 1 => "it's `to_jsonb(value)`",
-        _ => return Ok(ExprKind::Call { function, args }),
-    };
-    Err(Diagnostic::new(problem, start(parsed)))
+    built_in(*function, args, parsed)
+}
+
+fn built_in(function: Function, args: Vec<Expr>, parsed: &ast::Expr) -> Result<ExprKind> {
+    let (usage, fits) = function.takes(args.len());
+    if fits {
+        return Ok(ExprKind::Call { function, args });
+    }
+    let problem = format!("it's `{}{usage}`", function.name());
+    let problem = Diagnostic::new(problem, start(parsed));
+    Err(match function {
+        Function::Round => problem.hint("for two decimals, write `round(x * 100) / 100`"),
+        _ => problem,
+    })
 }
 
 /// `name` is neither a function nor an aggregate.
@@ -225,6 +277,7 @@ fn binary_op(op: &BinaryOperator) -> Option<BinaryOp> {
         BinaryOperator::Modulo => BinaryOp::Modulo,
         BinaryOperator::Arrow => BinaryOp::JsonGet,
         BinaryOperator::LongArrow => BinaryOp::JsonGetText,
+        BinaryOperator::StringConcat => BinaryOp::Concat,
         _ => return None,
     })
 }
@@ -361,9 +414,23 @@ pub fn data_type_at(data_type: &DataType, at: Option<Location>) -> Result<Type> 
 /// Names the construct, with what to write instead where there's one answer.
 fn unsupported(parsed: &ast::Expr) -> Diagnostic {
     let (what, hint) = match parsed {
-        ast::Expr::Between { .. } => ("`BETWEEN`", Some("use `x >= low AND x <= high`")),
-        ast::Expr::Like { .. } => ("`LIKE`", None),
-        ast::Expr::ILike { .. } => ("`ILIKE`", None),
+        ast::Expr::Like { any: true, .. } | ast::Expr::ILike { any: true, .. } => {
+            ("`LIKE ANY`", Some("write each pattern, joined by `OR`"))
+        }
+        ast::Expr::Like { .. } | ast::Expr::ILike { .. } => (
+            "`ESCAPE`",
+            Some("a backslash is the escape: `LIKE '100\\%'`"),
+        ),
+        ast::Expr::Trim { .. } => (
+            "this form of `trim`",
+            Some("`trim(text)` takes the spaces off both ends"),
+        ),
+        ast::Expr::Substring { .. } => (
+            "this form of `substring`",
+            Some("write `substring(text, start, length)`"),
+        ),
+        ast::Expr::Floor { .. } => ("`floor()`", Some("`round(x)` gives the nearest")),
+        ast::Expr::Ceil { .. } => ("`ceil()`", Some("`round(x)` gives the nearest")),
         ast::Expr::SimilarTo { .. } => ("`SIMILAR TO`", None),
         ast::Expr::IsTrue(_) | ast::Expr::IsNotFalse(_) => {
             ("`IS TRUE`", Some("use the boolean itself"))
@@ -392,6 +459,10 @@ fn unsupported(parsed: &ast::Expr) -> Diagnostic {
             Some("write the string alone; it takes the column's type"),
         ),
         ast::Expr::Array(_) => ("`ARRAY[…]` here", Some("use `x IN (…)`")),
+        ast::Expr::Function(ast::Function { over: Some(_), .. }) => (
+            "`OVER (…)`",
+            Some("fold with `GROUP BY`; `latest_by_position(x)` gives the last value"),
+        ),
         ast::Expr::Function(_) => ("this form of function call", None),
         _ => ("this expression", None),
     };

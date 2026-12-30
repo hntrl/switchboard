@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::ast::{BinaryOp, Builtin};
+use crate::ast::{BinaryOp, Builtin, Function};
 use crate::catalog::EventType;
 use crate::types::{Const, Type};
 
@@ -31,6 +31,7 @@ pub struct Select {
     /// Always ends with a key of the relation, so the order is total.
     pub order_by: Vec<OrderBy>,
     pub limit: Option<u64>,
+    pub offset: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -229,9 +230,9 @@ impl View {
                 ("max_attempts", Type::Int),
                 ("deliver_to", Type::Text),
                 ("options", Type::Jsonb),
+                ("option_columns", Type::Jsonb),
                 ("origin", Type::Text),
                 ("origin_key", Type::Text),
-                ("error", Type::Text),
             ],
             Self::Keys => &[
                 ("subscription", Type::Text),
@@ -241,6 +242,7 @@ impl View {
                 ("leased_by", Type::Text),
                 ("leased_until", Type::Timestamptz),
                 ("attempts", Type::Int),
+                ("retry_at", Type::Timestamptz),
                 ("status", Type::Text),
             ],
         }
@@ -260,6 +262,8 @@ impl View {
 pub struct Subscription {
     pub query: Select,
     pub key: Vec<Expr>,
+    /// The options that get their value from the event.
+    pub options: Vec<(String, Expr)>,
 }
 
 /// An event type read at one version: events written at it, and earlier ones upcast to it.
@@ -319,6 +323,11 @@ impl Expr {
                 expr: left,
                 array: right,
             }
+            | ExprKind::Like {
+                expr: left,
+                pattern: right,
+                ..
+            }
             | ExprKind::JsonbSet {
                 target: left,
                 value: right,
@@ -341,7 +350,7 @@ impl Expr {
                 }
                 otherwise.columns(visit);
             }
-            ExprKind::Coalesce(args) => args.iter_mut().for_each(|arg| arg.columns(visit)),
+            ExprKind::Call { args, .. } => args.iter_mut().for_each(|arg| arg.columns(visit)),
         }
     }
 }
@@ -372,13 +381,23 @@ pub enum ExprKind {
         expr: Expr,
         array: Expr,
     },
+    Like {
+        expr: Expr,
+        pattern: Expr,
+        ignores_case: bool,
+        negated: bool,
+    },
     /// Conditions are booleans; a `CASE x WHEN y` has become `CASE WHEN x = y`.
     Case {
         branches: Vec<(Expr, Expr)>,
         otherwise: Expr,
     },
     Cast(Expr),
-    Coalesce(Vec<Expr>),
+    /// Any function but the two below.
+    Call {
+        function: Function,
+        args: Vec<Expr>,
+    },
     JsonbSet {
         target: Expr,
         path: Vec<String>,
