@@ -3,36 +3,32 @@
 import { examples } from "../data/examples.ts";
 import { getSnippet } from "../lib/docs.ts";
 import { pageUrl } from "../lib/links.ts";
-import Customers from "./Customers.astro";
-import Events from "./Events.astro";
-import Result from "./Result.astro";
-import Said from "./Said.astro";
-import Servers from "./Servers.astro";
 import Snippet from "./Snippet.astro";
 ---
 
 {examples.map(({ title, page, steps }) => (
   <section class="band example" role="group" aria-label={title} tabindex="-1" data-example>
     <h2 class="heading">{title}</h2>
-    {steps.map(({ text, show }, at) => (
+    {steps.map(async ({ text, show }, at) => (
       <div class:list={["step", { on: at === 0 }]}>
         <p class="line">{text}</p>
         <div class="card">
-          <div class="show">
-            {show.map(async (part) => {
-              if (part === "servers") return <Servers />;
-              if (part === "customers") return <Customers />;
-              if ("events" in part) return <Events count={part.events} />;
-              if ("result" in part) return <Result json={await getSnippet(page, part.result)} />;
-              if ("says" in part)
-                return (
-                  <Said by={part.by} large={show.length === 1}>
-                    {part.says}
-                  </Said>
-                );
-              return <Snippet by={part.by} code={await getSnippet(page, part.code)} />;
-            })}
-          </div>
+          {"says" in show && <p class="big">“{show.says}”</p>}
+          {"code" in show && <Snippet code={await getSnippet(page, show.code)} />}
+          {"list" in show && (
+            <ul class="big">
+              {show.list.map((item) => (
+                <li>{item}</li>
+              ))}
+              {show.working && <li class="text-orange">{show.working}</li>}
+            </ul>
+          )}
+          {"question" in show && (
+            <>
+              <p class="text-xl">{show.question}</p>
+              <p class="answer mt-2">{show.answer}</p>
+            </>
+          )}
         </div>
       </div>
     ))}
@@ -69,32 +65,30 @@ import Snippet from "./Snippet.astro";
     line-height: 1.75rem;
   }
   .card {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
     min-width: 0;
-    overflow-x: clip;
     border: 1px solid var(--color-line);
     border-radius: 0.375rem;
-    padding: 1.25rem 1rem;
+    padding: 1.5rem 1rem;
     background: var(--color-wash);
   }
-  .show {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1rem;
+  .big {
+    font-family: var(--font-display);
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.1;
+    text-wrap: balance;
   }
-  .card :global(.by) {
-    margin-bottom: 0.25rem;
-    color: var(--color-soft);
-    font-size: 0.875rem;
-    line-height: 1.25rem;
+  ul.big {
+    line-height: 1.2;
   }
-  .card :global(.rows li) {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    height: 2.75rem;
-    border-bottom: 1px solid var(--color-line);
-    font-size: 0.875rem;
-    white-space: nowrap;
+  .answer {
+    font-family: var(--font-display);
+    font-size: 6rem;
+    font-weight: 700;
+    line-height: 1.05;
   }
   .controls {
     display: none;
@@ -121,18 +115,21 @@ import Snippet from "./Snippet.astro";
 
   @media (width >= 40rem) {
     .card {
-      padding: 1.5rem;
+      padding: 2rem;
     }
-    .card :global(.rows li) {
-      font-size: 1rem;
+    .big {
+      font-size: 2.5rem;
+    }
+    ul.big {
+      font-size: 3.25rem;
+    }
+    .answer {
+      font-size: 8rem;
     }
   }
 
-  /* Without JavaScript the steps are one after another, without a request that an earlier one shows. */
+  /* Without JavaScript the steps are one after another. */
   @media (scripting: none) {
-    .step + .step :global(.said:has(+ .wrote):not(:has(~ .enter))) {
-      display: none;
-    }
     @media (width >= 64rem) {
       .heading,
       .docs {
@@ -174,33 +171,13 @@ import Snippet from "./Snippet.astro";
     }
   }
 
-  /* A step comes in from the side it's on, as its line fades in. Going forward, what's new in it follows. */
-  @media (prefers-reduced-motion: no-preference) {
-    [data-way] .on .line {
-      --from: 0;
-      animation: enter 0.25s ease-out;
-    }
-    [data-way] .on .show {
-      animation: enter 0.25s ease-out;
-    }
-    [data-way="forward"] {
-      --from: 1.5rem;
-    }
-    [data-way="back"] {
-      --from: -1.5rem;
-    }
-    [data-way="forward"] .on :global(.enter) {
-      --from: 0;
-      animation: enter 0.35s 0.45s ease-out backwards;
-    }
-    [data-way="forward"] .on .show > :global(:nth-child(n + 2) .enter) {
-      animation-delay: 0.9s;
-    }
-  }
-  @keyframes enter {
-    from {
+  @media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+    .step > * {
       opacity: 0;
-      translate: var(--from) 0;
+    }
+    .on > * {
+      opacity: 1;
+      transition: opacity 0.2s;
     }
   }
 </style>
@@ -218,7 +195,6 @@ import Snippet from "./Snippet.astro";
 
     function move(to: number) {
       if (to < 0 || to > last) return;
-      example.dataset["way"] = to > now ? "forward" : "back";
       now = to;
       steps.forEach((step, at) => step.classList.toggle("on", at === now));
       const progress = `${now + 1} of ${steps.length}`;
