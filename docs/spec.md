@@ -142,11 +142,13 @@ alter_sub    = "ALTER" "SUBSCRIPTION" name "AS" events { clause } ;
 drop_sub     = "DROP" "SUBSCRIPTION" name ;
 clause       = "PARTITION" "BY" column { "," column }
              | "COALESCE" "AFTER" duration
-             | "MAX" "ATTEMPTS" integer | "DELIVER" "TO" ( name | "CURRENT" )
+             | "MAX" "ATTEMPTS" integer
+             | "RETRY" "AFTER" duration [ "UP" "TO" duration ]
+             | "DELIVER" "TO" ( name | "CURRENT" )
              | "WITH" "(" name "=" ( value | column ) { "," name "=" ( value | column ) } ")" ;
 resume       = "RESUME" "KEY" name string ;
 skip         = "SKIP" "EVENT" name string "AT" integer ;
-duration     = integer ( "SECONDS" | "MINUTES" | "HOURS" | "DAYS" ) ;
+duration     = integer ( "SECOND" | "MINUTE" | "HOUR" | "DAY" | "SECONDS" | "MINUTES" | "HOURS" | "DAYS" ) ;
 
 create_proj  = "CREATE" "PROJECTION" name "AS" "SELECT" items from [ join ] rows ;
 alter_proj   = "ALTER" "PROJECTION" name "AS" "SELECT" items from [ join ] rows ;
@@ -242,6 +244,7 @@ CREATE SUBSCRIPTION fix_ci AS
   SELECT * FROM github.check.failed WHERE repo = 'langchain-ai/langgraph'
   PARTITION BY repo, number
   MAX ATTEMPTS 3
+  RETRY AFTER 10 SECONDS UP TO 5 MINUTES
   DELIVER TO langgraph_codex
   WITH (prompt = 'Fix the failing check and push to the PR branch.');
 
@@ -259,6 +262,7 @@ CREATE SUBSCRIPTION support_threads AS
 | `PARTITION BY` | the key. Each key is its own lane: events in `_position` order, one delivery at a time, lanes running in parallel. Leaving it out means a single key, so fully serial delivery |
 | `COALESCE AFTER d` | deliver everything pending for a key as one batch, once the key has been quiet for `d`. A batch holds at most 1000 events, and the rest are the next one |
 | `MAX ATTEMPTS n` | failed deliveries before the key parks (default 5) |
+| `RETRY AFTER d UP TO e` | how long the key waits after a failed delivery: `d` after the first, then twice as long each time, up to `e` (default `RETRY AFTER 1 SECOND UP TO 1 MINUTE`). Without `UP TO` it's up to a minute, or `d` if that's longer. `RETRY AFTER 0 SECONDS` doesn't wait |
 | `DELIVER TO t` / `DELIVER TO CURRENT` | a target, or the target and key of the run issuing the statement (see Lease tokens) |
 | `WITH (…)` | only the options the target type declares as `SUBSCRIPTION OPTIONS`, each a constant or a column of the event, checked on create (see Options) |
 | `FROM POSITION n` | the first position a new subscription reads. It defaults to now, and `0` is the whole log. `ALTER SUBSCRIPTION` keeps each key's position, and a changed `WHERE` applies from there on |
@@ -339,7 +343,7 @@ A token is the `Switchboard-Token` header of a request to `/mcp`. It outlives th
 
 ### Failure
 
-After a failed attempt, the key waits before its events are delivered again: 1 second after the first, then 2, 4, 8 and so on, up to a minute. The layer keeps the time, so every worker holds to it, and `retry_at` in `system.keys` shows it. Other keys don't wait. A `release` without an `error` isn't a failed attempt, so the key is free at once. `SKIP EVENT` ends the wait, and a parked key that's resumed starts over without one.
+After a failed attempt, the key waits before its events are delivered again, for as long as the subscription's `RETRY AFTER` says. The layer keeps the time, so every worker holds to it, and `retry_at` in `system.keys` shows it. Other keys don't wait. A `release` without an `error` isn't a failed attempt, so the key is free at once. `SKIP EVENT` ends the wait, and a parked key that's resumed starts over without one.
 
 A key that uses up `MAX ATTEMPTS` **parks**, and the layer inserts `system.key.parked`. A supervisor is just a subscription on that event. Recovery:
 
@@ -350,7 +354,7 @@ SKIP EVENT call_notes '42' AT 1849302;    -- move past the poison event, then re
 
 A key keeps queueing events while it's parked. `SKIP EVENT` takes any event that's waiting out of the queue, unless the key is leased, and `RESUME KEY` needs a key that's parked.
 
-**A query that fails on an event skips it.** The `WHERE`, `PARTITION BY` or `SELECT` can fail on a value, such as a cast of text that isn't a number. Trying again wouldn't help, so the layer inserts `system.query.failed` and moves past that event, in one transaction. Everything else still goes out, including the rest of a coalesced batch, and it isn't a failed attempt.
+**A query that fails on an event skips it.** The `WHERE`, `PARTITION BY` or `SELECT` can fail on a value, such as a cast of text that isn't a number. Trying again wouldn't help, so `RETRY AFTER` and `MAX ATTEMPTS` don't apply: the layer inserts `system.query.failed` and moves past that event, in one transaction. Everything else still goes out, including the rest of a coalesced batch, and it isn't a failed attempt.
 
 - **A NULL that an option can't take** is treated the same way: when a `NOT NULL` option without a default gets its value from a column, and that's NULL in the event.
 - **It's recorded once** for each subscription and event. `key` is NULL if the `WHERE` or `PARTITION BY` failed, because the event has no key yet.
@@ -558,7 +562,8 @@ There are two kinds. **System events** are ordinary events in the reserved `syst
 CREATE EVENT system.subscription.created VERSION 1 (
   name TEXT NOT NULL, query TEXT NOT NULL, partition_by TEXT[],
   deliver_to TEXT NOT NULL, options JSONB, option_columns JSONB,
-  coalesce_after INTERVAL, max_attempts INT NOT NULL, from_position BIGINT,
+  coalesce_after INTERVAL, max_attempts INT NOT NULL,
+  retry_after INTERVAL NOT NULL, retry_up_to INTERVAL NOT NULL, from_position BIGINT,
   origin TEXT, origin_key TEXT
 );
 CREATE EVENT system.subscription.altered VERSION 1 (/* same columns */);

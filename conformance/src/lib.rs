@@ -3,7 +3,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::Value;
 use sqllogictest::{AsyncDB, DBOutput, DefaultColumnType};
@@ -62,8 +61,7 @@ pub struct Caller {
     pub name: String,
 }
 
-/// Drops and recreates `database` on this process's Postgres, and opens a log on it. A failed
-/// delivery is tried again at once.
+/// Drops and recreates `database` on this process's Postgres, and opens a log on it.
 pub async fn fresh_store(database: &str) -> anyhow::Result<Store> {
     let mut config: Config = postgres().await?.parse()?;
     let (admin, connection) = config.connect(NoTls).await?;
@@ -77,8 +75,7 @@ pub async fn fresh_store(database: &str) -> anyhow::Result<Store> {
     admin
         .batch_execute(&format!("CREATE DATABASE \"{database}\""))
         .await?;
-    let store = Store::connect(config.dbname(database).clone()).await?;
-    Ok(store.retry_after(Duration::ZERO))
+    Ok(Store::connect(config.dbname(database).clone()).await?)
 }
 
 /// [`fresh_store`], with what `ATTACH MCP SERVER` needs.

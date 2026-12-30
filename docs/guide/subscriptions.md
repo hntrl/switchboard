@@ -70,7 +70,7 @@ An agent that writes the kind of event it's subscribed to wakes itself up. The `
 
 ## When a delivery fails
 
-A delivery fails when its run can't be started: the target is misconfigured, the harness refuses, or the worker dies first. It's tried again with the same events, after 1 second, then 2, then 4, up to a minute apart. A run that fails later [isn't](agent-runs.md#when-a-run-fails). After 5 failures, or your `MAX ATTEMPTS`, the key parks. Its later events wait behind it, and the other keys go on.
+A delivery fails when its run can't be started: the target is misconfigured, the harness refuses, or the worker dies first. It's tried again with the same events, after 1 second, then 2, then 4, up to a minute apart. To wait differently, say so in the subscription, as in `RETRY AFTER 10 SECONDS UP TO 5 MINUTES`. A run that fails later [isn't tried again](agent-runs.md#when-a-run-fails). After 5 failures, or your `MAX ATTEMPTS`, the key parks. Its later events wait behind it, and the other keys go on.
 
 ```sql title="Which keys are stuck?"
 SELECT subscription, key, attempts, lag
@@ -133,12 +133,13 @@ The agent inserts a request, and a small script that subscribes to requests send
 
 `ALTER SUBSCRIPTION` states the whole definition again. A clause you leave out goes back to its default, but each key keeps its place:
 
-```sql title="Give up sooner"
+```sql title="Wait longer, and give up sooner"
 ALTER SUBSCRIPTION answer_threads AS
   SELECT * FROM support.message.posted WHERE author <> 'support_agent'
   PARTITION BY channel, thread
   COALESCE AFTER 5 SECONDS
   MAX ATTEMPTS 2
+  RETRY AFTER 1 MINUTE
   DELIVER TO support_agent
   WITH (prompt = 'Answer the thread, or say who should.');
 

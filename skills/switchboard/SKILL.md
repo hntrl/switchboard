@@ -166,8 +166,9 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
 - An event the query itself fails on, such as `body::INT` on other text, is skipped. So is one with
   NULL in a column that a `NOT NULL` option without a default uses. The others still go out, and
   `system.query.failed` has its `position` and `error`.
-- A failed delivery is tried again after 1 second, then 2, 4 and so on, up to a minute. `retry_at` in
-  `system.keys` says when.
+- A failed delivery is tried again after 1 second, then 2, 4 and so on, up to a minute. Change that
+  with a clause such as `RETRY AFTER 10 SECONDS UP TO 5 MINUTES`; `RETRY AFTER 0 SECONDS` doesn't
+  wait. `retry_at` in `system.keys` says when it's due.
 - After `MAX ATTEMPTS` failures the key parks and `system.key.parked` says why. Then
   `RESUME KEY x '<key>'` tries again, or `SKIP EVENT x '<key>' AT <_position>` moves past it.
 
@@ -239,5 +240,5 @@ Switchboard, the pages are in docs/.
 
 - `guide/`: getting-started, why-switchboard, events, mcp-servers, subscriptions, agent-runs, projections, shared-definitions, review-pull-requests, daily-report, live-agent-cards, running-the-server
 - `workers/`: overview, codex, claude, pi, langgraph, custom, typescript-sdk, python-sdk
-- `reference/`: run-statement, sql/overview, sql/events, sql/insert, sql/select, sql/mcp-servers, sql/subscriptions, sql/targets, sql/projections, system-objects, worker-protocol, mcp-events, spec
+- `reference/`: run-statement, mcp-events, sql/overview, sql/events, sql/insert, sql/select, sql/mcp-servers, sql/subscriptions, sql/targets, sql/projections, system-objects, worker-protocol, spec
 - `cli/`: overview, docs

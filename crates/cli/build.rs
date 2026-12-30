@@ -12,7 +12,7 @@ fn main() {
     let mut pages = String::from("&[\n");
     for entry in sidebar.split("{ id: \"").skip(1) {
         let (id, _) = entry.split_once('"').expect("a quoted id");
-        // The one page outside its section's folder.
+        // The one page whose file isn't at its id.
         let file = if id == "reference/spec" { "spec" } else { id };
         let file = root.join(format!("docs/{file}.md"));
         println!("cargo:rerun-if-changed={}", file.display());
