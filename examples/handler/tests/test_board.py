@@ -76,9 +76,10 @@ async def test_only_the_owners_messages_start_a_run(
     assert channel.id != direct.id
     assert f"Your thread: {THREAD}\nMessage: slack:{CHANNEL}:100.2" in channel.prompt
     assert channel.switchboard["thread"] == THREAD
+    assert channel.switchboard["owner_message"] == f"slack:{CHANNEL}:100.2"
     await settled(deployment)
     assert len(deployment.runs) == 2
-    # Its final message goes nowhere: it answers with `slack reply`.
+    # Its final message goes nowhere: it answers with a tool.
     assert await layer.select("SELECT * FROM thread.message") == []
 
 
@@ -92,9 +93,15 @@ async def test_what_a_task_ends_with_comes_back(layer: Switchboard, deployment: 
     sent = await task("send", "fix", "fix the bug", event=event)
 
     work = await deployment.run("fix the bug")
-    assert work.switchboard == {"thread": "task:fix", "event": sent, "reply_to": THREAD}
+    told = {"thread": "task:fix", "event": sent, "reply_to": THREAD, "owner_message": None}
+    assert work.switchboard == told
     heard = await deployment.run("It's fixed in v2")
     assert heard.id == slack.id
+    # The thread's last run was the owner's, and a thread keeps its state.
+    assert (slack.switchboard["owner_message"], heard.switchboard["owner_message"]) == (
+        f"slack:{CHANNEL}:100.2",
+        None,
+    )
     assert heard.switchboard["reply_to"] is None
     assert heard.prompt.endswith("From task:fix:\n\nIt's fixed in v2")
 

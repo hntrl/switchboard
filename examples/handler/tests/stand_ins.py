@@ -140,6 +140,11 @@ class Deployment:
         async def list_runs(request: Request) -> Response:
             return JSONResponse([])
 
+        async def get_run(request: Request) -> Response:
+            run = request.path_params["run"]
+            going = any(task.get_name() == run for task in self._running)
+            return JSONResponse({"run_id": run, "status": "running" if going else "success"})
+
         async def create_run(request: Request) -> Response:
             thread, body = request.path_params["thread"], await request.json()
             prompt = body["input"]["messages"][0]["content"]
@@ -147,7 +152,7 @@ class Deployment:
                 return JSONResponse({"detail": "refused"}, 422)
             self.runs.append(Started(thread, prompt, body["input"]["switchboard"]))
             run = f"run-{len(self.runs)}"
-            running = asyncio.create_task(self.invoke(thread, body["input"], run))
+            running = asyncio.create_task(self.invoke(thread, body["input"], run), name=run)
             self._running.add(running)
             running.add_done_callback(self._ended)
             return JSONResponse({"run_id": run, "thread_id": thread})
@@ -157,6 +162,7 @@ class Deployment:
                 Route("/threads", create_thread, methods=["POST"]),
                 Route("/threads/{thread}/runs", list_runs, methods=["GET"]),
                 Route("/threads/{thread}/runs", create_run, methods=["POST"]),
+                Route("/threads/{thread}/runs/{run}", get_run, methods=["GET"]),
             ]
         )
 

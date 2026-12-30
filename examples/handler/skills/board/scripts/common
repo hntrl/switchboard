@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared by `task` and `slack`.
+# What `task` is built on.
 
 # In the sandbox, the settings and what the run was told are in a file beside this.
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")

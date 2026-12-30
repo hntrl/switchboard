@@ -1,19 +1,19 @@
 ---
 name: board
-description: The `task` and `slack` commands, for the owner's tasks, messages to other threads, watches, reminders and writing in Slack. Use before the first of them on a thread, and when a run is about a review request or a stuck subscription.
+description: The `task` command, for the owner's tasks, messages to other threads, watches and reminders. Use before the first of them on a thread, and when a run is about a review request or a stuck subscription.
 ---
 
 # The board
 
-Both commands are on the PATH of your shell: run them with `execute`. They print what they did, or say
-what's wrong. Run either with `--help` for its usage. They know which thread you're on.
+`task` is on the PATH of your shell: run it with `execute`. It prints what it did, or says what's wrong,
+and `task --help` has its usage. It knows which thread you're on.
 
 Pass long text, and any with quotes or backticks, on standard input. A `-` stands for it, and the quotes
 around `'END'` keep the shell out of it:
 
 ```sh
-slack reply slack:C0123:1767225600.000100 - <<'END'
-The fix is up: <https://github.com/acme/app/pull/7|acme/app#7>
+task send t-1a2b3c - <<'END'
+Fix the null check in `parse.ts`, in https://github.com/acme/app, and open a draft pull request.
 END
 ```
 
@@ -71,25 +71,14 @@ task unwatch t-1a2b3c             # all of them, or one by its name
 - **A reminder** comes once.
 - The runs they start reply to whoever yours does.
 
-## Slack
-
-```sh
-slack reply slack:C0123:1767225600.000100 "On it."
-slack post "Review: <https://github.com/acme/app/pull/7|acme/app#7>"   # prints the new thread
-slack react slack:C0123:1767225600.000200 eyes
-```
-
-It writes in the handler's own channel and the owner's direct messages, and from a task it's refused.
-`post` is for something with no thread yet.
-
 ## A review request
 
 The run is on a thread for the pull request, where nobody talks. It only hands over:
 
 1. Look for an open task with the pull request's link, with `task list` and `task show`. If there is
    one, `task send` it what changed, and stop.
-2. `slack post` a line with the pull request's title and link.
-3. `task new` with `--thread` and the thread that printed, and `--kind review`. Then `task link` the pull
+2. `slack_post_message` a line with the pull request's title and link.
+3. `task new` with `--thread` and the thread that gave you, and `--kind review`. Then `task link` the pull
    request.
 4. `task send` it: read the pull request, note what matters in it, watch it for `merged,closed`, and
    say what you found. That comes back to the Slack thread you posted.
@@ -99,7 +88,7 @@ The review itself is the owner's to submit.
 ## A stuck subscription
 
 Some events couldn't be delivered, so nothing more with that key will be until the owner starts it
-again. `slack post` what is stuck and why, with the statement for them to run:
+again. `slack_post_message` what is stuck and why, with the statement for them to run:
 
 ```sql
 RESUME KEY owner_messages 'slack:C0123:1767225600.000100';

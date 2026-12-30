@@ -1,11 +1,11 @@
-"""What the agent does around its model: who may start it, who it replies to, and its commands."""
+"""What the agent does around its model: who may start it, who hears from it, and its command."""
 
 import logging
 import os
 import shlex
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, NotRequired, TypedDict
+from typing import Any, cast
 
 from deepagents.backends.protocol import SandboxBackendProtocol
 from fastmcp import Client
@@ -17,15 +17,18 @@ from langchain.agents.middleware import (
     before_agent,
 )
 from langchain.tools.tool_node import ToolCallRequest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
+from langchain_core.tools import ToolException
 from langgraph.errors import GraphBubbleUp
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
+from state import HandlerState, Run
+from tools.slack import ANSWERS, SLACK_TOOLS, post, slack_post_message, surface
+
 logger = logging.getLogger(__name__)
 
 SCRIPTS = Path(__file__).parent / "skills/board/scripts"
-COMMANDS = ("task", "slack")
 SUBAGENT_TOOLS = (
     "task",
     "start_async_task",
@@ -37,22 +40,6 @@ SUBAGENT_TOOLS = (
 
 ModelHandler = Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]]
 ToolHandler = Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]]
-
-
-class Run(TypedDict):
-    """What sql/routes.sql puts in a run's state, beside its message."""
-
-    thread: str
-    """The thread the run is on."""
-    event: str
-    """The `_id` of the event that started it."""
-    reply_to: str | None
-    """The thread that gets its final message, if any."""
-
-
-class HandlerState(AgentState[Any]):
-    # A run that Switchboard didn't start has none.
-    switchboard: NotRequired[Run]
 
 
 @before_agent
@@ -117,6 +104,66 @@ async def _reply(state: Any, runtime: Runtime[Any], kind: str, body: str) -> Non
         await switchboard.call_tool("run_statement", {"sql": sql})
 
 
+NUDGES = 2
+NUDGE = """Nobody has seen that: in this conversation only your Slack tools reach the owner. If you
+have something to tell them, call reply_in_slack now. If their message only needs acknowledging,
+call react_in_slack. If a task's update isn't worth their time, call no_reply_needed."""
+
+
+class Conversation(AgentMiddleware[HandlerState, Any, Any]):
+    """Offers the Slack tools where they work, and has every run in a conversation use one.
+
+    A run that would end without one is asked again. If that doesn't help, its text is posted: it's
+    better said twice than lost.
+    """
+
+    state_schema = HandlerState
+
+    async def awrap_model_call(
+        self, request: ModelRequest[Any], handler: ModelHandler
+    ) -> ModelResponse[Any]:
+        run = cast(HandlerState, request.state).get("switchboard")
+        where = surface(run)
+        offered = {"conversation": ANSWERS, "elsewhere": [slack_post_message]}.get(where or "", [])
+        hidden = {tool.name for tool in SLACK_TOOLS if tool not in offered}
+        request = request.override(
+            tools=[tool for tool in request.tools if getattr(tool, "name", None) not in hidden]
+        )
+        response = await handler(request)
+        if not run or where != "conversation" or _answered(request.state["messages"]):
+            return response
+
+        said = ""
+        for left in reversed(range(NUDGES + 1)):
+            last = response.result[-1]
+            if not isinstance(last, AIMessage) or last.tool_calls:
+                return response
+            said = last.text.strip() or said
+            if left:
+                # An API can refuse an empty message.
+                unseen = [last] if last.content else []
+                messages = [*request.messages, *unseen, HumanMessage(NUDGE)]
+                response = await handler(request.override(messages=messages))
+        logger.warning("%s: it never used its Slack tools", run["thread"])
+        if said:
+            try:
+                await post(said, run["thread"])
+            except ToolException:
+                logger.exception("couldn't post what it said")
+        return response
+
+
+def _answered(messages: list[AnyMessage]) -> bool:
+    """Whether one of the Slack tools has worked since the message that started the run."""
+    names = [tool.name for tool in ANSWERS]
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return False
+        if isinstance(message, ToolMessage) and message.name in names and message.status != "error":
+            return True
+    return False
+
+
 class NoSubagents(AgentMiddleware[AgentState[Any], Any, Any]):
     """Takes away the tools that start subagents.
 
@@ -143,9 +190,9 @@ class NoSubagents(AgentMiddleware[AgentState[Any], Any, Any]):
 
 
 class Commands(AgentMiddleware[HandlerState, Any, Any]):
-    """Has the board skill's commands in the sandbox before a run's first shell command.
+    """Has the board skill's `task` in the sandbox before a run's first shell command.
 
-    The shell can't see /skills/, so they're put on its PATH, with the settings and what the run was
+    The shell can't see /skills/, so it's put on its PATH, with the settings and what the run was
     told. Each run does it again, so a deploy reaches old threads.
     """
 
@@ -156,7 +203,7 @@ class Commands(AgentMiddleware[HandlerState, Any, Any]):
         self.home = home
         self.bin = bin
         self._installed: dict[str, str | None] = {}
-        """The run that each thread last had them installed for."""
+        """The run that each thread last had it installed for."""
 
     async def awrap_tool_call(
         self, request: ToolCallRequest, handler: ToolHandler
@@ -171,29 +218,27 @@ class Commands(AgentMiddleware[HandlerState, Any, Any]):
             try:
                 await self._install(sandbox, run)
             except Exception as error:
-                return _refused(request, f"`task` and `slack` couldn't be installed: {error!r}")
+                return _refused(request, f"`task` couldn't be installed: {error!r}")
             self._installed[thread] = run_id
         return await handler(request)
 
     async def _install(self, sandbox: SandboxBackendProtocol, run: Run | None) -> None:
-        # They read these from a file, so the agent can't pass for another thread by mistake.
+        # It reads these from a file, so the agent can't pass for another thread by mistake.
         env = {
             "SWITCHBOARD_URL": os.environ["SWITCHBOARD_URL"],
-            "HANDLER_CHANNEL_ID": os.environ["HANDLER_CHANNEL_ID"],
             "SWITCHBOARD_THREAD": run["thread"] if run else "",
             "SWITCHBOARD_EVENT": run["event"] if run else "",
             "SWITCHBOARD_REPLY_TO": (run["reply_to"] if run else None) or "",
         }
         settings = "".join(f"{name}={shlex.quote(value)}\n" for name, value in env.items())
-        files = {name: (SCRIPTS / name).read_bytes() for name in ("common", *COMMANDS)}
+        files = {name: (SCRIPTS / name).read_bytes() for name in ("common", "task")}
         files["env"] = settings.encode()
         await _shell(sandbox, f"mkdir -p {self.home} {self.bin}")
         uploads = [(f"{self.home}/{name}", content) for name, content in files.items()]
         for uploaded in await sandbox.aupload_files(uploads):
             if uploaded.error:
                 raise RuntimeError(f"{uploaded.path}: {uploaded.error}")
-        paths = " ".join(f"{self.home}/{name}" for name in COMMANDS)
-        await _shell(sandbox, f"chmod +x {paths} && ln -sf {paths} {self.bin}/")
+        await _shell(sandbox, f"chmod +x {self.home}/task && ln -sf {self.home}/task {self.bin}/")
 
 
 async def _shell(sandbox: SandboxBackendProtocol, command: str) -> None:

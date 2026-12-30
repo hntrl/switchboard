@@ -30,7 +30,7 @@ def url(request: pytest.FixtureRequest) -> Iterator[str]:
 
 @pytest.fixture
 async def layer(url: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Switchboard]:
-    """The server, with the example's tasks. The agent and the commands find it by its settings."""
+    """The server, with the example's tasks. The agent and `task` find it by its settings."""
     monkeypatch.setenv("SWITCHBOARD_URL", url)
     monkeypatch.setenv("SWITCHBOARD_TOKEN", "token")
     monkeypatch.setenv("HANDLER_CHANNEL_ID", CHANNEL)

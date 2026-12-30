@@ -5,7 +5,8 @@ An agent that looks after one person's tasks. You tell it what's on your plate i
 It's one [Managed Deep Agent](https://docs.langchain.com/langsmith/python/managed-deep-agents-quickstart), deployed from this folder:
 
 - `agent.py` puts it together, and `instructions.md` and `skills/` say how it works
-- `middleware.py` checks who starts a run, and sends a run's final message to whoever asked
+- `middleware.py` checks who starts a run, sends a run's final message to whoever asked, and has every Slack message of yours answered
+- `tools/slack.py` has the tools it writes in Slack with
 - `sandbox/` has its shell, and the tokens that are added outside it
 
 And what runs beside Switchboard:

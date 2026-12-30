@@ -9,7 +9,6 @@ from urllib.parse import urlsplit
 from managed_deepagents import basic, bearer, connections, define_sandbox
 
 github = connections.get("handler-github", {"type": "agent"})
-slack = connections.get("handler-slack", {"type": "agent"})
 switchboard = connections.get("handler-switchboard", {"type": "agent"})
 
 # `mda build` runs without the setting.
@@ -29,11 +28,6 @@ sandbox = define_sandbox(
                 "name": "github-git",
                 "match_hosts": ["github.com"],
                 "headers": [{"name": "Authorization", "value": basic("x-access-token", github)}],
-            },
-            {
-                "name": "slack",
-                "match_hosts": ["slack.com"],
-                "headers": [{"name": "Authorization", "value": bearer(slack)}],
             },
             {
                 "name": "switchboard",

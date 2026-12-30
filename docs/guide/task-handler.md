@@ -52,13 +52,19 @@ A task that waits for a review ends its run. Before that it sets a watch, which 
 
 The agent does this with a command, `task`, in its sandbox. It never writes SQL.
 
+## Talking in Slack
+
+On a conversation's thread, only the agent's Slack tools reach you: `reply_in_slack`, `react_in_slack`, and `no_reply_needed`, for an update that isn't worth your time. It can't use the last one on a message of yours. A run that would end without any of them is asked again, twice, and then its text is posted anyway.
+
+A task's thread has no Slack tools. What it has to say goes back to the conversation, which decides whether you hear it.
+
 ## Run it
 
 You need a machine that stays on for Switchboard and what's around it, a [LangSmith](https://smith.langchain.com) account for the agent, and a Slack workspace. All of it is from a checkout, as in [Getting started](getting-started.md).
 
 > **Whoever has the agent's token can run any statement.** The proxy keeps everyone else out, but there are no permissions behind it: a run that's talked into it could read the whole log, write to it, or add a target. The worker sends your API key to every target it serves, so have it serve only `handler`, and give this agent a Switchboard of its own.
 
-1. **Slack.** Create an app from `slack-app.yaml`, install it, and invite it to a channel of its own. You need its bot token, and an app-level token with `connections:write`.
+1. **Slack.** Create an app from `slack-app.yaml`, install it, and invite it to a channel of its own. You need its bot token, which the agent writes with, and an app-level token with `connections:write`, which the bridge listens with.
 2. **Settings.** In `examples/handler`, copy `.env.example` to `.env` and `.env.local.example` to `.env.local`, and fill them in. The first goes to the deployment, and the second stays here. You know `DEPLOYMENT_URL` only after step 5.
 3. **Start Switchboard, the bridge and the proxy**, each in its own terminal:
 
@@ -77,15 +83,14 @@ You need a machine that stays on for Switchboard and what's around it, a [LangSm
    ```
 
    Put `https` in front of the proxy, which is at `http://127.0.0.1:7940`. That address is `SWITCHBOARD_URL`.
-4. **Give the agent its tokens.** They're connections, and its sandbox never sees them. Put the first two in files:
+4. **Give the agent its tokens.** They're connections, and its sandbox never sees them. Put the first in a file:
 
    ```sh
    uvx --from managed-deepagents==0.11.7 mda connections create handler-github --secret-from-file github.txt
-   uvx --from managed-deepagents==0.11.7 mda connections create handler-slack --secret-from-file slack.txt
    uvx --from managed-deepagents==0.11.7 mda connections create handler-switchboard --secret-from-env SWITCHBOARD_TOKEN
    ```
 
-   They are a GitHub token that can push to your repos, the Slack bot token, and the `SWITCHBOARD_TOKEN` in `.env`. Delete the files afterwards. The agent opens draft pull requests as you, so choose the repos with care.
+   They are a GitHub token that can push to your repos, and the `SWITCHBOARD_TOKEN` in `.env`. Delete the file afterwards. The agent opens draft pull requests as you, so choose the repos with care.
 5. **Deploy it**, and put its URL in `.env.local`:
 
    ```sh
