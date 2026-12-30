@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# The board. Tasks are events in Switchboard; this writes them, and reads the projections of them.
+set -euo pipefail
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common"
+
+usage() {
+  cat <<'USAGE'
+task new <title> [--thread <slack thread>] [--id <id>] [--kind customer|review|work] [--description <text>]
+task list [--all]
+task show <task>
+task status <task> todo|in_progress|waiting|done|dropped [--next <text>] [--reason <text>]
+task note <task> <text>
+task link <task> <url>
+task send <task> <text> [--report-back]
+task remind <task> <number> seconds|minutes|hours|days <text>
+
+A <text> of - is read from standard input.
+USAGE
+}
+
+parse 'all report-back' 'thread id kind description next reason' "$@"
+command=${args[0]:-}
+task=${args[1]:-}
+
+# The Slack thread a new task belongs to: the one it's added from, or the home of the task it is.
+own_home() {
+  case ${SWITCHBOARD_THREAD:-} in
+    slack:*) printf %s "$SWITCHBOARD_THREAD" ;;
+    task:*) home "${SWITCHBOARD_THREAD#task:}" ;;
+    *) fail "--thread is the task's Slack thread, like slack:C0123:1767225600.000100" ;;
+  esac
+}
+
+# The thread that hears back from the task $1: this run's. Nobody talks on a pull request's thread, so
+# that one speaks for the Slack thread it opened for the task.
+caller() {
+  case ${SWITCHBOARD_THREAD:-} in
+    '') fail "this run has no thread, so nothing can reply to it" ;;
+    github:*) home "$1" ;;
+    *) printf %s "$SWITCHBOARD_THREAD" ;;
+  esac
+}
+
+case $command in
+  new)
+    need 1
+    id=${opt[id]:-t-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')}
+    [[ $id =~ ^[a-z0-9.-]+$ ]] || fail "an id is lower-case letters, digits, dots and hyphens, not $id"
+    thread=${opt[thread]:-$(own_home)}
+    [[ $thread =~ ^slack:[CDG][A-Z0-9]+:[0-9]+\.[0-9]+$ ]] ||
+      fail "--thread is the task's Slack thread, like slack:C0123:1767225600.000100"
+    insert task.created 'task, title, description, kind, thread' \
+      "$(quote "$id"), $(quote "$(text "$task")"), $(quote_or_null "${opt[description]:-}"), $(quote_or_null "${opt[kind]:-}"), $(quote "$thread")" >/dev/null
+    echo "$id"
+    ;;
+  list)
+    where="WHERE status NOT IN ('done', 'dropped')"
+    [[ -z ${opt[all]:-} ]] || where=
+    run_sql "SELECT task, status, kind, title, next_action, thread FROM tasks $where" | jq '.rows[] | del(._sources)'
+    ;;
+  show)
+    need 1
+    home "$task" >/dev/null
+    row=$(run_sql "SELECT * FROM tasks WHERE task = $(quote "$task")")
+    ended=$(run_sql "SELECT _recorded_at AS at, text, error FROM thread.run_ended WHERE thread = $(quote "task:$task") ORDER BY _position DESC LIMIT 1")
+    log=$(run_sql "SELECT _recorded_at, _event, data FROM task.* WHERE task = $(quote "$task") ORDER BY _position DESC LIMIT 30")
+    jq -n --argjson row "$row" --argjson log "$log" --argjson ended "$ended" --arg watching "$(subscriptions "task:$task")" '
+      ($row.rows[0] | del(._sources)) + {
+        last_run: ($ended.rows[0] // null | if . then del(._sources) else . end),
+        watching: ($watching / "\n" | map(select(. != ""))),
+        recent: [$log.rows[] | {at: ._recorded_at, event: ._event} + (.data | del(.task))]
+      }'
+    ;;
+  status)
+    need 2
+    home "$task" >/dev/null
+    status=${args[2]}
+    insert task.status_changed 'task, status, next_action, reason' \
+      "$(quote "$task"), $(quote "$status"), $(quote_or_null "${opt[next]:-}"), $(quote_or_null "${opt[reason]:-}")" >/dev/null
+    echo "$task is $status"
+    if [[ $status == done || $status == dropped ]]; then drop_all "task:$task"; fi
+    ;;
+  note | link)
+    need 2
+    home "$task" >/dev/null
+    case $command in
+      note) into='task.noted note' ;;
+      link) into='task.linked url' ;;
+    esac
+    insert "${into% *}" "task, ${into#* }" "$(quote "$task"), $(quote "$(text "${args[2]}")")" >/dev/null
+    ;;
+  send)
+    need 2
+    task=${task#task:}
+    home "$task" >/dev/null
+    [[ ${SWITCHBOARD_THREAD:-} != "task:$task" ]] || fail "$task is this thread"
+    reply_to=
+    [[ -z ${opt[report-back]:-} ]] || reply_to=$(caller "$task")
+    insert thread.message 'to_thread, reply_to, body' \
+      "$(quote "task:$task"), $(quote_or_null "$reply_to"), $(quote "$(text "${args[2]}")")" | jq --raw-output ._id
+    ;;
+  remind)
+    need 4
+    count=${args[2]} unit=${args[3]}
+    [[ $count =~ ^[1-9][0-9]*$ && $unit =~ ^(second|minute|hour|day)s?$ ]] || fail "$(usage)"
+    home "$task" >/dev/null
+    name=$(name remind "task:$task" "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')")
+    # It starts from now, so it has to be there before the event it waits on.
+    later CREATE "$name" "task:$task" "Reminder $name is due" \
+      "$(quote "It comes once. Take it off your list with \`watch stop $name\`.
+
+") || about" \
+      "FROM task.reminder_set WHERE reminder = '$name' COALESCE AFTER $count $unit"
+    insert task.reminder_set 'task, reminder, about' "$(quote "$task"), '$name', $(quote "$(text "${args[4]}")")" >/dev/null
+    ;;
+  *)
+    fail "$(usage)"
+    ;;
+esac

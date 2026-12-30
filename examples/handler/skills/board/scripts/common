@@ -1,0 +1,125 @@
+# shellcheck shell=bash
+# What `task` and `watch` are built on.
+
+# In the sandbox, the settings and what the run was told are in a file beside this.
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+# shellcheck source=/dev/null
+[[ ! -f $here/env ]] || source "$here/env"
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+# A value as a SQL string. Everything that isn't a constant goes through here.
+quote() {
+  local q="'"
+  printf "'%s'" "${1//$q/$q$q}"
+}
+
+quote_or_null() {
+  if [[ -n $1 ]]; then quote "$1"; else printf NULL; fi
+}
+
+# Runs statements and prints the last one's result as JSON. The sandbox's proxy adds the token.
+run_sql() {
+  local answer
+  answer=$(jq -n --arg sql "$1" \
+    '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "run_statement", arguments: {$sql}}}' |
+    curl --silent --show-error --fail-with-body --max-time 60 \
+      --header 'Content-Type: application/json' \
+      --header 'Accept: application/json, text/event-stream' \
+      --header 'Switchboard-Caller: handler' \
+      --data-binary @- "${SWITCHBOARD_URL%/}/mcp") ||
+    fail "couldn't reach Switchboard: $answer"
+  jq --exit-status --compact-output '.result | select(.isError | not) | .structuredContent.results[-1]' \
+    <<<"$answer" || fail "$(jq --raw-output '.error.message // .result.content[0].text' <<<"$answer")"
+}
+
+# insert <event> <columns> <values>: prints what was inserted. It's in response to the event that
+# started the run.
+insert() {
+  local because=
+  [[ -z ${SWITCHBOARD_EVENT:-} ]] || because=" IN RESPONSE TO ($(quote "$SWITCHBOARD_EVENT"))"
+  run_sql "INSERT INTO $1$because ($2) VALUES ($3)" | jq '.inserted[0]'
+}
+
+# The argument, or standard input for `-`.
+text() {
+  if [[ $1 == - ]]; then cat; else printf %s "$1"; fi
+}
+
+# parse <flags> <options with a value> <argument>...: puts options in `opt`, and the rest in `args`.
+declare -A opt=()
+args=()
+parse() {
+  local flags=" $1 " options=" $2 " name
+  shift 2
+  while (($#)); do
+    name=${1#--}
+    if [[ $1 == --help || $1 == -h ]]; then
+      usage
+      exit
+    elif [[ $1 != --* ]]; then
+      args+=("$1")
+    elif [[ $flags == *" $name "* ]]; then
+      opt[$name]=1
+    elif [[ $options == *" $name "* ]]; then
+      opt[$name]=$(text "${2?$1 needs a value}")
+      shift
+    else
+      fail "there's no option $1"
+    fi
+    shift
+  done
+}
+
+need() {
+  ((${#args[@]} > $1)) || fail "$(usage)"
+}
+
+# A task's home thread. Read from the log, which has a task as soon as it's inserted.
+home() {
+  run_sql "SELECT thread FROM task.created WHERE task = $(quote "$1")" |
+    jq --exit-status --raw-output '.rows[0].thread // empty' || fail "there's no task $1"
+}
+
+# name <watch|remind> <thread> <what>: a subscription's name. It can't hold a dot, so a colon stands
+# for one: no task's id and no repo has any. No thread's name has an underscore, so the start of a
+# name is only its own.
+name() {
+  local name="$1_$2_$3"
+  printf %s "${name//./:}"
+}
+
+# The watches and reminders that wake the thread $1.
+subscriptions() {
+  run_sql 'SHOW SUBSCRIPTIONS' | jq --raw-output --arg watch "$(name watch "$1" "")" --arg remind "$(name remind "$1" "")" \
+    '.rows[].name | select(startswith($watch) or startswith($remind))'
+}
+
+drop() {
+  run_sql "DROP SUBSCRIPTION \"$1\"" >/dev/null
+  echo "stopped $1"
+}
+
+drop_all() {
+  local names name
+  names=$(subscriptions "$1")
+  for name in $names; do drop "$name"; done
+}
+
+# later <verb> <name> <thread> <what it is> <more, as SQL> <from, where and when>: sets up a
+# subscription that starts runs on the thread. Nobody asked for those just now, so their final
+# message goes to nobody.
+later() {
+  run_sql "$1 SUBSCRIPTION \"$2\" AS
+    SELECT $(quote "$4 (event ") || _id || $(quote ").
+Your thread: $3
+Your final message goes to nobody.
+
+") || $5 AS prompt, _id AS event, '$3' AS thread, NULL::TEXT AS reply_to
+    $6
+    DELIVER TO handler" >/dev/null
+  echo "$2"
+}
