@@ -177,8 +177,8 @@ async def test_nothing_is_lost_while_its_down(
             assert asked["event"] == "slack:C0HANDLER:10.1"
 
             await command("task", "new", "Land it", "--id", "land", "--thread", asked["thread"])
-            watch = ("watch", "land", "acme/app#7", "--on", "checks_completed", "--why", "land it")
-            await command("task", *watch, SWITCHBOARD_THREAD="task:land")
+            watch = ("pr", "acme/app#7", "--on", "checks_completed", "--why", "land it")
+            await command("watch", *watch, SWITCHBOARD_THREAD="task:land")
             check = {"name": "test", "status": "completed", "conclusion": "failure"}
             github.checks = [check | {"completed_at": ago()}]
             checks = await deployment.run('"failed": "test (failure)"')

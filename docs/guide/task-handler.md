@@ -48,9 +48,11 @@ Each message is `IN RESPONSE TO` the event that started the run, so you can foll
 
 ## Waiting takes no run
 
-A task that waits for a review ends its run. Before that it sets a watch, which is a subscription on that pull request, or on another task's status. A reminder is an event with a subscription that has `COALESCE AFTER 3 DAYS`. When one fires, the task's thread goes on where it was, and closing the task drops them.
+A task that waits for a review ends its run. Before that it sets a watch, which is a subscription on that pull request, or on another task's status. A reminder is an event with a subscription that has `COALESCE AFTER 3 DAYS`. When one fires, the thread goes on where it was, and closing the task drops them.
 
-The agent does this with a command, `task`, in its sandbox. It never writes SQL.
+A watch belongs to the thread that sets it, so a Slack conversation can have one too. Ask it to tell you when a pull request is merged, and there's no task.
+
+The agent does this with two commands in its sandbox, `task` and `watch`. It never writes SQL.
 
 ## Talking in Slack
 

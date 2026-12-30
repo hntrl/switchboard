@@ -1,4 +1,4 @@
-"""What the agent does around its model: who may start it, who hears from it, and its command."""
+"""What the agent does around its model: who may start it, who hears from it, and its commands."""
 
 import logging
 import os
@@ -29,6 +29,7 @@ from tools.slack import ANSWERS, SLACK_TOOLS, post, slack_post_message, surface
 logger = logging.getLogger(__name__)
 
 SCRIPTS = Path(__file__).parent / "skills/board/scripts"
+COMMANDS = ("task", "watch")
 SUBAGENT_TOOLS = (
     "task",
     "start_async_task",
@@ -190,9 +191,9 @@ class NoSubagents(AgentMiddleware[AgentState[Any], Any, Any]):
 
 
 class Commands(AgentMiddleware[HandlerState, Any, Any]):
-    """Has the board skill's `task` in the sandbox before a run's first shell command.
+    """Has the board skill's commands in the sandbox before a run's first shell command.
 
-    The shell can't see /skills/, so it's put on its PATH, with the settings and what the run was
+    The shell can't see /skills/, so they're put on its PATH, with the settings and what the run was
     told. Each run does it again, so a deploy reaches old threads.
     """
 
@@ -203,7 +204,7 @@ class Commands(AgentMiddleware[HandlerState, Any, Any]):
         self.home = home
         self.bin = bin
         self._installed: dict[str, str | None] = {}
-        """The run that each thread last had it installed for."""
+        """The run that each thread last had them installed for."""
 
     async def awrap_tool_call(
         self, request: ToolCallRequest, handler: ToolHandler
@@ -218,12 +219,12 @@ class Commands(AgentMiddleware[HandlerState, Any, Any]):
             try:
                 await self._install(sandbox, run)
             except Exception as error:
-                return _refused(request, f"`task` couldn't be installed: {error!r}")
+                return _refused(request, f"`task` and `watch` couldn't be installed: {error!r}")
             self._installed[thread] = run_id
         return await handler(request)
 
     async def _install(self, sandbox: SandboxBackendProtocol, run: Run | None) -> None:
-        # It reads these from a file, so the agent can't pass for another thread by mistake.
+        # They read these from a file, so the agent can't pass for another thread by mistake.
         env = {
             "SWITCHBOARD_URL": os.environ["SWITCHBOARD_URL"],
             "SWITCHBOARD_THREAD": run["thread"] if run else "",
@@ -231,14 +232,15 @@ class Commands(AgentMiddleware[HandlerState, Any, Any]):
             "SWITCHBOARD_REPLY_TO": (run["reply_to"] if run else None) or "",
         }
         settings = "".join(f"{name}={shlex.quote(value)}\n" for name, value in env.items())
-        files = {name: (SCRIPTS / name).read_bytes() for name in ("common", "task")}
+        files = {name: (SCRIPTS / name).read_bytes() for name in ("common", *COMMANDS)}
         files["env"] = settings.encode()
         await _shell(sandbox, f"mkdir -p {self.home} {self.bin}")
         uploads = [(f"{self.home}/{name}", content) for name, content in files.items()]
         for uploaded in await sandbox.aupload_files(uploads):
             if uploaded.error:
                 raise RuntimeError(f"{uploaded.path}: {uploaded.error}")
-        await _shell(sandbox, f"chmod +x {self.home}/task && ln -sf {self.home}/task {self.bin}/")
+        paths = " ".join(f"{self.home}/{name}" for name in COMMANDS)
+        await _shell(sandbox, f"chmod +x {paths} && ln -sf {paths} {self.bin}/")
 
 
 async def _shell(sandbox: SandboxBackendProtocol, command: str) -> None:

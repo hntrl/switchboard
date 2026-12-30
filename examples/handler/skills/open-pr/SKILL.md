@@ -18,7 +18,7 @@ reviewers, commenting and merging stay the owner's.
    `gh api user`, with the address `<id>+<login>@users.noreply.github.com`.
 7. Push the branch, then `gh pr create --draft` with a short description: why, what changed, and what
    you tested. Leave out Slack and the task.
-8. Put it on the task: `task link` it, `task watch` it for
+8. Put it on the task with `task link`, `watch pr` it for
    `reviewed,commented,checks_completed,merged,closed`, and set the task to `waiting`.
 
 When the watch fires, look before you act. A review's findings are in

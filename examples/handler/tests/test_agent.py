@@ -78,7 +78,7 @@ async def test_an_interrupt_is_no_failure(layer: Switchboard) -> None:
     assert not await layer.select("SELECT _id FROM thread.message")
 
 
-async def test_the_command_gets_through_the_proxy_and_nothing_else_does(
+async def test_the_commands_get_through_the_proxy_and_nothing_else_does(
     layer: Switchboard, url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home, bin = tmp_path / "home", tmp_path / "bin"
@@ -112,7 +112,8 @@ async def test_the_command_gets_through_the_proxy_and_nothing_else_does(
             monkeypatch.setenv("SWITCHBOARD_URL", reached)
             await shell("task new 'It works' --id works")
             assert '"title": "It works"' in await shell("task show works")
-            # Another run on the thread has it installed again.
+            await shell("watch list")
+            # Another run on the thread has them installed again.
             assert "slack:C0HANDLER:1.1" in await shell("task show works", "run-2")
 
         wrong = await http.post("/mcp", headers={"authorization": "Bearer wrong"})
@@ -121,7 +122,7 @@ async def test_the_command_gets_through_the_proxy_and_nothing_else_does(
         assert other.status_code == 404
 
 
-async def test_a_sandbox_that_cant_have_the_command_says_so(
+async def test_a_sandbox_that_cant_have_the_commands_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("SWITCHBOARD_URL", raising=False)
