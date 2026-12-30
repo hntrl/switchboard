@@ -17,7 +17,7 @@ cd switchboard
 cargo run -p switchboard-server
 ```
 
-It prints where the log is and `listening on http://127.0.0.1:7922/mcp`. Stop it with Ctrl-C and start it again whenever you like: the log is still there. There's no access control, so keep it on your machine or a private network.
+It prints where the log is, the address of [a map](ensemble-map.md) of what you define, and `listening on http://127.0.0.1:7922/mcp`. Stop it with Ctrl-C and start it again whenever you like: the log is still there. There's no access control, so keep it on your machine or a private network.
 
 ## Connect an agent
 

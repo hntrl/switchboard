@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Switchboard map</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230f1830'/%3E%3Cpath d='M7 7c0 13 10-3 10 10' fill='none' stroke='%23eb5500' stroke-width='2.5'/%3E%3Cg fill='%230f1830' stroke='%23e8edf4' stroke-width='2'%3E%3Ccircle cx='7' cy='7' r='2.5'/%3E%3Ccircle cx='17' cy='17' r='2.5'/%3E%3C/g%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="map/map.css" />
+    <script type="module" src="map/main.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>
+        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+          <rect width="24" height="24" rx="5" fill="#0f1830" />
+          <path d="M7 7c0 13 10-3 10 10" fill="none" stroke="#eb5500" stroke-width="2.5" />
+          <g fill="#0f1830" stroke="#e8edf4" stroke-width="2">
+            <circle cx="7" cy="7" r="2.5" />
+            <circle cx="17" cy="17" r="2.5" />
+          </g>
+        </svg>
+        Switchboard
+      </h1>
+      <ul class="legend" aria-label="Arrows">
+        <li><i class="delivers"></i>delivers</li>
+        <li><i class="writes"></i>wrote</li>
+        <li><i class="reads"></i>reads</li>
+      </ul>
+    </header>
+    <main>
+      <div id="map"></div>
+      <p id="empty" hidden></p>
+      <aside id="panel" aria-label="Details" hidden>
+        <button id="close" type="button" aria-label="Close">×</button>
+        <div id="details"></div>
+      </aside>
+    </main>
+    <footer>
+      <button id="event" type="button" disabled>…</button>
+      <div class="replay">
+        <button id="back" type="button" aria-label="Back one event">‹</button>
+        <button id="play" type="button">Play</button>
+        <button id="on" type="button" aria-label="On one event">›</button>
+        <input
+          id="position"
+          type="range"
+          min="1"
+          max="1"
+          value="1"
+          aria-label="Position in the log"
+        />
+        <button id="live" type="button" aria-pressed="true">Live</button>
+      </div>
+      <p id="problem" role="status"></p>
+    </footer>
+  </body>
+</html>

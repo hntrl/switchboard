@@ -5,6 +5,7 @@ packages:
   - workers/pi
   - examples/live-agents
   - sites/www
+  - crates/server/page
 allowBuilds:
   # It only prints a warning.
   protobufjs: false

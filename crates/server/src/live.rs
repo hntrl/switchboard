@@ -1,5 +1,5 @@
 //! Live reads: `GET /live?sql=…` runs one SELECT, and streams its rows as server-sent events:
-//! now, and again each time they change. It's the only thing a web page can call.
+//! now, and again each time they change. It's the only thing another site's page can call.
 
 use std::sync::Arc;
 
@@ -54,7 +54,7 @@ pub fn origin(text: &str) -> Result<String, String> {
 
 /// Browsers say which page a request to another origin is from, or don't let the page read the
 /// answer. Anything else sends no `Origin`.
-async fn check_origin(allowed: &[String], request: Request, next: Next) -> Response {
+pub async fn check_origin(allowed: &[String], request: Request, next: Next) -> Response {
     let Some(origin) = request.headers().get(header::ORIGIN).cloned() else {
         return next.run(request).await;
     };
@@ -107,7 +107,7 @@ async fn follow(
         .into_response()
 }
 
-fn only_select(text: &str) -> Result<Select, Diagnostic> {
+pub fn only_select(text: &str) -> Result<Select, Diagnostic> {
     let mut statements = parse(text)?;
     match (statements.pop(), statements.is_empty()) {
         (Some(Statement::Select(select)), true) => Ok(select),

@@ -19,6 +19,7 @@ Each thing below has exactly one owner. Before adding a helper, parser, table or
 | MCP listeners and the read-only Events surface | switchboard-mcp-events (crates/mcp-events) | an outbound connection from any other crate |
 | The `run_statement` MCP tool and the worker protocol | switchboard-server (crates/server) | a protocol call that writes events |
 | Following a query's rows | switchboard-store, `live` module. switchboard-server serves it at `/live` | a loop that polls for each client |
+| The map | crates/server: `map.rs` and the page in crates/server/page | SQL parsed in the page, a framework, or a build step |
 | The CLI (`swb`) | switchboard-cli (crates/cli) | logic another crate should own; the CLI is a client |
 | Conformance | switchboard-conformance (conformance/) | state shared between .slt files |
 | What a statement should do, without SQL | switchboard-reference (reference/) | code shared with the compiler or the store |
@@ -74,6 +75,7 @@ All of these run inside `cargo xtask gate`.
 | A projection's rows are what its query gives over the log up to its position | the differential suite reads every projection after each statement and compares it with the reference interpreter, which works it out from the start |
 | A projection's position moves only with its rows | `Store::advance` is the only code that moves it, in one transaction; the conformance `projections` test runs several projectors at once |
 | A web page gets live reads only, and only from an allowed origin. A live read runs one `SELECT` | the conformance `live` test, and a real browser in sdks/ts's `live` test |
+| The map only reads, and no other page can read through it, from an allowed origin or not. What it shows of the past was recorded | the conformance `map` test, and a real browser in crates/server/page |
 | Ack inserts no event | the conformance `worker` test checks that the log doesn't grow |
 | One worker holds a key at a time, and gets its events in order | the lease fault checker (conformance `leases` test): seeded crashes, cut-off calls and expired leases |
 | Every lease has one row in `system.deliveries`, which says how it ended. Nothing reads it but that view | the row is written in the transaction that grants, acks or ends the lease; the conformance `worker` test and the lease fault checker |

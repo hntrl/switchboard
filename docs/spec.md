@@ -15,7 +15,7 @@ Switchboard (the event layer) is a durable, append-only log of everything that h
 
 ## Interfaces
 
-There are four, and each has one job.
+There are five, and each has one job.
 
 | interface | who uses it | what it does |
 | --- | --- | --- |
@@ -23,6 +23,7 @@ There are four, and each has one job.
 | **Worker protocol** | worker processes, through the worker SDK | consume subscriptions by lease: take, ack, extend, release |
 | **MCP Events surface** | any MCP client | read-only: `events/list`, `events/poll`, `events/stream` over the log |
 | **Live reads** | web pages and other UIs | read-only: one `SELECT`, answered again each time its rows change |
+| **The map** | people, in a browser | read-only: a page that draws what's defined and replays the log |
 
 | statement | does |
 | --- | --- |
@@ -575,6 +576,16 @@ These work in any `SELECT`, over events or projections. A projection adds a few 
 - **A web page needs an allowed origin.** The service's configuration lists them, and the list is empty by default. A request whose `Origin` isn't on it is refused with status 403. A request without an `Origin` is answered: it isn't from a page, or it's one whose answer the browser keeps from the page.
 
 An allowed origin gets live reads only, never `run_statement` or the worker protocol. There's no login: any page on that origin can read everything in the log.
+
+## The map
+
+`GET /map` is a page that draws the ensemble and replays it. The layer serves it, with nothing to configure.
+
+- **It draws what's defined.** The boxes are event types, targets, projections, and whoever else wrote to the log. A subscription's arrow goes from each of its `sources` to its target, and a projection's from each of its `sources`. A writer's arrow goes to each type it has written.
+- **It replays definitions and events.** At a position, it shows what the `system.*` events up to there define, and who had written what. Leases, backlogs and parked keys are known only as they are now, so it doesn't show them as the past.
+- **It says one event led to another only if `_in_response_to` does.** An id that more than one event has links nothing.
+- **It can only read.** What the page asks for runs one `SELECT`, which can read `system.*` views too.
+- **No other page can read through it.** A request that a browser sends from another site is refused with status 403, even from an origin allowed to use live reads. There's no login: whoever can reach the layer can read everything in the log.
 
 ## System objects
 
