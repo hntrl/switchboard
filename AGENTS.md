@@ -36,8 +36,6 @@ cargo run -p switchboard-server               # the run_statement tool, at http:
 Run the gate once at the end. CI runs the same command. Wait for green CI and review
 before merging.
 
-- **Drift ratchet:** a statement that lands deletes its lines from
-  crates/dialect/tests/drift.pending; the drift test fails on stale entries.
 - **Changed the compiler, store or binder?** Run the differential suite with more cases
   (docs/workflow.md), and teach reference/ and its generator any new construct.
 - **Changed leases or the worker protocol?** Run the lease fault checker with more cases too,
