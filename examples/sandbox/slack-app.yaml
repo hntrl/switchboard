@@ -1,0 +1,17 @@
+# The Slack MCP server's app, which only reads. Create it from this, at https://api.slack.com/apps.
+display_information:
+  name: Switchboard events
+features:
+  bot_user:
+    display_name: switchboard-events
+oauth_config:
+  scopes:
+    bot:
+      - channels:history
+      - groups:history
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.channels
+      - message.groups
+  socket_mode_enabled: true
