@@ -194,6 +194,7 @@ impl View {
                 ("status", Type::Text),
                 ("error", Type::Text),
                 ("last_gap", Type::Timestamptz),
+                ("refresh_error", Type::Text),
             ],
             Self::Events => &[
                 ("name", Type::Text),

@@ -36,9 +36,9 @@ VALUES ('run-7731', 'acme/app', 101, 'unit tests');
 
 Codex, Claude and Pi runs get `run_statement`, mounted with a token that belongs to the run. The agent uses it like anyone else would, and the token adds two things: its inserts say what they're in response to, and it can subscribe its own session to more events.
 
-The token works until the run ends. If the worker dies, it runs out within a minute.
+A LangGraph run gets the token in its context, and the graph [sends it from its own MCP client](../workers/langgraph.md#write-events-from-a-graph).
 
-> The LangGraph worker doesn't pass the token on. A graph can call the server's tool with its own MCP client, but then neither of those two things happens.
+The token works until the run ends. If the worker dies, it runs out within a minute.
 
 ## Record what matters
 

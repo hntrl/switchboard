@@ -29,7 +29,7 @@ There are four, and each has one job.
 | `CREATE / ALTER / DROP EVENT` | define and version event types |
 | `INSERT INTO <event> [IN RESPONSE TO (ids)]` | publish |
 | `SELECT … [AS OF POSITION n] [WITH (MIN_POSITION = n)]` | read events, `log`, and projections |
-| `ATTACH / ALTER … REFRESH / DETACH MCP SERVER` | attach an MCP Events producer |
+| `ATTACH / ALTER / DETACH MCP SERVER` | attach an MCP Events producer |
 | `CREATE / ALTER / DROP SUBSCRIPTION` | a keyed queue delivered to a target |
 | `RESUME KEY`, `SKIP EVENT` | recover a parked subscription key |
 | `CREATE TARGET TYPE`, `CREATE / ALTER / DROP TARGET` | typed delivery identities |
@@ -110,7 +110,7 @@ Keywords are case-insensitive. `expr` is as in Postgres, limited to what's liste
 
 ```ebnf
 statement    = create_event | alter_event | drop_event | insert | select
-             | attach | refresh | detach
+             | attach | alter_mcp | detach
              | create_type | drop_type | create_target | alter_target | drop_target
              | create_sub | alter_sub | drop_sub | resume | skip | show
              | create_proj | alter_proj | drop_proj | create_agg ;
@@ -122,9 +122,11 @@ schema       = "VERSION" version "(" [ element { "," element } ] ")" [ "DESCRIPT
 element      = column type { "NOT" "NULL" | "CHECK" "(" expr ")" }
              | "UNIQUE" "(" column { "," column } ")" ;
 
-attach       = "ATTACH" "MCP" "SERVER" name "URL" string [ "LISTEN" listen { "," listen } ] ;
+attach       = "ATTACH" "MCP" "SERVER" name "URL" string [ "LISTEN" listen { "," listen } ]
+               [ "TOKEN" string ] [ auto_refresh ] ;
 listen       = event [ "(" name "=" value { "," name "=" value } ")" ] ;
-refresh      = "ALTER" "MCP" "SERVER" name "REFRESH" ;
+alter_mcp    = "ALTER" "MCP" "SERVER" name ( "REFRESH" | auto_refresh | "TOKEN" string ) ;
+auto_refresh = "AUTO" "REFRESH" ( "ON" | "OFF" ) ;
 detach       = "DETACH" "MCP" "SERVER" name ;
 
 create_type  = "CREATE" "TARGET" "TYPE" [ "IF" "NOT" "EXISTS" ] name "VERSION" version
@@ -212,18 +214,22 @@ ATTACH MCP SERVER github URL 'https://mcp.github.com';          -- every event t
 
 ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
   LISTEN incident.triggered (priority = 'P1'),                  -- SEP-3415 subscription arguments
-         incident.resolved;
+         incident.resolved
+  TOKEN 'a-bearer-token';
 
-ALTER MCP SERVER pagerduty REFRESH;    -- re-read events/list: new types, new versions
-DETACH MCP SERVER pagerduty;           -- stop listening; history stays
+ALTER MCP SERVER pagerduty REFRESH;             -- re-read events/list: new types, new versions
+ALTER MCP SERVER pagerduty AUTO REFRESH ON;     -- do that whenever they change
+ALTER MCP SERVER pagerduty TOKEN 'another';     -- reconnect with another token
+DETACH MCP SERVER pagerduty;                    -- stop listening; history stays
 ```
 
 - **It creates events.** There's one `EVENT` per listened type, `<server>.<event>`, with columns from that type's `payloadSchema`. Strings, integers, numbers, booleans and arrays of them get their own types, and anything else is `JSONB`. Every column is nullable. A field with no column is still in the stored payload, so `log` shows it in `data`.
-- **The server owns their definitions.** Only `ALTER MCP SERVER … REFRESH` changes them. It adds a version where the `payloadSchema` changed and keeps each listener's cursor. To listen to something else, `DETACH` and attach again.
+- **The server owns their definitions.** Only a refresh changes them. It adds a version where the `payloadSchema` changed and keeps each listener's cursor. To listen to something else, `DETACH` and attach again.
+- **`AUTO REFRESH ON` refreshes by itself.** It's off by default. The layer opens a `subscriptions/listen` stream and refreshes on `notifications/events/list_changed`, and it also reads `events/list` every 10 minutes, for servers that don't send it. A refresh that changes something is recorded with `mcp:<server>` as its caller, and one that doesn't isn't recorded. One that can't be made changes nothing, and `refresh_error` in `system.mcp_servers` says why until one succeeds.
 - **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe. `_appended_by` names the subscription, because an `eventId` is unique only within one.
 - **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped. A new listener starts from now. If the server says it skipped events, `last_gap` in `system.mcp_servers` says when.
 - **Failures don't lose events.** A listener that can't reach its server is `retrying`. One the server refuses for good, or that gets an event that doesn't fit its columns, is `stopped`, with the reason in `error` and its cursor where it was. A `REFRESH` or a restart tries again.
-- **Credentials stay out of the log.** The service's own configuration holds each server's token and the public URL that webhooks need.
+- **Tokens stay out of the log.** A token is stored in a table of its own, by server and URL. No `system.*` event or view, printed statement, error or log line shows it, and `has_token` in `system.mcp_server.attached` and `altered` only says that there is one. `ALTER … TOKEN` replaces it and reconnects the server's listeners from their cursors, and `DETACH` deletes it.
 
 These listeners are the only outbound connections the layer makes. Producers that aren't MCP servers just `INSERT`.
 
@@ -347,7 +353,7 @@ Delivery is at-least-once: ack after the harness accepts, never before. A worker
 
 ### Lease tokens and `DELIVER TO CURRENT`
 
-Every lease carries a **token**, which belongs to the run it starts and lasts until that run ends. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. The agent inside Codex, Claude or Pi then talks to the layer on its own connection, and that gives two things:
+Every lease carries a **token**, which belongs to the run it starts and lasts until that run ends. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. A LangGraph run gets the token in its context instead, for the graph's own MCP client to send. The agent then talks to the layer on its own connection, and that gives two things:
 
 - **Provenance.** The mounted tool adds `IN RESPONSE TO (leased event ids)` to the agent's inserts, after any ids the agent names itself, and `_appended_by` is the run's target. Every delivery of a key has the same name, so an `_id` the agent repeats on a redelivery is a duplicate. The layer's insert path never looks at leases.
 - **`DELIVER TO CURRENT`.** This resolves the token to the run's own target, key and options, so later events come back to the same session:
@@ -619,7 +625,7 @@ CREATE EVENT system.query.failed VERSION 1 (
 | --- | --- | --- |
 | `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `origin` and `origin_key`, and `system.targets` has `workers_online` and `backlog` |
 | `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. It's `rebuilding` until it has read up to the statement that last changed it |
-| `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap` |
+| `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap, refresh_error` |
 | `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, retry_at, status` (`idle`, `leased`, `parked`) |
 
 `position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `retry_at` is when that's tried again, and NULL if the key isn't waiting to. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.
