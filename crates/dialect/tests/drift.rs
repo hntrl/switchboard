@@ -5,6 +5,8 @@
 //! `drift.pending` as `<file>#<n> | <first line>`. It's a ratchet: a block that fails without
 //! an entry, an entry whose block now parses, and an entry that matches no block all fail.
 //! Pages have no entries: they only describe what works.
+//!
+//! The page about `system.error` must list the codes that `SqlState` does.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -68,4 +70,20 @@ fn documented_statements_parse() {
             .map(|key| format!("{key} matches no block: delete it from drift.pending")),
     );
     assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
+}
+
+#[test]
+fn error_codes_are_documented() {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/system-objects.md");
+    let page = std::fs::read_to_string(page).expect("read doc");
+    let (_, table) = page.split_once("\n#### Error codes\n").expect("a section");
+    let table = table.split("\n#").next().expect("a table");
+    let rows = table.lines().filter_map(|line| line.strip_prefix("| `"));
+    let rows: Vec<_> = rows
+        .map(|row| row.split("` | `").collect::<Vec<_>>())
+        .map(|cells| (cells[0], cells[1].split('`').next().expect("a condition")))
+        .collect();
+    let codes = switchboard_dialect::SqlState::DOCUMENTED.iter();
+    let codes: Vec<_> = codes.map(|(code, name)| (code.as_str(), *name)).collect();
+    assert_eq!(rows, codes);
 }

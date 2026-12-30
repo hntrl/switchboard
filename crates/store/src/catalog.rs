@@ -15,7 +15,7 @@ const CREATED: &str = "system.event.created";
 const ALTERED: &str = "system.event.altered";
 const DROPPED: &str = "system.event.dropped";
 const ATTACHED: &str = "system.mcp_server.attached";
-const REFRESHED: &str = "system.mcp_server.altered";
+const REATTACHED: &str = "system.mcp_server.altered";
 const DETACHED: &str = "system.mcp_server.detached";
 
 const TYPE_CREATED: &str = "system.target_type.created";
@@ -38,7 +38,7 @@ const ALL: &[&str] = &[
     ALTERED,
     DROPPED,
     ATTACHED,
-    REFRESHED,
+    REATTACHED,
     DETACHED,
     TYPE_CREATED,
     TYPE_ALTERED,
@@ -110,12 +110,14 @@ impl Folded {
             DETACHED => self
                 .catalog
                 .check(&Statement::DetachMcpServer { server: name() })?,
-            ATTACHED | REFRESHED => {
+            ATTACHED | REATTACHED => {
                 let events = data["events"].as_array().into_iter().flatten();
                 let events = events.filter_map(|e| e.as_str().map(str::to_owned));
                 let definition = parse(text("definition"))?.remove(0);
                 let server = McpServer::from_definition(definition, events.collect());
-                Change::Attached(Arc::new(server.expect("recorded from an ATTACH")))
+                let mut server = server.expect("recorded from an ATTACH");
+                server.has_token = data["has_token"].as_bool().unwrap_or_default();
+                Change::Attached(Arc::new(server))
             }
             TYPE_CREATED | TYPE_ALTERED => match parse(text("definition"))?.remove(0) {
                 Statement::CreateTargetType { target_type, .. } => {
@@ -169,14 +171,15 @@ pub fn event(statement: &Statement, change: &Change) -> Result<(&'static str, Ma
         Change::Altered(event) => (ALTERED, event),
         Change::Attached(server) => {
             let event = match statement {
-                Statement::RefreshMcpServer { .. } => REFRESHED,
-                _ => ATTACHED,
+                Statement::AttachMcpServer { .. } => ATTACHED,
+                _ => REATTACHED,
             };
             let data = json!({
                 "name": server.name,
                 "url": server.url,
                 "definition": definition(&server.definition())?,
                 "events": server.events,
+                "has_token": server.has_token,
             });
             return Ok((event, object(data)));
         }

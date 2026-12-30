@@ -1436,6 +1436,7 @@ pub fn payload(version: &Version, mut data: Map<String, Json>) -> Result<Map<Str
                 format!("`{}` is {}: {problem}", ident(&column.name), column.ty),
                 None,
             )
+            .code(problem.0)
         })?;
         if let Some(value) = value.to_json() {
             row.insert(column.name.clone(), value);
@@ -1480,7 +1481,7 @@ fn scalar(literal: &Literal, ty: Type) -> std::result::Result<Const, String> {
         (Literal::Int(value), Type::Double) => Ok(Const::Double(*value as f64)),
         (Literal::Float(value), Type::Double) => Ok(Const::Double(*value)),
         (Literal::String(text), Type::Array(_)) => Err(format!("got '{text}'; write ARRAY[…]")),
-        (Literal::String(text), _) => Const::from_text(text, ty),
+        (Literal::String(text), _) => Const::from_text(text, ty).map_err(|problem| problem.1),
         _ => Err(format!("got {literal}")),
     }
 }
@@ -1545,7 +1546,7 @@ fn coerce(expr: Expr, ty: Type, at: Option<Location>) -> Result<Expr> {
         };
         let value = match value {
             Const::Text(text) => {
-                Const::from_text(&text, ty).map_err(|problem| Diagnostic::new(problem, at))?
+                Const::from_text(&text, ty).map_err(|problem| Diagnostic::new(problem.1, at))?
             }
             other => other,
         };

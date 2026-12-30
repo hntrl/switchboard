@@ -194,6 +194,10 @@ impl View {
                 ("status", Type::Text),
                 ("error", Type::Text),
                 ("last_gap", Type::Timestamptz),
+                ("last_skip", Type::Timestamptz),
+                ("skipped_id", Type::Text),
+                ("skip_reason", Type::Text),
+                ("refresh_error", Type::Text),
             ],
             Self::Events => &[
                 ("name", Type::Text),

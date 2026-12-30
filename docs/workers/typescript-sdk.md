@@ -63,7 +63,7 @@ useEffect(() => {
 await serve(layer, deliver, { type: "webhook", signal });
 ```
 
-It delivers every subscription to targets of that type until `signal` aborts. Then it gives back the keys it hasn't acked, and waits for the deliveries it has. It picks up new, changed and dropped subscriptions as it goes.
+It delivers every subscription to targets of that type until `signal` aborts. Then it gives back the keys it hasn't acked, and waits for the deliveries it has. It picks up new, changed and dropped subscriptions as it goes, from [event streams](../reference/mcp-events.md#eventsstream) that it keeps open. If they drop, it opens them again and catches up.
 
 | option | |
 | --- | --- |

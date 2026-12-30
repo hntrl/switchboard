@@ -78,7 +78,7 @@ After an `ack`, `release` ends the run's token and nothing else, with or without
 
 ### Failed attempts
 
-A `release` with an `error` is a failed attempt, and so is a lease that runs out before its `ack`. The server spaces the attempts out, so a worker doesn't have to: the key can't be taken until the wait in the subscription's [`RETRY AFTER`](sql/subscriptions.md#create-subscription) is over. Other keys go on, and `retry_at` in [`system.keys`](system-objects.md#systemkeys) says when it's due. After `MAX ATTEMPTS`, the key parks.
+A `release` with an `error` is a failed attempt, and so is a lease that runs out before its `ack`. The server spaces the attempts out, so a worker doesn't have to: the key can't be taken until the wait in the subscription's [`RETRY AFTER`](sql/subscriptions.md#create-subscription) is over. Other keys go on, and `retry_at` in [`system.keys`](system-objects.md#systemkeys) says when it's due. After `MAX ATTEMPTS`, the key parks. The server records each failed attempt, with your `error`, in [`system.error`](system-objects.md#systemerror).
 
 ## Errors
 
@@ -98,8 +98,8 @@ If your worker starts an agent, give it [`run_statement`](run-statement.md) for 
 ## The life of a worker
 
 1. Run `CREATE TARGET TYPE IF NOT EXISTS …` with the tool.
-2. Read `system.targets` and `system.subscriptions` for the ones to serve.
-3. Look for new `system.subscription.*` and `system.target.*` events now and then, and read those views again when there are some.
+2. Open an [`events/stream`](mcp-events.md#eventsstream) for each event type that changes them: `created`, `altered` and `dropped`, of both `system.subscription` and `system.target`. Wait for each stream's `notifications/events/active`.
+3. Read `system.targets` and `system.subscriptions` for the ones to serve, and again whenever a stream brings an event. If a stream ends, or brings nothing for three heartbeats, open the streams again, waiting longer after each failure, and then read the views again.
 4. For each subscription, `take` in a loop. Start the work, and `ack` once it's accepted, or `release` with the error if it can't be.
 5. If the run uses the token, `extend` until it ends, then `release`.
 6. When stopping, `release` what you haven't acked, without an error.

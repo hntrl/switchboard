@@ -16,12 +16,12 @@ use switchboard_dialect::catalog::{Catalog, Change};
 use switchboard_dialect::types::Type;
 use switchboard_dialect::{Diagnostic, data_type};
 
-use crate::Store;
-use crate::catalog;
 use crate::error::{Error, Result};
 use crate::events::{NewEvent, Writer};
+use crate::failures::{self, Failure};
 use crate::statements::Outcome;
 use crate::subscriptions::attempt;
+use crate::{LAYER, Store, catalog};
 
 /// `position` is the last event a build has read, and `defined_at` the catalog event that
 /// started it. One build of each projection is live. Any newer one is on its way to be.
@@ -116,7 +116,8 @@ impl Store {
     }
 
     /// Moves every projection on by up to a batch of events, and says whether any has more to
-    /// read. Live reads hear from this what other processes did.
+    /// read. One that Postgres fails on doesn't hold up the others. Live reads hear from this what
+    /// other processes did.
     pub async fn project(&self) -> Result<bool> {
         self.is_at(self.head().await?);
         let client = self.connection().await?;
@@ -131,42 +132,60 @@ impl Store {
         });
         let mut has_more = false;
         for name in &names {
-            has_more |= self.advance(name).await?;
+            has_more |= match self.advance(name).await {
+                Ok(has_more) => has_more,
+                Err(error) if error.is_outage() => return Err(error),
+                // The others don't depend on it.
+                Err(error) => {
+                    self.record_stuck(name, &error).await?;
+                    false
+                }
+            };
         }
         Ok(has_more)
     }
 
-    /// Moves the builds of the projection `name` on by a batch.
+    /// Records that Postgres won't move the projection `name` on, once for where its builds are.
+    async fn record_stuck(&self, name: &str, error: &Error) -> Result<()> {
+        let sql = "SELECT coalesce(string_agg(id || '@' || position, ' ' ORDER BY id), '') \
+                   FROM projection_builds WHERE projection = $1";
+        let row = self.connection().await?.query_one(sql, &[&name]).await?;
+        let id = format!("projection {name} {}", row.get::<_, String>(0));
+        let (code, error) = (error.code(), error.to_string());
+        let failure = Failure::new("projection", name, "retrying", &code, &error);
+        self.record(&id, failure).await
+    }
+
+    /// Moves the builds of the projection `name` on by a batch, and records the ones that stop.
     async fn advance(&self, name: &str) -> Result<bool> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
-        let builds = builds(&tx, name).await?;
-        let sql = "SELECT coalesce(max(position), 0) FROM events";
-        let head: i64 = tx.query_one(sql, &[]).await?.get(0);
-        let mut has_more = false;
-        let mut live = None;
-        for mut build in builds {
-            if build.error.is_none() && build.position < head {
-                read(&tx, &mut build, head).await?;
+        let mut moved = move_on(&tx, name).await?;
+        if moved.stopped.is_empty() {
+            tx.commit().await?;
+        } else {
+            // Again, holding the log first, as whoever changes a projection does.
+            tx.rollback().await?;
+            let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
+            moved = move_on(&writer.tx, name).await?;
+            for (position, event, problem) in &moved.stopped {
+                let (code, error) = (&problem.code, &problem.message);
+                let failure = Failure {
+                    position: Some(*position),
+                    event: Some(event),
+                    ..Failure::new("projection", name, "stopped", code, error)
+                };
+                failures::record(&mut writer, None, failure).await?;
             }
-            has_more |= build.error.is_none() && build.position < head;
-            match live {
-                None => live = Some((build.id, build.position)),
-                Some((_, position)) if build.position >= position && build.error.is_none() => {
-                    forget(&tx, name, build.id).await?;
-                    let sql = "UPDATE projection_builds SET is_live = TRUE WHERE id = $1";
-                    tx.execute(sql, &[&build.id]).await?;
-                    live = Some((build.id, build.position));
-                }
-                Some(_) => {}
-            }
+            // The record is for the other projections to read.
+            moved.has_more = true;
+            self.commit(writer).await?;
         }
-        tx.commit().await?;
-        if let Some(live) = live {
+        if let Some(live) = moved.live {
             self.projected
                 .send_if_modified(|seen| seen.insert(name.to_owned(), live) != Some(live));
         }
-        Ok(has_more)
+        Ok(moved.has_more)
     }
 
     /// Waits until the log, and the projections that `select` reads, are at `position`, by
@@ -364,15 +383,53 @@ fn build(row: &tokio_postgres::Row) -> Result<Build> {
     })
 }
 
+/// What [`move_on`] did to a projection.
+#[derive(Default)]
+struct Moved {
+    has_more: bool,
+    /// Its live build, and the position of that.
+    live: Option<(i64, i64)>,
+    stopped: Vec<Stop>,
+}
+
+/// An event that a build stopped at: its position, its type, and why.
+type Stop = (i64, String, Diagnostic);
+
+/// Moves the builds of the projection `name` on by a batch.
+async fn move_on(tx: &Transaction<'_>, name: &str) -> Result<Moved> {
+    let builds = builds(tx, name).await?;
+    let sql = "SELECT coalesce(max(position), 0) FROM events";
+    let head: i64 = tx.query_one(sql, &[]).await?.get(0);
+    let mut moved = Moved::default();
+    for mut build in builds {
+        if build.error.is_none() && build.position < head {
+            moved.stopped.extend(read(tx, &mut build, head).await?);
+        }
+        moved.has_more |= build.error.is_none() && build.position < head;
+        match moved.live {
+            None => moved.live = Some((build.id, build.position)),
+            Some((_, position)) if build.position >= position && build.error.is_none() => {
+                forget(tx, name, build.id).await?;
+                let sql = "UPDATE projection_builds SET is_live = TRUE WHERE id = $1";
+                tx.execute(sql, &[&build.id]).await?;
+                moved.live = Some((build.id, build.position));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(moved)
+}
+
 /// Reads a batch of the events up to `head` into `build`. One that a statement fails on stops
 /// it at the event before.
-async fn read(tx: &Transaction<'_>, build: &mut Build, head: i64) -> Result<()> {
-    let sql = "SELECT position FROM events WHERE position > $1 AND position <= $2 \
+async fn read(tx: &Transaction<'_>, build: &mut Build, head: i64) -> Result<Option<Stop>> {
+    let sql = "SELECT position, event FROM events WHERE position > $1 AND position <= $2 \
                AND ($3::text[] IS NULL OR event = ANY($3)) ORDER BY position LIMIT $4";
     let events = tx
         .query(sql, &[&build.position, &head, &build.plan.events, &BATCH])
         .await?;
     let is_last = events.len() < BATCH.try_into().expect("small");
+    let mut stopped = None;
     for event in events {
         let position: i64 = event.get(0);
         let mut problem = attempt(tx, &build.plan.step, &[&build.id, &position]).await?;
@@ -382,6 +439,7 @@ async fn read(tx: &Transaction<'_>, build: &mut Build, head: i64) -> Result<()> 
         if let Some(problem) = problem {
             build.position = position - 1;
             build.error = Some(format!("at the event {position}: {problem}"));
+            stopped = Some((position, event.get(1), problem));
             break;
         }
         build.position = position;
@@ -392,7 +450,7 @@ async fn read(tx: &Transaction<'_>, build: &mut Build, head: i64) -> Result<()> 
     let sql = "UPDATE projection_builds SET position = $2, error = $3 WHERE id = $1";
     tx.execute(sql, &[&build.id, &build.position, &build.error])
         .await?;
-    Ok(())
+    Ok(stopped)
 }
 
 /// Drops the builds of the projection `name` other than `kept`.

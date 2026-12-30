@@ -4,14 +4,14 @@ import { once } from "node:events";
 import { accessSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
-import { type AddressInfo, connect as dial, createServer as createProxy } from "node:net";
+import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { env } from "node:process";
 import { type TestContext, test } from "node:test";
 
 import { type Row, StatementFailed, Switchboard } from "../src/index.js";
-import { start, until } from "./testing.js";
+import { proxy, start, until } from "./testing.js";
 
 const RUNNING = "SELECT count(*) AS n FROM runs WHERE last = 'run.started'";
 
@@ -76,32 +76,13 @@ test("a live read that drops connects again, and yields the rows as they are the
   const url = await start(t, "live_drops");
   const layer = new Switchboard(url);
   await layer.runStatement(SETUP);
-  const { port } = new URL(url);
-  let isUp = true;
-  const cuts = new Set<() => void>();
-  const proxy = createProxy((client) => {
-    if (!isUp) return client.destroy();
-    const server = dial(Number(port), "127.0.0.1");
-    const cut = () => {
-      client.destroy();
-      server.destroy();
-      cuts.delete(cut);
-    };
-    cuts.add(cut);
-    for (const end of [client, server]) end.on("error", cut).on("close", cut);
-    client.pipe(server).pipe(client);
-    return undefined;
-  });
-  await once(proxy.listen(0, "127.0.0.1"), "listening");
-  t.after(() => proxy.close());
-  const { port: proxied } = proxy.address() as AddressInfo;
-  const results = follow(t, new Switchboard(`http://127.0.0.1:${proxied}`), RUNNING);
+  const line = await proxy(t, url);
+  const results = follow(t, new Switchboard(line.url), RUNNING);
   await until(() => results.length === 1);
-  isUp = false;
-  for (const cut of cuts) cut();
+  line.cut();
   await begin(layer, 2);
   await layer.select("SELECT id FROM runs WITH (MIN_POSITION = 5)");
-  isUp = true;
+  line.mend();
   await until(() => results.length === 2);
   assert.deepEqual(results, [[{ n: 1 }], [{ n: 2 }]]);
 });

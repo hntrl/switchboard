@@ -43,7 +43,7 @@ pub fn parse(sql: &str) -> Result<Vec<Statement>> {
 }
 
 /// Parses `text` as one expression.
-fn expression(text: &str) -> Result<Expr> {
+pub fn expression(text: &str) -> Result<Expr> {
     let dialect = Switchboard::default();
     let mut parser = Parser::new(&dialect)
         .try_with_sql(text)
@@ -154,7 +154,16 @@ impl<'a, 'b> Grammar<'a, 'b> {
             }
             "ALTER" if self.at_word("MCP") => {
                 let server = self.mcp_server()?;
-                self.expect_word("REFRESH")?;
+                if self.eat_word("TOKEN") {
+                    let token = self.token()?;
+                    return Ok(Statement::SetMcpToken { server, token });
+                }
+                if let Some(on) = self.auto_refresh()? {
+                    return Ok(Statement::SetAutoRefresh { server, on });
+                }
+                if !self.eat_word("REFRESH") {
+                    return Err(self.unexpected("REFRESH, AUTO REFRESH or TOKEN"));
+                }
                 Ok(Statement::RefreshMcpServer { server })
             }
             "ALTER" if self.eat_word("SUBSCRIPTION") => {
@@ -240,10 +249,17 @@ impl<'a, 'b> Grammar<'a, 'b> {
                 } else {
                     Vec::new()
                 };
+                let token = if self.eat_word("TOKEN") {
+                    Some(self.token()?)
+                } else {
+                    None
+                };
                 Ok(Statement::AttachMcpServer {
                     server,
                     url,
                     listen,
+                    token,
+                    auto_refresh: self.auto_refresh()?.unwrap_or_default(),
                 })
             }
             "DETACH" => {
@@ -299,6 +315,44 @@ impl<'a, 'b> Grammar<'a, 'b> {
         self.expect_word("MCP")?;
         self.expect_word("SERVER")?;
         self.event_segment()
+    }
+
+    /// `[AUTO REFRESH {ON | OFF}]`
+    fn auto_refresh(&mut self) -> Result<Option<bool>> {
+        if !self.eat_word("AUTO") {
+            return Ok(None);
+        }
+        self.expect_word("REFRESH")?;
+        if self.eat_word("ON") {
+            return Ok(Some(true));
+        }
+        if self.eat_word("OFF") {
+            return Ok(Some(false));
+        }
+        Err(self.unexpected("ON or OFF"))
+    }
+
+    /// A bearer token. The errors here don't quote what they found, which could be part of it.
+    fn token(&mut self) -> Result<Secret> {
+        let at = self.at();
+        let Token::SingleQuotedString(token) = self.parser.next_token().token else {
+            return Err(Diagnostic::new("expected the token, in single quotes", at));
+        };
+        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(Diagnostic::new(
+                "a token is ASCII letters, digits and punctuation, without spaces",
+                at,
+            ));
+        }
+        let at = self.at();
+        let ends = matches!(self.peek().token, Token::EOF | Token::SemiColon);
+        if !ends && !self.at_word("AUTO") {
+            return Err(Diagnostic::new(
+                "expected AUTO REFRESH, `;` or the end of the statement after the token",
+                at,
+            ));
+        }
+        Ok(Secret::new(token))
     }
 
     /// `event [(argument = value, …)]`
@@ -864,7 +918,7 @@ impl<'a, 'b> Grammar<'a, 'b> {
         let step = expression(&text).map_err(|problem| Diagnostic {
             message: format!("in STEP, {}", problem.message),
             at,
-            hint: problem.hint,
+            ..problem
         })?;
         self.expect(&Token::RParen, "`)`")?;
         Ok(Aggregate {

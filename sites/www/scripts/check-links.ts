@@ -1,7 +1,7 @@
 /** Checks every link inside the built site: it has the base, and its file and `#anchor` exist. */
-import { exit } from "node:process";
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { exit } from "node:process";
 
 import { BASE } from "../src/lib/links.ts";
 

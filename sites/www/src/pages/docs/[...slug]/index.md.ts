@@ -1,4 +1,4 @@
-import type { APIRoute, GetStaticPaths } from "astro";
+import { type APIRoute, type GetStaticPaths } from "astro";
 
 import { getPages, type Page, toMarkdown } from "../../../lib/docs.ts";
 

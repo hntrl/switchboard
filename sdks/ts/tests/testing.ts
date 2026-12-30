@@ -1,11 +1,11 @@
 /** What the suites of sdks/ts and the TypeScript workers share. */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { type AddressInfo, connect as dial, createServer } from "node:net";
 import { createInterface } from "node:readline";
-import type { TestContext } from "node:test";
+import { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-
 import { z } from "zod";
 
 import { Switchboard } from "../src/index.js";
@@ -29,6 +29,38 @@ export async function start(
   t.after(() => server.stdin.end());
   const [url] = (await once(createInterface(server.stdout), "line")) as [string];
   return url;
+}
+
+/** Stands between a client and the server at `url`, and cuts every connection until it's mended. */
+export async function proxy(t: TestContext, url: string) {
+  const { port } = new URL(url);
+  let isUp = true;
+  const cuts = new Set<() => void>();
+  const listener = createServer((client) => {
+    if (!isUp) return client.destroy();
+    const server = dial(Number(port), "127.0.0.1");
+    const cut = () => {
+      client.destroy();
+      server.destroy();
+      cuts.delete(cut);
+    };
+    cuts.add(cut);
+    for (const end of [client, server]) end.on("error", cut).on("close", cut);
+    client.pipe(server).pipe(client);
+    return undefined;
+  });
+  await once(listener.listen(0, "127.0.0.1"), "listening");
+  t.after(() => listener.close());
+  return {
+    url: `http://127.0.0.1:${(listener.address() as AddressInfo).port}`,
+    cut() {
+      isUp = false;
+      for (const cut of cuts) cut();
+    },
+    mend() {
+      isUp = true;
+    },
+  };
 }
 
 type Truthy<T> = Exclude<T, false | null | undefined>;

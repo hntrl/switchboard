@@ -1,10 +1,9 @@
 /** A model for Pi: an OpenAI Chat Completions API that does what the prompt says. See `act`. */
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import type { TestContext } from "node:test";
-import { json } from "node:stream/consumers";
-
 import { type Turn, act } from "@switchboard/sdk/testing";
+import { createServer } from "node:http";
+import { type AddressInfo } from "node:net";
+import { json } from "node:stream/consumers";
+import { type TestContext } from "node:test";
 
 const TOOL = "mcp__switchboard_run__run_statement";
 
