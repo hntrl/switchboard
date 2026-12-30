@@ -250,3 +250,32 @@ async fn an_event_that_cant_be_upcast_stops_the_projection() {
     let rows = run(&store, "SELECT name, total FROM totals").await;
     assert_eq!(rows.expect("reads"), json!([["a", 4], ["b", 6]]));
 }
+
+#[tokio::test]
+async fn a_join_reads_a_column_that_has_another_type_on_the_other_side() {
+    let database = "swb_projection_join";
+    let store = log(database).await;
+    let tables = "CREATE EVENT job.tagged VERSION 1 (name TEXT, minutes TEXT[]);
+        CREATE PROJECTION tagged AS SELECT l.minutes AS minutes, r.minutes AS tags
+          FROM job.done l LEFT JOIN job.tagged r ON l.name = r.name WHERE r.minutes IS NOT NULL;
+        INSERT INTO job.tagged (name, minutes) VALUES ('b', ARRAY['long'])";
+    run(&store, tables).await.expect("runs");
+    catch_up(&store).await;
+    // With its statistics, Postgres checks the condition on `minutes` first, on every row.
+    let url = postgres().await.expect("starts");
+    let mut config: tokio_postgres::Config = url.parse().expect("a URL");
+    let connected = config.dbname(database).connect(tokio_postgres::NoTls).await;
+    let (admin, connection) = connected.expect("connects");
+    tokio::spawn(connection);
+    let analyze = admin.batch_execute("ANALYZE projection_rows").await;
+    analyze.expect("analyzes");
+    let more = "INSERT INTO job.done (name, minutes) VALUES ('b', '4')";
+    run(&store, more).await.expect("inserts");
+    catch_up(&store).await;
+    let status = "SELECT status, error FROM system.projections";
+    let running = run(&store, status).await.expect("reads");
+    assert_eq!(running, json!([["running", null]]));
+    let rows = run(&store, "SELECT minutes, tags FROM tagged").await;
+    let tagged = json!([["2", ["long"]], ["4", ["long"]]]);
+    assert_eq!(rows.expect("reads"), tagged);
+}

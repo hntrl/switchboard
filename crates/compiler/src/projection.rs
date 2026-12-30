@@ -575,12 +575,20 @@ fn kept(
 ) -> String {
     let sources = shape.map(|shape| shape.sources("r.ord"));
     let sources = sources.map_or(String::new(), |sources| format!(", {sources} AS _sources"));
-    let columns = columns.iter();
-    let columns =
-        columns.map(|(name, ty)| format!(", {} AS {}", read("r.data", name, *ty), quoted(name)));
+    let in_node = format!("r.build = {build} AND r.node = {id}");
+    let columns = columns.iter().map(|(name, ty)| {
+        let value = read("r.data", name, *ty);
+        // As in `stored`: a condition on it can come before the WHERE, and other nodes have
+        // columns of this name with other types.
+        let value = match ty {
+            Type::Text | Type::Jsonb => value,
+            _ => format!("CASE WHEN {in_node} THEN {value} END"),
+        };
+        format!(", {value} AS {}", quoted(name))
+    });
     format!(
         "SELECT r.ord AS _order, r.link AS _link{sources}{} FROM projection_rows AS r \
-         WHERE r.build = {build} AND r.node = {id} AND r.data IS NOT NULL{only}",
+         WHERE {in_node} AND r.data IS NOT NULL{only}",
         columns.collect::<String>()
     )
 }
