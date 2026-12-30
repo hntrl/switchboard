@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { env as environment, execPath } from "node:process";
 import { type TestContext, test } from "node:test";
@@ -361,36 +360,6 @@ test("the command line does all of it", async (t) => {
     await run("post", "www/errors", "Another one");
     return output.includes("ada: Another one");
   });
-});
-
-test("the demo gets a bug fixed, and ships it once you say so", async (t) => {
-  const url = await start(t, "board_demo");
-  const env = { ...environment, BOARD_USER: "you" };
-  const demo = spawn(execPath, [path("../src/demo.ts"), "--url", url, "--pace", "0.2"], {
-    env,
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  t.after(() => demo.kill());
-  const exited = once(demo, "exit");
-  let output = "";
-  demo.stdout.on("data", (chunk) => (output += chunk));
-  await until(() => output.includes("until you unblock it"));
-  const you = new Board(new Switchboard(url), "you");
-  const { tasks, inbox } = await you.view();
-  assert.deepEqual(
-    tasks.map(({ state }) => state),
-    ["completed", "blocked"],
-  );
-  assert.deepEqual(inbox[0]?.reasons, ["mention"]);
-  await you.unblock(tasks[1]?.task ?? 0);
-  await until(async () => (await you.view()).tasks.every(({ state }) => state === "completed"));
-  // A bug of yours goes the same way.
-  const mine = await you.post("www/errors", "The search is slow", { kind: "bug" });
-  await until(
-    async () => (await you.view()).tasks.find(({ task }) => task === mine)?.agent === "you/claude",
-  );
-  demo.kill();
-  assert.deepEqual(await exited, [0, null]);
 });
 
 test("a claim is over once its time is", () => {

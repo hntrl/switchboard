@@ -3,10 +3,16 @@ import { useState } from "react";
 import { useStore } from "./store.ts";
 
 /** Writes a reply in `thread`, or starts a thread in `channel`, or in one you name. */
-export function Composer(props: { channel?: string; thread?: number; asTask?: boolean }) {
+export function Composer(props: {
+  channel?: string;
+  thread?: number;
+  asTask?: boolean;
+  suggested?: string;
+}) {
   const { thread } = props;
   const { channels, call } = useStore();
-  const [channel, setChannel] = useState(props.channel ?? "");
+  const [named, setChannel] = useState<string>();
+  const channel = named ?? props.channel ?? props.suggested ?? "";
   const [text, setText] = useState("");
   const [labels, setLabels] = useState("");
   const [asTask, setAsTask] = useState(props.asTask ?? false);
@@ -45,25 +51,15 @@ export function Composer(props: { channel?: string; thread?: number; asTask?: bo
         void send();
       }}
     >
-      {!thread && props.channel === undefined && (
-        <input
-          className="field"
-          list="channels"
-          placeholder="#channel"
-          aria-label="Channel"
-          value={channel}
-          onChange={({ target }) => setChannel(target.value)}
-        />
-      )}
       <datalist id="channels">
         {channels.map((known) => (
           <option key={known.channel} value={known.channel} />
         ))}
       </datalist>
       <textarea
-        rows={2}
+        rows={props.asTask ? 1 : 2}
         value={text}
-        placeholder={thread ? "reply to thread…" : asTask ? "what needs doing?" : "start a thread…"}
+        placeholder={thread ? "reply to thread…" : asTask ? "create a task…" : "start a thread…"}
         aria-label={thread ? "Reply" : "Message"}
         onChange={({ target }) => setText(target.value)}
         onKeyDown={(event) => {
@@ -73,7 +69,17 @@ export function Composer(props: { channel?: string; thread?: number; asTask?: bo
         }}
       />
       <footer>
-        {!thread && (
+        {!thread && props.channel === undefined && (
+          <input
+            className="field"
+            list="channels"
+            placeholder="#channel"
+            aria-label="Channel"
+            value={channel}
+            onChange={({ target }) => setChannel(target.value)}
+          />
+        )}
+        {!thread && !props.asTask && (
           <>
             <input
               className="field"
@@ -90,16 +96,16 @@ export function Composer(props: { channel?: string; thread?: number; asTask?: bo
               />
               task
             </label>
-            {asTask && (
-              <input
-                className="field"
-                placeholder="needs #12"
-                aria-label="Tasks it needs"
-                value={needs}
-                onChange={({ target }) => setNeeds(target.value)}
-              />
-            )}
           </>
+        )}
+        {asTask && (
+          <input
+            className="field"
+            placeholder="needs #12"
+            aria-label="Tasks it needs"
+            value={needs}
+            onChange={({ target }) => setNeeds(target.value)}
+          />
         )}
         <span className="grow" />
         <span className="hint">enter to send</span>

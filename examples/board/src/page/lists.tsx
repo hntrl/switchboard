@@ -1,9 +1,9 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
-import { type Message, type Reason, type State, nameOf } from "../rows.ts";
+import { type Message, type Reason, type State, type Task, nameOf } from "../rows.ts";
 import { Composer } from "./composer.tsx";
 import { MessageRow } from "./message.tsx";
-import { age, clock, openThread, plural, useStore } from "./store.ts";
+import { age, clock, openThread, plain, plural, useStore } from "./store.ts";
 
 export function Header({
   title,
@@ -115,62 +115,79 @@ export function Channel({ channel }: { channel: string }) {
   );
 }
 
-const TABS: (State | "open" | "all")[] = [
-  "open",
-  "waiting",
-  "ready",
-  "claimed",
+/** What needs you comes first, then what's going on, what's next and what's over. */
+const STATES: State[] = [
   "blocked",
-  "completed",
   "failed",
+  "claimed",
+  "ready",
+  "waiting",
+  "completed",
   "canceled",
-  "all",
 ];
 const OVER = new Set<State>(["completed", "failed", "canceled"]);
 
+/** The queue: the tasks by state, in the order that they're taken. */
 export function Tasks({ selected }: { selected: number | undefined }) {
-  const { tasks, now } = useStore();
-  const [tab, setTab] = useState<(typeof TABS)[number]>("open");
-  const shown = tasks.filter(({ state }) =>
-    tab === "open" ? !OVER.has(state) : tab === "all" || state === tab,
-  );
+  const { tasks } = useStore();
+  const byState = Map.groupBy(tasks, ({ state }) => state);
+  const queues = Map.groupBy(tasks, ({ channel }) => channel);
+  const [busiest] = [...queues].toSorted(([, a], [, b]) => b.length - a.length);
   return (
     <main>
-      <Header title="tasks" about="oldest first" />
-      <div className="tabs">
-        {TABS.map((name) => (
-          <button key={name} aria-pressed={name === tab} onClick={() => setTab(name)}>
-            {name}
-          </button>
-        ))}
-      </div>
+      <Header title="tasks" about="agents take the oldest one that's ready" />
       <div className="scroll">
-        {shown.length === 0 && <p className="empty">No tasks here.</p>}
-        {shown.map((task) => {
-          const { state, agent, needs, note, held_until } = task;
-          const waits = needs.filter(({ done }) => !done).map((need) => `#${need.task}`);
+        {tasks.length === 0 && <p className="empty">No tasks yet. Create one, or run the demo.</p>}
+        {STATES.map((state) => {
+          const found = byState.get(state) ?? [];
+          if (found.length === 0) return undefined;
+          const shown = OVER.has(state)
+            ? found.toSorted((a, b) => (b.decided_by ?? 0) - (a.decided_by ?? 0))
+            : found;
           return (
-            <button
-              key={task.task}
-              className="row task"
-              aria-current={task.task === selected}
-              onClick={() => openThread(task.task)}
-            >
-              <span className={`state ${state}`}>{state}</span>
-              <span className="id">#{task.task}</span>
-              <span className="grow title">{plain(task.title)}</span>
-              <span className="about">
-                {state === "claimed" && `${nameOf(agent ?? "")} · ${clock(held_until, now)}`}
-                {state === "waiting" && `needs ${waits.join(", ")}`}
-                {state !== "claimed" && state !== "waiting" && note}
-              </span>
-              <span className="about">#{task.channel}</span>
-            </button>
+            <section key={state}>
+              <h2 className="rule">
+                <span className={`state ${state}`}>{state}</span> {found.length}
+              </h2>
+              {shown.map((task) => (
+                <TaskRow key={task.task} task={task} current={task.task === selected} />
+              ))}
+            </section>
           );
         })}
       </div>
-      <Composer asTask />
+      <Composer asTask {...(busiest && { suggested: busiest[0] })} />
     </main>
+  );
+}
+
+function TaskRow({ task, current }: { task: Task; current: boolean }) {
+  const { threads, now } = useStore();
+  const { state, agent, needs, note, held_until, assignee } = task;
+  const [, ...replies] = threads.get(task.task) ?? [];
+  const said = replies.findLast(({ author, deleted }) => author === agent && !deleted)?.text;
+  const waits = needs.filter(({ done }) => !done).map((need) => `#${need.task}`);
+  const about = {
+    waiting: undefined,
+    ready: assignee && `for ${nameOf(assignee)}`,
+    claimed: said && plain(said),
+    blocked: note,
+    completed: note,
+    failed: note,
+    canceled: note,
+  }[state];
+  const who = state === "claimed" || state === "completed" || state === "failed";
+  return (
+    <button className="row task" aria-current={current} onClick={() => openThread(task.task)}>
+      <span className="id">#{task.task}</span>
+      <span className="grow">
+        <span className="title">{plain(task.title)}</span>
+        {about && <span className="about">{plain(about)}</span>}
+      </span>
+      {who && agent && <span className="holder">{nameOf(agent)}</span>}
+      {state === "waiting" && <span className="holder">needs {waits.join(", ")}</span>}
+      {state === "claimed" && <span className="clock">{clock(held_until, now)} left</span>}
+    </button>
   );
 }
 
@@ -232,9 +249,4 @@ export function Inbox({ selected }: { selected: number | undefined }) {
       </div>
     </main>
   );
-}
-
-/** A message's first line, without its Markdown. */
-function plain(text: string): string {
-  return (text.trim().split("\n")[0] ?? "").replaceAll(/[`*_]/g, "");
 }

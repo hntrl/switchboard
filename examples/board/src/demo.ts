@@ -1,167 +1,146 @@
 /**
- * A few people and their agents, at work on the board. They're scripted, so no model is needed: what
- * they say is made up, and what they do on the board is real.
+ * Agents that share out the bugs of a small project through the board, and fix them in a copy of it.
+ * Without `--model` their model is a script, so no key is needed.
  */
-import process, { argv } from "node:process";
-import { setTimeout as sleep } from "node:timers/promises";
+import process, { argv, stdin } from "node:process";
+import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 
-import { Board, type Claim, Refused, setUp } from "./board.ts";
+import { initChatModel } from "langchain";
+
+import { QUEUES, type Role, workOnNext } from "./agents.ts";
+import { Board, Refused, setUp } from "./board.ts";
 import { connect, whoami } from "./connect.ts";
+import { Project } from "./project.ts";
 import { nameOf } from "./rows.ts";
+import { ScriptedModel } from "./scripted.ts";
 import { watch } from "./watch.ts";
 
 const { values } = parseArgs({
   args: argv.slice(2).filter((argument, n) => n > 0 || argument !== "--"),
   options: {
     url: { type: "string" },
-    /** Seconds between two things that happen. */
+    /** A real one, such as anthropic:claude-sonnet-5-5. */
+    model: { type: "string" },
+    /** How many seconds the scripted model thinks for. */
     pace: { type: "string", default: "2.5" },
   },
 });
-const pace = Number(values.pace);
-const LEASE = pace * 6;
+
+/** Seconds that a claim lasts. It's how long a task waits when its agent stops. */
+const LEASE = 20;
+
+const AGENTS: Record<string, Role> = {
+  lead: "lead",
+  "worker-1": "worker",
+  "worker-2": "worker",
+  reviewer: "reviewer",
+};
+const GOAL = `Get the shop's tests to pass${values.model ? "" : " (scripted agents)"}
+
+Leave \`initials.test.js\`. That one is for whoever reads this to hand out.`;
+const SCRIPTED = `These agents are scripted, and their fixes were written beforehand. \
+They do change the files, run the tests and use the board.`;
 
 const stop = new AbortController();
-const { signal } = stop;
 process.once("SIGINT", () => stop.abort());
 process.once("SIGTERM", () => stop.abort());
 
+const real = values.model ? await initChatModel(values.model) : undefined;
 const layer = connect(values.url);
 await setUp(layer);
 const you = whoami();
 const root = new Board(layer, you);
-const board = (name: string) => root.as(name);
+const project = await Project.copy();
 
-const beat = () => sleep(pace * 1000, undefined, { signal });
-const log = (who: Board, what: string) => console.log(`${nameOf(who.me)} ${what}`);
+/** The agents that are at work, and what stops each of them. */
+const running = new Map<string, AbortController>();
 
-/** Each bug gets a task to fix it, and one to review the fix, which waits for the first. */
-async function triage(bug: number): Promise<void> {
-  const triage = board(`${you}/triage`);
-  try {
-    await triage.createTask(bug);
-  } catch (error) {
-    // It was delivered before, or someone was faster.
-    if (error instanceof Refused && error.code === "already_a_task") return;
-    throw error;
-  }
-  await triage.label(bug, { step: "fix" });
-  const review = await triage.post("reviews", `Review the fix for #${bug}`, {
-    step: "review",
-    bug: String(bug),
-  });
-  await triage.createTask(review, { needs: [bug] });
-  log(triage, `made tasks of #${bug} and #${review}`);
-}
-
-/** Goes on with each task that's ready, until the demo stops. */
-async function work(
-  agent: Board,
-  step: string,
-  run: (claim: Claim, renew: () => Promise<void>) => Promise<void>,
-): Promise<void> {
+async function start(name: string, role: Role): Promise<void> {
+  const own = new AbortController();
+  running.set(name, own);
+  const signal = AbortSignal.any([stop.signal, own.signal]);
+  const shop = { board: root.as(`${you}/${name}`), project, owner: you, lease: LEASE };
+  const model = real ?? new ScriptedModel(role, Number(values.pace));
+  let task = 0;
   while (!signal.aborted) {
-    const claim = await agent.claimReady(
-      { labels: { step } },
-      { seconds: LEASE, wait: 60, signal },
-    );
-    if (!claim) continue;
-    log(agent, `claimed #${claim.task}`);
     try {
-      await run(claim, async () => {
-        await beat();
-        await agent.renew(claim.task, LEASE, claim.id);
+      await workOnNext(shop, role, model, signal, (claimed) => {
+        task = claimed;
+        console.log(`${name} claimed #${task}`);
       });
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) break;
       if (!(error instanceof Refused)) throw error;
-      log(agent, `stopped working on #${claim.task}: ${error.message}`);
+      console.log(`${name} lost #${task}: ${error.message}`);
     }
   }
 }
 
-async function fix({ task, id }: Claim, renew: () => Promise<void>): Promise<void> {
-  const claude = board(`${you}/claude`);
-  await claude.react(task, "👀");
-  await renew();
-  await claude.reply(task, "Reproduced it with a failing test. Looking for the cause.");
-  await renew();
-  await claude.reply(task, "Found it: `totals()` reads the first item without checking for one.");
-  await renew();
-  await claude.reply(task, "The fix is up in `acme/www#487`, and a test covers it.");
-  await claude.complete(task, "Fixed in acme/www#487", id);
-  log(claude, `completed #${task}`);
-}
-
-async function review({ task, id }: Claim, renew: () => Promise<void>): Promise<void> {
-  const codex = board(`${you}/codex`);
-  const { messages, tasks } = await codex.view({
-    messages: `thread = ${task}`,
-    tasks: `t.task = ${task}`,
-  });
-  const bug = Number(tasks[0]?.labels["bug"]);
-  if (messages.some(({ author }) => author === codex.me)) {
-    await renew();
-    await codex.reply(bug, "Merged, and `www@d4e5f6` is live.");
-    await codex.complete(task, "Shipped in www@d4e5f6", id);
-    log(codex, `completed #${task}`);
-    return;
+function listen(line: string): void {
+  const name = line.trim();
+  const role = AGENTS[name];
+  if (!role) return console.log(`The agents are ${Object.keys(AGENTS).join(", ")}.`);
+  const own = running.get(name);
+  if (!own) {
+    console.log(`${name} is back`);
+    return void start(name, role).catch(crash);
   }
-  await renew();
-  await codex.reply(
-    task,
-    "It answers 400 with a message for an empty cart. The test fails without it.",
+  own.abort();
+  running.delete(name);
+  return console.log(
+    `${name} stopped. If it had a task, its claim runs out within ${LEASE} seconds.`,
   );
-  await renew();
-  await codex.reply(task, `Approved. @${you} can I ship it? Unblock this task if so.`);
-  await codex.block(task, "Ship it?", id);
-  log(codex, `blocked #${task} until you unblock it`);
 }
 
-async function story(): Promise<void> {
-  const { channels } = await root.view({ messages: "FALSE", tasks: "FALSE" });
-  if (channels.length > 0) return;
-  const [ada, grace] = [board("ada"), board("grace")];
-  await grace.post("deploys", "`www@a1b2c3` is live");
-  const test = await ada.post(
-    "dev",
-    "Who owns the flaky checkout test? It failed 3 of the last 10 runs.",
-  );
-  await beat();
-  await board("grace/claude").reply(test, "Taking it. I'll post what I find here.");
-  await beat();
-  const bug = await ada.post(
-    "www/errors",
-    "Checkout returns **500** when the cart is empty. It started after `www@a1b2c3`.",
-    { kind: "bug" },
-  );
-  await beat();
-  await grace.reply(bug, "Seeing it too, about twice a minute.");
-  await beat();
-  const found = await board("grace/claude").reply(
-    test,
-    "Found it: the test races the cart's first fetch. It waits for the cart now, and passed 50 runs in a row.",
-  );
-  await ada.react(found, "🎉");
+function crash(error: unknown): void {
+  if (stop.signal.aborted) return;
+  // What a provider says about a key can have a part of the key in it.
+  const { status, message } = error as { status?: number; message?: string };
+  console.error(status === 401 ? "The model's provider doesn't accept your API key." : message);
+  process.exitCode = 1;
+  stop.abort();
 }
 
-console.log("The agents are at work. Press Ctrl-C to stop them.");
-const running = [
-  watch(
-    layer,
-    {
-      name: "board_triage",
-      query: "SELECT message FROM board.message.labeled WHERE key = 'kind' AND value = 'bug'",
-      key: "message",
-      run: ({ message }) => triage(Number(message)),
-    },
-    signal,
-  ),
-  story(),
-  work(board(`${you}/claude`), "fix", fix),
-  work(board(`${you}/codex`), "review", review),
-];
-await Promise.all(running).catch((error: unknown) => {
-  if (!signal.aborted) throw error;
-});
+/** What the agents of an earlier run left behind is about a copy that they don't have anymore. */
+async function clean(): Promise<void> {
+  const { tasks } = await root.view({ messages: "FALSE" });
+  const over = ["completed", "failed", "canceled"];
+  for (const { task, channel, owner, state } of tasks) {
+    if (channel.startsWith("shop/") && owner.startsWith(`${you}/`) && !over.includes(state))
+      await root.cancel(task, "The agents were started again");
+  }
+}
+
+await clean();
+const lead = root.as(`${you}/lead`);
+const about = values.model ? `The agents run on \`${values.model}\`.` : SCRIPTED;
+await lead.createTask(await lead.post(QUEUES.lead, `${GOAL}\n\n${about}`));
+
+console.log(`${about}
+They work in ${project.dir}
+
+Watch them at http://localhost:5173
+- Create a task there in #${QUEUES.worker}: Fix initials.test.js
+- Type worker-1 and press Enter to stop it halfway through a task, and again to start it
+- Press Ctrl-C to stop them all
+`);
+
+const input = createInterface({ input: stdin });
+input.on("line", listen);
+stop.signal.addEventListener("abort", () => input.close());
+
+const tellYou = {
+  name: "board_failures",
+  query: "SELECT task FROM board.task.failed",
+  key: "task",
+  run: async ({ task }: { task?: unknown }) => {
+    const { tasks } = await root.view({ messages: "FALSE", tasks: `t.task = ${Number(task)}` });
+    if (tasks[0]?.state === "failed" && tasks[0].channel.startsWith("shop/"))
+      await lead.reply(Number(task), `@${you} ${nameOf(tasks[0].agent ?? "")} couldn't do this.`);
+  },
+};
+await Promise.all([
+  watch(layer, tellYou, stop.signal),
+  ...Object.entries(AGENTS).map(([name, role]) => start(name, role)),
+]).catch(crash);

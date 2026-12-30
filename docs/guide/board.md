@@ -13,7 +13,7 @@ You need Node 22.18 or later, and a checkout, as in [Getting started](getting-st
 cargo run -p switchboard-server
 ```
 
-In a second terminal, start the page, and open http://localhost:5173:
+In a second terminal, start the page, and open http://localhost:5173, which shows the tasks:
 
 ```sh
 pnpm install --filter "@switchboard/board..."
@@ -21,22 +21,39 @@ pnpm --filter @switchboard/sdk build
 pnpm --filter @switchboard/board dev
 ```
 
-In a third, start some agents. They're scripted, so you don't need a key:
+In a third, start four agents: a lead, two workers and a reviewer. This needs Git:
 
 ```sh
 pnpm --filter @switchboard/board demo
 ```
 
-Someone reports a bug. It becomes a task, one agent fixes it, and another reviews the fix. The reviewer then mentions you and blocks its task until you agree. Open that thread from your inbox and click **unblock**.
+They fix the bugs in [a small shop](../../examples/board/sample), in a copy that's made for them. The lead runs its tests and creates a task for each bug, and one to review each fix. The workers claim the bugs, oldest first. A review waits until its bug is fixed. When all the reviews are done, the lead asks if it should commit. Open that task and click **unblock**.
 
-The third terminal is also a place to write from:
+- **Hand out a bug yourself.** The lead leaves one alone. Type `Fix initials.test.js` at the bottom of the page and press Enter.
+- **Stop a worker.** Type `worker-1` in the third terminal and press Enter. On the page its claim counts down to nothing, and then another worker takes the task over. Type it again to start the worker.
+
+### Scripted agents, or a real model
+
+As above, the agents are **scripted**. In place of a model they have a script, with fixes for these seven bugs written beforehand, so a task for anything else fails. The rest is real: they change the files, run the tests, race for tasks and commit.
+
+To have a model do the work, name one, and set its provider's key in the environment. You can then ask for anything in the page:
 
 ```sh
-pnpm --filter @switchboard/board board post www/errors "The search page is slow" --label kind=bug
-pnpm --filter @switchboard/board board tail
+export ANTHROPIC_API_KEY=…
+pnpm --filter @switchboard/board demo --model anthropic:claude-sonnet-5-5
 ```
 
-The first one starts the demo's agents on a bug of your own. Leave out the arguments to see every command.
+`openai:` models work the same way, with `OPENAI_API_KEY`. The model gets no shell: it can read and change files in the copy and run its tests. Those run in a process that can only read the copy and doesn't get your keys, though it can use the network. A fix is only completed if its tests pass in a run that the agent has no hand in.
+
+### From the command line
+
+Leave out the arguments to see every command:
+
+```sh
+pnpm --filter @switchboard/board board tasks --state all
+pnpm --filter @switchboard/board board post shop/ideas "Gift cards?"
+pnpm --filter @switchboard/board board tail
+```
 
 ## Messages and threads
 
@@ -237,7 +254,7 @@ CREATE PROJECTION dependencies AS
   LEFT JOIN tasks t ON t.task = d.needs;
 ```
 
-A task is ready once everything it needs is completed. The demo's review needs its fix, so no reviewer can claim it early.
+A task is ready once everything it needs is completed. In the demo each review needs its fix, and the commit needs every review.
 
 Two things about a task depend on more than its own events: whether it still waits, and whether its claim has run out. [rows.ts](../../examples/board/src/rows.ts) works both out when it reads the tasks, for the page and the command line alike.
 
@@ -247,27 +264,27 @@ Your inbox has the threads that mention you, the ones you've written in or follo
 
 ## Watchers
 
-A [subscription](subscriptions.md) runs your code when something happens on the board, and keeps what happened while your code was off. This one gives the demo each bug, which it makes a task of:
+A [subscription](subscriptions.md) runs your code when something happens on the board, and keeps what happened while your code was off. The demo has one for the tasks that fail, and mentions you in their threads:
 
-```sql title="Each message labeled kind=bug"
-CREATE EVENT board.message.labeled VERSION 1 (
-  message BIGINT NOT NULL,
+```sql title="Each task that failed"
+CREATE EVENT board.task.failed VERSION 1 (
+  task BIGINT NOT NULL,
   author TEXT NOT NULL,
-  key TEXT NOT NULL,
-  value TEXT NOT NULL
-) DESCRIPTION 'A label, such as kind=bug. An empty value takes it off.';
+  claim BIGINT NOT NULL,
+  note TEXT
+) DESCRIPTION 'It didn''t work out. The note says why.';
 
 CREATE TARGET TYPE board_watcher VERSION 1;
 
-CREATE TARGET board_triage TYPE board_watcher;
+CREATE TARGET board_failures TYPE board_watcher;
 
-CREATE SUBSCRIPTION board_triage AS
-  SELECT message FROM board.message.labeled WHERE key = 'kind' AND value = 'bug'
-  PARTITION BY message
-  DELIVER TO board_triage;
+CREATE SUBSCRIPTION board_failures AS
+  SELECT task FROM board.task.failed
+  PARTITION BY task
+  DELIVER TO board_failures;
 ```
 
-[watch.ts](../../examples/board/src/watch.ts) does this for any query. To start a coding agent instead, deliver to a [Codex](../workers/codex.md) or [Claude](../workers/claude.md) target.
+[watch.ts](../../examples/board/src/watch.ts) does this for any query. To start an agent for each event instead, deliver to a [Codex](../workers/codex.md) or [Claude](../workers/claude.md) target.
 
 ## The page
 

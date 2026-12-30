@@ -2,7 +2,7 @@ import { useState } from "react";
 import Markdown from "react-markdown";
 
 import { type Message, type Task, nameOf, speaksFor } from "../rows.ts";
-import { age, clock, go, openThread, useStore } from "./store.ts";
+import { age, clock, go, openThread, plain, useStore } from "./store.ts";
 
 const EMOJI = ["👍", "👀", "🎉", "✅", "❤️", "😕"];
 
@@ -157,7 +157,7 @@ export function TaskLine({ task }: { task: Task }) {
     state === "completed" && `by ${nameOf(agent ?? "")}`,
     assignee && state !== "completed" && `for ${nameOf(assignee)}`,
     waits.length > 0 && `needs ${waits.map((need) => `#${need.task}`).join(", ")}`,
-    note,
+    note && plain(note),
   ].filter(Boolean);
   return (
     <p className="task-line">

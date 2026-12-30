@@ -120,7 +120,7 @@ export function usePlace(): Place {
     const thread = Number(searchParams.get("thread")) || undefined;
     const channel = pathname.startsWith("/c/") ? pathname.slice(3) : "";
     if (channel) return { view: "channel", channel, thread };
-    const view = pathname === "/activity" || pathname === "/tasks" ? pathname.slice(1) : "inbox";
+    const view = pathname === "/activity" || pathname === "/inbox" ? pathname.slice(1) : "tasks";
     return { view: view as Place["view"], channel, thread };
   }, [href]);
 }
@@ -150,4 +150,9 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 export function clock(time: string | null, now: number): string {
   const left = Math.max(0, Math.ceil((Date.parse(time ?? "") - now) / 1000));
   return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
+
+/** A message's first line, without its Markdown. */
+export function plain(text: string): string {
+  return (text.trim().split("\n")[0] ?? "").replaceAll(/[`*_]/g, "");
 }

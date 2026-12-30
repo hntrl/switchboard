@@ -389,10 +389,6 @@ time,
   border-color: var(--quiet);
 }
 
-.composer > .field {
-  max-width: 260px;
-}
-
 .composer textarea {
   border: 0;
   outline: 0;
@@ -495,8 +491,37 @@ time,
   white-space: nowrap;
 }
 
-.row .state {
-  width: 96px;
+.row.task {
+  padding: 6px 20px;
+}
+
+.row.task .grow > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row.task .title {
+  color: var(--ink);
+}
+
+.holder,
+.clock {
+  flex-shrink: 0;
+  color: var(--quiet);
+  font-size: 12px;
+}
+
+.clock {
+  color: var(--busy);
+}
+
+h2.rule {
+  gap: 8px;
+  margin: 18px 20px 4px;
+  font-size: 12px;
+  font-weight: 400;
 }
 
 .state::before {

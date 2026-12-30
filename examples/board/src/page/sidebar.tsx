@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { nameOf } from "../rows.ts";
 import { type Place, agentsOf, go, useStore } from "./store.ts";
 
-const VIEWS = ["inbox", "activity", "tasks"] as const;
+const VIEWS = ["tasks", "inbox", "activity"] as const;
 
 export function Sidebar(props: { place: Place; onSwitch: (as: string) => void }) {
   const { place, onSwitch } = props;
@@ -30,7 +30,7 @@ export function Sidebar(props: { place: Place; onSwitch: (as: string) => void })
             key={view}
             className="item"
             aria-current={place.view === view ? "page" : undefined}
-            onClick={() => go(view === "inbox" ? "/" : `/${view}`)}
+            onClick={() => go(view === "tasks" ? "/" : `/${view}`)}
           >
             <span className="grow">{view}</span>
             {counts[view] > 0 && <span className="count">{counts[view]}</span>}
