@@ -406,6 +406,10 @@ impl Catalog {
         let texts = |texts: &mut dyn Iterator<Item = &String>| {
             Const::Array(texts.map(|item| text(item)).collect())
         };
+        let sources = |query: &ast::Select| {
+            let sources = query.sources();
+            Const::Array(sources.map(|s| Const::Text(s.to_string())).collect())
+        };
         match view {
             View::McpServers | View::Keys => Vec::new(),
             View::Events => {
@@ -425,6 +429,7 @@ impl Catalog {
                         text(&projection.name),
                         Const::Int(projection.version.into()),
                         Const::Text(projection.query.to_string()),
+                        sources(&projection.query),
                     ]
                 };
                 self.projections.values().map(row).collect()
@@ -468,6 +473,7 @@ impl Catalog {
                     vec![
                         text(&subscription.name),
                         Const::Text(subscription.query.to_string()),
+                        sources(&subscription.query),
                         texts(&mut subscription.partition_by.iter()),
                         quiet.map_or(Const::Null, |seconds| Const::Interval(seconds.into())),
                         Const::Int(subscription.max_attempts.into()),

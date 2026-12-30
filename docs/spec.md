@@ -613,10 +613,12 @@ CREATE EVENT system.query.failed VERSION 1 (
 
 | view | one row per | adds |
 | --- | --- | --- |
-| `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `origin` and `origin_key`, and `system.targets` has `workers_online` and `backlog` |
-| `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. While it's rebuilding, `position` is that of the rows it's read from |
+| `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `sources`, `origin` and `origin_key`, and `system.targets` has `workers_online` and `backlog` |
+| `system.projections` | projection | `sources, position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. While it's rebuilding, `position` is that of the rows it's read from |
 | `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap` |
 | `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, retry_at, status` (`idle`, `leased`, `parked`) |
+
+`sources` is what a query reads, both sides of a `JOIN` included, each written as in the query: `github.push`, `github.push@1`, `github.*`, `log`, `CRON(…)`, or a projection's name, which has no dot in it.
 
 `position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `retry_at` is when that's tried again, and NULL if the key isn't waiting to. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.
 

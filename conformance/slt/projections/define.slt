@@ -56,6 +56,13 @@ SELECT * FROM open_prs WITH (MIN_POSITION = 10)
 api 7 NULL [5]
 web 2 high [6,10]
 
+# A name without a dot is a projection's.
+query TT
+SELECT name, sources FROM system.projections
+----
+open_prs ["prs","agent.t.triaged"]
+prs ["pr.*"]
+
 query TI
 SELECT repo, count(*) AS n FROM prs GROUP BY repo ORDER BY count(*) DESC
 ----

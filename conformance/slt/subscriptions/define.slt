@@ -46,10 +46,10 @@ statement error `prompt` is TEXT, and `number` is INT
 CREATE SUBSCRIPTION titles AS SELECT * FROM job.queued
   PARTITION BY repo DELIVER TO fixer WITH (prompt = number)
 
-query TTTTTTTTTTTTT
+query TTTTTTTTTTTTTT
 SHOW SUBSCRIPTIONS
 ----
-fix SELECT * FROM job.queued WHERE number > 1 ["repo"] 00:00:05 5 00:00:01 00:01:00 fixer {"prompt":"go"} {} NULL NULL
+fix SELECT * FROM job.queued WHERE number > 1 ["job.queued"] ["repo"] 00:00:05 5 00:00:01 00:01:00 fixer {"prompt":"go"} {} NULL NULL
 
 query TT
 SELECT _event, data FROM log WHERE _position > 1
@@ -103,10 +103,38 @@ CREATE SUBSCRIPTION morning AS
   SELECT * FROM CRON('0  9 * * 1-5', 'america/los_angeles')
   DELIVER TO fixer WITH (prompt = 'go')
 
-query T
-SELECT query FROM system.subscriptions WHERE name = 'morning'
+query TT
+SELECT query, sources FROM system.subscriptions WHERE name = 'morning'
 ----
-SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles')
+SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles') ["CRON('0 9 * * 1-5', 'America/Los_Angeles')"]
+
+# What a query reads is written as in the query.
+statement ok
+CREATE EVENT "Job"."Late one" VERSION 1 (repo TEXT, number INT)
+
+statement ok
+CREATE SUBSCRIPTION several AS SELECT * FROM job.*, job.queued@1, "Job"."Late one"
+  DELIVER TO fixer WITH (prompt = 'go')
+
+statement ok
+CREATE SUBSCRIPTION everything AS SELECT * FROM log DELIVER TO fixer WITH (prompt = 'go')
+
+query TT
+SELECT name, sources FROM system.subscriptions WHERE name IN ('several', 'everything')
+----
+everything ["log"]
+several ["job.*","job.queued@1","\"Job\".\"Late one\""]
+
+query T
+SELECT name FROM system.subscriptions WHERE 'job.*' = ANY(sources)
+----
+several
+
+statement ok
+DROP SUBSCRIPTION several
+
+statement ok
+DROP SUBSCRIPTION everything
 
 statement error 2:22: `25` isn't valid as the hour
 ALTER SUBSCRIPTION morning AS

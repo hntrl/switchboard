@@ -77,7 +77,7 @@ One row for each event type of each attached server.
 
 | column | |
 | --- | --- |
-| `name`, `query`, `partition_by`, `coalesce_after`, `max_attempts`, `retry_after`, `retry_up_to`, `deliver_to`, `options`, `option_columns` | its definition. `option_columns` has the options that come from the event, each with its column. For those, `options` shows the default |
+| `name`, `query`, [`sources`](#sources), `partition_by`, `coalesce_after`, `max_attempts`, `retry_after`, `retry_up_to`, `deliver_to`, `options`, `option_columns` | its definition. `option_columns` has the options that come from the event, each with its column. For those, `options` shows the default |
 | `origin`, `origin_key` | the subscription and key it belongs to, if it was made with `DELIVER TO CURRENT` |
 
 ### system.keys
@@ -98,10 +98,26 @@ One row for each key of each subscription.
 
 | column | |
 | --- | --- |
-| `name`, `version`, `query` | its definition |
+| `name`, `version`, `query`, [`sources`](#sources) | its definition |
 | `status` | `running`, `rebuilding` or `stopped` |
 | `position`, `lag` | how far it has read, and how many positions are left. While it's rebuilding, `position` is that of the rows you get |
 | `error` | why it stopped |
+
+### Sources
+
+`sources` in `system.subscriptions` and `system.projections` is a `TEXT[]` of what the query reads, each written as in the query. A join has both of its sides.
+
+| source | is |
+| --- | --- |
+| `github.push`, `github.push@1` | an event type. Its name always has a dot in it |
+| `github.*` | every event type under that name |
+| `log` | every event |
+| `CRON('0 9 * * *', 'UTC')` | a [schedule](sql/subscriptions.md#cron) |
+| `open_prs` | a projection. Its name never has a dot in it |
+
+```sql title="What reads the whole log?"
+SELECT name, query FROM system.subscriptions WHERE 'log' = ANY(sources);
+```
 
 ## Events
 

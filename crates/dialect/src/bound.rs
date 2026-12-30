@@ -204,6 +204,7 @@ impl View {
                 ("name", Type::Text),
                 ("version", Type::Int),
                 ("query", Type::Text),
+                ("sources", TEXTS),
                 ("position", Type::BigInt),
                 ("lag", Type::BigInt),
                 ("status", Type::Text),
@@ -225,6 +226,7 @@ impl View {
             Self::Subscriptions => &[
                 ("name", Type::Text),
                 ("query", Type::Text),
+                ("sources", TEXTS),
                 ("partition_by", TEXTS),
                 ("coalesce_after", Type::Interval),
                 ("max_attempts", Type::Int),

@@ -218,6 +218,8 @@ SELECT branch, _sources FROM branches AS OF POSITION 1;
 - `ON` takes only `a.x = b.x AND …`. Use `LEFT JOIN` to keep rows that match nothing.
 - `GROUP BY` in a projection reads events, not another projection. `ORDER BY` and `LIMIT` go in
   the `SELECT` that reads it.
+- `sources` in `system.projections` and `system.subscriptions` lists what each one reads. A name
+  with no dot in it is a projection, apart from `log`.
 - `SHOW PROJECTIONS` says how far each one is. One that's `stopped` has the reason in `error`:
   fix the query with `ALTER PROJECTION x AS SELECT …`.
 
