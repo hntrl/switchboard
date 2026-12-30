@@ -12,11 +12,11 @@ const USAGE: &str = "usage: cargo xtask <command>
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files
   sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents,
-                         task-queue
+                         board
   site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
 
-/// The suites that aren't Rust. `codex`, `pi`, `live-agents` and `task-queue` build on `ts`, and
+/// The suites that aren't Rust. `codex`, `pi`, `live-agents` and `board` build on `ts`, and
 /// `claude` on `ts` and `codex`.
 const SDKS: &[&str] = &[
     "ts",
@@ -26,7 +26,7 @@ const SDKS: &[&str] = &[
     "claude",
     "pi",
     "live-agents",
-    "task-queue",
+    "board",
 ];
 
 fn main() -> Result<()> {
@@ -118,7 +118,7 @@ fn sdks(names: &[&str]) -> Result<()> {
                 typescript(&root, example, "@switchboard/live-agents")?;
                 python(&root, example, example)?;
             }
-            "task-queue" => typescript(&root, "examples/task-queue", "@switchboard/task-queue")?,
+            "board" => typescript(&root, "examples/board", "@switchboard/board")?,
             _ => bail!("there's no suite `{name}`\n\n{USAGE}"),
         }
     }

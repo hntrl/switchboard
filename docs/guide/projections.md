@@ -61,7 +61,7 @@ for await (const [row] of layer.live(open)) {
 
 The server answers a page only if you [allow its origin](running-the-server.md#let-a-web-page-read-it). There's no login, so any page on that origin can read everything in the log. Don't do this on the public internet.
 
-[Live agent cards](live-agent-cards.md) and the [task queue](task-queue.md) are whole pages built this way.
+[Live agent cards](live-agent-cards.md) and the [message board](board.md) are whole pages built this way.
 
 ## Go back in time
 

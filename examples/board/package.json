@@ -1,6 +1,6 @@
 {
-  "name": "@switchboard/task-queue",
-  "description": "A task queue that agents claim from, and a page that shows who has what",
+  "name": "@switchboard/board",
+  "description": "A message board that people and agents share, with a page and a command line",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,16 +8,22 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "dev": "vite --port 5173 --strictPort",
-    "agents": "node src/agents.ts",
+    "board": "node src/cli.ts",
+    "demo": "node src/demo.ts",
+    "dev": "vite",
     "test": "tsc && node --test tests/*.test.ts"
   },
   "dependencies": {
     "@switchboard/sdk": "workspace:*",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
     "typescript": "^5.9.0",
     "vite": "^8.4.6"
   }
