@@ -1,0 +1,302 @@
+---
+/**
+ * The art in the hero: Switchboard's layers. An event lands in the log, a subscription hands it to an agent,
+ * and the agent is orange while it works. The event goes past the projections, because an agent doesn't
+ * wait for them. It's a still image without JavaScript, or with reduced motion.
+ */
+
+/** Half of how wide and how deep a layer is, its thickness, and how far it is from the next, in pixels. */
+const [WIDE, DEEP, THICK, APART] = [198, 102, 13, 112];
+/** The middle of the top layer. The labels are to the left of it. */
+const [LEFT, TOP] = [348, DEEP + 2];
+/** How far out an event goes up, and how far apart events are in the log. */
+const [OUT, STEP] = [0.84, 0.28];
+
+const height = TOP + 3 * APART + DEEP + THICK + 2;
+
+/** A place on a layer, counted from the top. `right` and `front` go along its edges, from -1 to 1. */
+function place(layer: number, right: number, front: number) {
+  const x = LEFT + ((right - front) * WIDE) / 2;
+  const y = TOP + layer * APART + ((right + front) * DEEP) / 2;
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+const layers = [
+  { name: "Agents", size: 1, color: "#f9fbfe" },
+  { name: "Subscriptions", size: 1, color: "#cfdeff" },
+  { name: "Projections", size: 0.7, color: "#f9fbfe" },
+  { name: "Event log", size: 1, color: "#f9fbfe" },
+].map(({ name, size, color }, index) => {
+  const back = place(index, -size, -size);
+  const right = place(index, size, -size);
+  const front = place(index, size, size);
+  const left = place(index, -size, size);
+  const side = (from: typeof left, to: typeof left) =>
+    `M${from.x} ${from.y}L${to.x} ${to.y}v${THICK}L${from.x} ${from.y + THICK}Z`;
+  return {
+    name,
+    y: left.y,
+    paths: [
+      { fill: "#bac7db", d: side(left, front) },
+      { fill: "#a0b0c9", d: side(front, right) },
+      {
+        fill: color,
+        d: `M${back.x} ${back.y}L${right.x} ${right.y}L${front.x} ${front.y}L${left.x} ${left.y}Z`,
+      },
+    ],
+  };
+});
+
+type Place = ReturnType<typeof place>;
+
+/** Where an event is in the log, when its subscription has it, and when it gets to the agents. */
+const landed = place(3, OUT, -OUT);
+const queued = place(1, OUT, -OUT);
+const handed = place(0, OUT, -OUT);
+
+/** The events in the log, the newest first. Each has come from the place before it. */
+const events = Array.from({ length: 6 }, (_, index) => {
+  const before = place(3, OUT, (index - 1) * STEP - OUT);
+  const now = place(3, OUT, index * STEP - OUT);
+  const opacity = (step: number) => (step < 0 ? 0 : 1 - step / 6);
+  const style = `${move(now, before)}; --before: ${opacity(index - 1)}; --opacity: ${opacity(index)}`;
+  return { ...now, style };
+});
+
+/** The first three take turns to start. The last would have an event go across another. */
+const agents = [
+  place(0, 0.42, 0.42),
+  place(0, -0.42, -0.42),
+  place(0, 0.42, -0.42),
+  place(0, -0.42, 0.42),
+];
+const TURNS = 3;
+
+function move(from: Place, to: Place) {
+  return `--x: ${to.x - from.x}px; --y: ${to.y - from.y}px`;
+}
+---
+
+<svg
+  viewBox={`0 0 ${LEFT + WIDE + 2} ${height}`}
+  role="img"
+  aria-label="Switchboard's layers: an event log, with projections, subscriptions and agents above it. An event lands in the log, and a subscription hands it to an agent."
+  class="stack"
+>
+  {layers.toReversed().map(({ name, y, paths }) => (
+    <>
+      {paths.map((path) => (
+        <path {...path} />
+      ))}
+      <text {y} dominant-baseline="central">
+        {name}
+      </text>
+      {name === "Event log" && (
+        <>
+          <line x1={landed.x} y1={landed.y} x2={queued.x} y2={queued.y} />
+          {events.map(({ x, y, style }) => (
+            <circle class="logged" cx={x} cy={y} r="6" {style} />
+          ))}
+          <circle
+            class="queued"
+            cx={landed.x}
+            cy={landed.y}
+            r="6"
+            opacity="0"
+            style={move(landed, queued)}
+          />
+        </>
+      )}
+      {name === "Subscriptions" && (
+        <>
+          <line x1={queued.x} y1={queued.y} x2={handed.x} y2={handed.y} />
+          <circle
+            class="handed"
+            cx={queued.x}
+            cy={queued.y}
+            r="6"
+            opacity="0"
+            style={move(queued, handed)}
+          />
+        </>
+      )}
+      {name === "Agents" && (
+        <>
+          {agents.map(({ x, y }, turn) => (
+            <circle
+              class:list={["agent", turn < TURNS && "takes-turns", turn === 0 && "working"]}
+              cx={x}
+              cy={y}
+              r="14"
+              style={`--turn: ${turn}`}
+            />
+          ))}
+          {agents.slice(0, TURNS).map((agent, turn) => (
+            <circle
+              class="taken"
+              cx={handed.x}
+              cy={handed.y}
+              r="6"
+              opacity="0"
+              style={`${move(handed, agent)}; --turn: ${turn}`}
+            />
+          ))}
+        </>
+      )}
+    </>
+  ))}
+</svg>
+
+<style>
+  .stack {
+    --navy: #1c2f66;
+    width: 100%;
+    font-size: 22px;
+    font-weight: 500;
+    fill: var(--color-ink);
+
+    @media (width >= 64rem) {
+      font-size: 19px;
+    }
+    path {
+      stroke: var(--navy);
+      stroke-width: 1.25;
+      stroke-linejoin: round;
+    }
+    line {
+      stroke: var(--navy);
+      stroke-width: 2.25;
+      stroke-linecap: round;
+      stroke-dasharray: 0 7;
+    }
+    circle {
+      fill: #1257ff;
+    }
+    .logged {
+      opacity: var(--opacity);
+    }
+    .agent {
+      fill: var(--navy);
+    }
+    /* In the still image, the first agent is at work. */
+    .working {
+      fill: var(--color-orange);
+    }
+  }
+
+  /* The script adds `data-motion`. An event takes 6s, and starts one agent of the three. */
+  @media (prefers-reduced-motion: no-preference) {
+    .stack[data-motion] {
+      /* It starts from the still image. */
+      --start: -4.8s;
+
+      .logged {
+        animation: log 6s var(--start) infinite;
+      }
+      .queued {
+        animation: queue 6s var(--start) infinite;
+      }
+      .handed {
+        animation: hand 6s var(--start) infinite;
+      }
+      .taken {
+        animation: take 18s calc(var(--start) + var(--turn) * 6s) infinite;
+      }
+      .takes-turns {
+        animation: work 18s calc(var(--start) + var(--turn) * 6s) infinite backwards;
+      }
+    }
+    .stack[data-motion="paused"] circle {
+      animation-play-state: paused !important;
+    }
+  }
+
+  @keyframes log {
+    from {
+      transform: translate(var(--x), var(--y));
+      opacity: var(--before);
+    }
+    12%,
+    to {
+      transform: none;
+      opacity: var(--opacity);
+    }
+  }
+  @keyframes queue {
+    0%,
+    16% {
+      transform: none;
+      opacity: 0;
+    }
+    16.1% {
+      transform: none;
+      opacity: 1;
+      animation-timing-function: ease-in-out;
+    }
+    34%,
+    to {
+      transform: translate(var(--x), var(--y));
+      opacity: 1;
+    }
+  }
+  @keyframes hand {
+    0%,
+    34% {
+      transform: none;
+      opacity: 0;
+    }
+    37%,
+    41% {
+      transform: none;
+      opacity: 1;
+      animation-timing-function: ease-in-out;
+    }
+    54%,
+    to {
+      transform: translate(var(--x), var(--y));
+      opacity: 1;
+    }
+  }
+  @keyframes take {
+    0%,
+    18% {
+      transform: none;
+      opacity: 0;
+    }
+    19% {
+      transform: none;
+      opacity: 1;
+      animation-timing-function: ease-in-out;
+    }
+    24% {
+      transform: translate(var(--x), var(--y));
+      opacity: 1;
+    }
+    25%,
+    to {
+      transform: translate(var(--x), var(--y));
+      opacity: 0;
+    }
+  }
+  @keyframes work {
+    0%,
+    24%,
+    54%,
+    to {
+      fill: var(--navy);
+    }
+    25.5%,
+    52% {
+      fill: var(--color-orange);
+    }
+  }
+</style>
+
+<script>
+  /** It stops while it's out of view. */
+  const observer = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries)
+      (target as SVGElement).dataset["motion"] = isIntersecting ? "running" : "paused";
+  });
+  for (const stack of document.querySelectorAll(".stack")) observer.observe(stack);
+</script>

@@ -1,8 +1,8 @@
 ---
 import CopyPrompt from "../components/CopyPrompt.astro";
-import Ensemble from "../components/Ensemble.astro";
 import Examples from "../components/Examples.astro";
 import Features from "../components/Features.astro";
+import Stack from "../components/Stack.astro";
 import Base from "../layouts/Base.astro";
 import { GITHUB, pageUrl, siteUrl } from "../lib/links.ts";
 
@@ -34,8 +34,8 @@ const links = [
           <CopyPrompt />
         </div>
       </div>
-      <div class="flex-none max-md:self-center">
-        <Ensemble />
+      <div class="w-full max-md:mx-auto max-md:max-w-[34rem] md:w-1/2">
+        <Stack />
       </div>
     </section>
     <section class="band">
