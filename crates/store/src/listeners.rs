@@ -254,7 +254,7 @@ impl Store {
                         occurred_at: arrival.occurred_at,
                         in_response_to: &[],
                     };
-                    writer.try_append(event).await
+                    writer.try_append_as(&caller, event).await
                 }
                 Err(problem) => Err(problem.into()),
             };

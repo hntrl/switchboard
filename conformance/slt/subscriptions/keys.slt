@@ -82,14 +82,14 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'casts'
 ----
 a 2 idle
 
-query TTTTTT
-SELECT subscription, position, event, key, error, _appended_by FROM system.query.failed
+query TTTTTTTT
+SELECT kind, name, code, position, event, key, error, _appended_by FROM system.error
 ----
-casts 18 job.queued NULL invalid input syntax for type integer: "many" switchboard
+subscription casts query_failed 18 job.queued NULL invalid input syntax for type integer: "many" switchboard
 
 # Its events aren't read again.
 query T
-SELECT _position FROM system.query.failed
+SELECT _position FROM system.error
 ----
 20
 
@@ -99,7 +99,7 @@ ALTER SUBSCRIPTION casts AS SELECT * FROM job.queued WHERE 1 / (note::INT - 1) >
   PARTITION BY repo DELIVER TO pool
 
 query TTT
-SELECT position, key, error FROM system.query.failed WHERE position <> 18
+SELECT position, key, error FROM system.error WHERE position <> 18
 ----
 17 a division by zero
 
@@ -113,7 +113,7 @@ DROP SUBSCRIPTION casts
 
 # One that reads these events can fail on them too. That's skipped without another.
 statement ok
-CREATE SUBSCRIPTION watch AS SELECT * FROM log WHERE (data ->> 'subscription')::INT > 0
+CREATE SUBSCRIPTION watch AS SELECT * FROM log WHERE (data ->> 'code')::INT > 0
   FROM POSITION 0 DELIVER TO pool
 
 query T
@@ -124,7 +124,7 @@ statement count 1
 INSERT INTO job.queued (repo) VALUES ('d')
 
 query TT
-SELECT subscription, count(*) AS n FROM system.query.failed GROUP BY subscription
+SELECT name, count(*) AS n FROM system.error GROUP BY name
 ----
 casts 2
 
@@ -140,7 +140,29 @@ SELECT key FROM system.keys WHERE subscription = 'never'
 ----
 
 query TT
-SELECT event, error FROM system.query.failed WHERE subscription = 'never'
+SELECT event, error FROM system.error WHERE name = 'never'
 ----
 job.queued division by zero
 job.queued division by zero
+
+# One that reads only the errors, and fails on each, doesn't add any.
+statement ok
+CREATE SUBSCRIPTION errors AS SELECT * FROM system.error WHERE error::INT > 0
+  FROM POSITION 0 DELIVER TO pool
+
+query T
+SELECT key FROM system.keys WHERE subscription = 'errors'
+----
+
+statement count 1
+INSERT INTO job.queued (repo) VALUES ('f')
+
+query T
+SELECT key FROM system.keys WHERE subscription = 'errors'
+----
+
+query TT
+SELECT name, count(*) AS n FROM system.error GROUP BY name ORDER BY name
+----
+casts 2
+never 3

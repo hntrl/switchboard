@@ -490,12 +490,12 @@ async fn check_failed(world: &World, events: &[Value]) -> Result<(), String> {
             expected.push((position(event), subscription, key.to_string()));
         }
     }
-    let failed = world.rows("SELECT * FROM system.query.failed").await;
+    let failed = world.rows("SELECT * FROM system.error").await;
     let mut actual: Vec<_> = failed
         .iter()
         .map(|failed| {
             let at = failed["position"].as_i64().expect("a position");
-            let name = failed["subscription"].as_str().expect("a name");
+            let name = failed["name"].as_str().expect("a name");
             (at, name, failed["key"].to_string())
         })
         .collect();

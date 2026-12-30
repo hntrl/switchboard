@@ -90,11 +90,16 @@ impl<'a> Writer<'a> {
 
     /// The event this caller already appended as `id`.
     pub async fn existing(&self, id: &str) -> Result<Option<Appended>> {
+        self.existing_as(self.caller, id).await
+    }
+
+    /// [`Self::existing`], for someone else.
+    pub async fn existing_as(&self, caller: &str, id: &str) -> Result<Option<Appended>> {
         let row = self
             .tx
             .query_opt(
                 "SELECT position FROM events WHERE appended_by = $1 AND id = $2",
-                &[&self.caller, &id],
+                &[&caller, &id],
             )
             .await?;
         Ok(row.map(|row| Appended {
@@ -141,11 +146,11 @@ impl<'a> Writer<'a> {
         })
     }
 
-    /// [`Self::append`], undone by itself if Postgres refuses the event, so the transaction
+    /// [`Self::append_as`], undone by itself if Postgres refuses the event, so the transaction
     /// goes on.
-    pub async fn try_append(&mut self, event: NewEvent<'_>) -> Result<Appended> {
+    pub async fn try_append_as(&mut self, caller: &str, event: NewEvent<'_>) -> Result<Appended> {
         self.tx.batch_execute("SAVEPOINT append").await?;
-        let appended = self.append(event).await;
+        let appended = self.append_as(caller, event).await;
         let end = match &appended {
             Ok(_) => "RELEASE SAVEPOINT append",
             Err(Error::Rejected(_)) => "ROLLBACK TO SAVEPOINT append; RELEASE SAVEPOINT append",

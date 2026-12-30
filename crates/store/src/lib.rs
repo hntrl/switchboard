@@ -8,6 +8,7 @@ mod catalog;
 mod cron;
 mod error;
 pub mod events;
+mod failures;
 mod leases;
 mod listeners;
 mod live;

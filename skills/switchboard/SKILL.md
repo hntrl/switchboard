@@ -95,6 +95,9 @@ ORDER BY _position DESC
 LIMIT 20;
 ```
 
+What fails while Switchboard works by itself is a `system.error` event. To see what went wrong, or
+to subscribe to it: `SELECT kind, name, code, error FROM system.error`.
+
 `SHOW EVENTS` lists the event types, each with its columns in `definition`.
 
 To count or fold, use `GROUP BY` with `count`, `sum`, `min`, `max`, `latest_by_position`,
@@ -171,7 +174,7 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
 - `ALTER TARGET x OPTIONS (…)` changes only the options you name.
 - An event the query itself fails on, such as `body::INT` on other text, is skipped. So is one with
   NULL in a column that a `NOT NULL` option without a default uses. The others still go out, and
-  `system.query.failed` has its `position` and `error`.
+  `system.error` has its `position` and `error`.
 - A failed delivery is tried again after 1 second, then 2, 4 and so on, up to a minute. Change that
   with a clause such as `RETRY AFTER 10 SECONDS UP TO 5 MINUTES`; `RETRY AFTER 0 SECONDS` doesn't
   wait. `retry_at` in `system.keys` says when it's due.

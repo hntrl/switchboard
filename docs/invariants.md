@@ -70,6 +70,7 @@ All of these run inside `cargo xtask gate`.
 | A schedule has one tick for each time, and none from before a subscription reads it | the tick's id is its schedule, zone and time, and `Store::tick` checks it under the writer's lock; the conformance `cron` test, which sets the clock |
 | An MCP listener's cursor moves only in the transaction that appends what it read | `Store::receive` is the only code that moves it; the conformance `attach` test restarts listeners and servers |
 | An event from an MCP server that can't be stored is skipped, and the ones around it aren't | `Store::receive` stores each in a savepoint, and records the last it skipped with the cursor; the conformance `attach` and `webhook` tests |
+| What fails while the layer works by itself is a `system.error`, in the transaction of what it describes, and a failure on one of those isn't recorded | `failures::record` in the store is the one place that appends them; conformance `subscriptions/keys.slt` and the `attach` test. That a new failure uses it is a review-bar rule |
 | The compiled SQL does what the dialect says | the differential suite: generated statements on Postgres and on the reference interpreter |
 | A stored definition reads back as written | the printer's round-trip property, and a check before each one is stored |
 | A projection's rows are what its query gives over the log up to its position | the differential suite reads every projection after each statement and compares it with the reference interpreter, which works it out from the start |

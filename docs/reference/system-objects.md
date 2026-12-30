@@ -128,12 +128,38 @@ LIMIT 20;
 | `system.mcp_server.detached` | `name` |
 | `system.cron.ticked` | `schedule`, `time_zone`, `scheduled_at` |
 | `system.key.parked` | `subscription`, `key`, `positions`, `error`, `attempts` |
-| `system.query.failed` | `subscription`, `position`, `event`, `key`, `error` |
-
-`system.query.failed` means that a subscription skipped the event at `position`, of the type `event`, because its query [failed on it](sql/subscriptions.md#events-the-query-fails-on), or it had NULL for a `NOT NULL` option. `key` is NULL if the `WHERE` or `PARTITION BY` failed. If it fails on a `system.query.failed` event itself, that's skipped without another.
+| `system.error` | `kind`, `name`, `code`, `error`, `position`, `event`, `event_id`, `key`, `payload` |
 
 `system.cron.ticked` is a time that the schedule of [`FROM CRON(…)`](sql/subscriptions.md#cron) came up. There's one for each schedule, time zone and time, and only while a subscription uses the schedule. `scheduled_at` and `_occurred_at` are that time, and `_recorded_at` is when it was written.
 
-`_appended_by` is whoever ran the statement, except for `system.cron.ticked`, `system.key.parked` and `system.query.failed`, which are by `switchboard`.
+`_appended_by` is whoever ran the statement, except for `system.cron.ticked`, `system.key.parked` and `system.error`, which are by `switchboard`.
 
 There's no event for a delivery that worked, or for a key that was resumed. `system.keys` has the current state.
+
+### system.error
+
+What failed while Switchboard was working by itself. An error in a statement you run isn't here: you get that back.
+
+```sql title="What went wrong lately?"
+SELECT _recorded_at, kind, name, code, error
+FROM system.error
+ORDER BY _position DESC
+LIMIT 20;
+```
+
+| `kind` | `code` | what happened |
+| --- | --- | --- |
+| `subscription` | `query_failed` | the query [failed on an event](sql/subscriptions.md#events-the-query-fails-on), or a `NOT NULL` option got NULL from it, so it was skipped |
+
+| column | |
+| --- | --- |
+| `name` | the server or subscription |
+| `error` | the message |
+| `event` | the type of the event it failed on |
+| `position` | where that event is, if it's in the log |
+| `key` | its key, unless the `WHERE` or `PARTITION BY` failed |
+| `event_id`, `payload` | the sender's id for it and the whole message, if it isn't in the log |
+
+`payload` is NULL if it can't be stored either, and `error` says so.
+
+You can subscribe to these like any event. If your query fails on one, it's skipped without another, so that can't go on for ever.

@@ -378,11 +378,11 @@ SKIP EVENT call_notes '42' AT 1849302;    -- move past the poison event, then re
 
 A key keeps queueing events while it's parked. `SKIP EVENT` takes any event that's waiting out of the queue, unless the key is leased, and `RESUME KEY` needs a key that's parked.
 
-**A query that fails on an event skips it.** The `WHERE`, `PARTITION BY` or `SELECT` can fail on a value, such as a cast of text that isn't a number, and so can an `UPCAST` they need. Trying again wouldn't help, so `RETRY AFTER` and `MAX ATTEMPTS` don't apply: the layer inserts `system.query.failed` and moves past that event, in one transaction. Everything else still goes out, including the rest of a coalesced batch, and it isn't a failed attempt.
+**A query that fails on an event skips it.** The `WHERE`, `PARTITION BY` or `SELECT` can fail on a value, such as a cast of text that isn't a number, and so can an `UPCAST` they need. Trying again wouldn't help, so `RETRY AFTER` and `MAX ATTEMPTS` don't apply: the layer inserts a `system.error` with the code `query_failed` and moves past that event, in one transaction. Everything else still goes out, including the rest of a coalesced batch, and it isn't a failed attempt.
 
 - **A NULL that an option can't take** is treated the same way: when a `NOT NULL` option without a default gets its value from a column, and that's NULL in the event.
 - **It's recorded once** for each subscription and event. `key` is NULL if the `WHERE` or `PARTITION BY` failed, because the event has no key yet.
-- **A failure can't cause another.** When a query fails on a `system.query.failed` event, that event is skipped and nothing is inserted.
+- **A failure can't cause another.** When a query fails on a `system.error` event, that event is skipped and nothing is inserted.
 - **An `ALTER` applies the new query to events that are waiting.** One that it fails on is skipped the same way.
 
 Whether a key is parked right now is state, shown in `system.keys`. There is no "resumed" event.
@@ -605,12 +605,23 @@ CREATE EVENT system.key.parked VERSION 1 (
   subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL, error TEXT, attempts INT
 );
 
--- a subscription's query failed on the event at `position`, or a NOT NULL option got NULL from it,
--- so it was skipped
-CREATE EVENT system.query.failed VERSION 1 (
-  subscription TEXT NOT NULL, position BIGINT NOT NULL, event TEXT NOT NULL, key TEXT, error TEXT NOT NULL
+-- something failed while the layer was working by itself
+CREATE EVENT system.error VERSION 1 (
+  kind TEXT NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL, error TEXT NOT NULL,
+  position BIGINT, event TEXT, event_id TEXT, key TEXT, payload JSONB
 );
 ```
+
+**Every failure is a `system.error`.** `kind` and `name` say what failed, `code` is the sort of failure, for queries to go by, and `error` is the message, for people. The other columns are the event it failed on, as far as they apply: `position` if it's in the log, or `event_id` (the sender's id) and `payload` (the whole message) if it isn't.
+
+| `kind` | `code` | what happened |
+| --- | --- | --- |
+| `subscription` | `query_failed` | the query failed on an event, or a `NOT NULL` option got NULL from it, so it was skipped |
+
+- **It's in the transaction of what it describes,** such as the skip, so neither is there without the other.
+- **Recording never stops anything.** A payload that can't be stored is NULL, and `error` says so.
+- **A failure on a `system.error` isn't recorded,** because that could go on for ever.
+- **A statement that's refused isn't one.** Whoever ran it gets the error.
 
 | view | one row per | adds |
 | --- | --- | --- |

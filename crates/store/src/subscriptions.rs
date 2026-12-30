@@ -11,7 +11,6 @@ use std::collections::HashMap;
 
 use deadpool_postgres::{ClientWrapper, Transaction};
 use jiff::Timestamp;
-use serde_json::{Value, json};
 use switchboard_compiler as compiler;
 use switchboard_dialect::ast::{self, Source, Statement};
 use switchboard_dialect::bound::{self, View};
@@ -21,11 +20,9 @@ use switchboard_dialect::{Diagnostic, event_name};
 use crate::catalog::{self, Cache};
 use crate::error::{Error, Result};
 use crate::events::{NewEvent, Writer};
+use crate::failures::{self, Failure};
 use crate::statements::Outcome;
 use crate::{LAYER, Store};
-
-/// What's appended when a subscription's query fails on an event.
-const FAILED: &str = "system.query.failed";
 
 /// How many events are read in one transaction once the query has failed on one of them.
 const BATCH: i64 = 100;
@@ -398,32 +395,17 @@ pub(crate) async fn record_failure(
 ) -> Result<()> {
     let sql = "SELECT event FROM events WHERE position = $1";
     let event: String = writer.tx.query_one(sql, &[&position]).await?.get(0);
-    // A query over these can fail on this one too, and would never get to the end.
-    if event == FAILED {
-        return Ok(());
-    }
-    let data = json!({
-        "subscription": name,
-        "position": position,
-        "event": event,
-        "error": error,
-    });
-    let Value::Object(mut data) = data else {
-        unreachable!("built as an object above");
+    let failure = Failure {
+        kind: "subscription",
+        name,
+        code: "query_failed",
+        error,
+        position: Some(position),
+        event: Some(&event),
+        key,
+        ..Failure::default()
     };
-    if let Some(key) = key {
-        data.insert("key".to_owned(), key.into());
-    }
-    let event = NewEvent {
-        event: FAILED,
-        version: 1,
-        id: None,
-        data,
-        occurred_at: None,
-        in_response_to: &[],
-    };
-    writer.append_as(LAYER, event).await?;
-    Ok(())
+    failures::record(writer, None, failure).await
 }
 
 pub(crate) async fn subscription(
