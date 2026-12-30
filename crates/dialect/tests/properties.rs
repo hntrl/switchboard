@@ -360,6 +360,14 @@ fn source() -> impl Strategy<Value = Source> {
         Just(Source::Log),
         (event(), option::of(1..9u32)).prop_map(|(name, version)| Source::Event { name, version }),
         event().prop_map(Source::Prefix),
+        (
+            select(&["0 9 * * 1-5", "*/5 * 1,15 JAN SUN"][..]),
+            select(&["UTC", "America/Los_Angeles"][..])
+        )
+            .prop_map(|(schedule, time_zone)| Source::Cron(Cron {
+                schedule: schedule.into(),
+                time_zone: time_zone.into(),
+            })),
         // `log` in quotes is still the log.
         name()
             .prop_filter("a projection's name", |name| name.value != "log")

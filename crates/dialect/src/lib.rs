@@ -11,6 +11,7 @@ pub mod bind;
 pub mod bound;
 pub mod catalog;
 mod commas;
+mod cron;
 mod delivery;
 mod diagnostic;
 mod dialect;
@@ -21,6 +22,7 @@ mod print;
 mod projections;
 pub mod types;
 
+pub use cron::TICKED;
 pub use diagnostic::{Diagnostic, Location};
 pub use lower::is_name;
 pub use parse::{data_type, parse};

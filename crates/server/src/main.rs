@@ -101,6 +101,7 @@ async fn serve(
     println!("listening on http://{}/mcp", listener.local_addr()?);
     let store = Arc::new(store);
     tokio::spawn(switchboard_server::expire_leases(store.clone()));
+    tokio::spawn(switchboard_server::tick(store.clone()));
     tokio::spawn(switchboard_server::project(store.clone()));
     let listeners = Arc::new(Listeners::new(store, config));
     tokio::spawn(listeners.clone().run());

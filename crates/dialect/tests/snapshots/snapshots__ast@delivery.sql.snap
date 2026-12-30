@@ -488,4 +488,46 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
     DropTargetType {
         target_type: `codex`,
     },
+    CreateSubscription(
+        Subscription {
+            name: `morning`,
+            query: Select {
+                distinct: false,
+                items: [
+                    Wildcard,
+                ],
+                from: [
+                    Cron(
+                        Cron {
+                            schedule: `0 9 * * 1-5`,
+                            time_zone: `America/Los_Angeles`,
+                        },
+                    ),
+                ],
+                alias: None,
+                join: None,
+                as_of: None,
+                min_position: None,
+                session: None,
+                filter: None,
+                group_by: [],
+                having: None,
+                order_by: [],
+                limit: None,
+                offset: None,
+            },
+            partition_by: [],
+            coalesce_after: None,
+            max_attempts: 5,
+            retry: Retry {
+                after: 1,
+                up_to: 60,
+            },
+            deliver_to: Target(
+                `fixer`,
+            ),
+            options: [],
+            from_position: None,
+        },
+    ),
 ]

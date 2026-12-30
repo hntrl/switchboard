@@ -67,6 +67,10 @@ CREATE EVENT system.subscription.dropped VERSION 1 (
   name TEXT NOT NULL
 ) DESCRIPTION 'A subscription was dropped, with the positions of its keys.';
 
+CREATE EVENT system.cron.ticked VERSION 1 (
+  schedule TEXT NOT NULL, time_zone TEXT NOT NULL, scheduled_at TIMESTAMPTZ NOT NULL
+) DESCRIPTION 'The schedule of a subscription that reads `CRON(…)` came up. There is one for each schedule and time, however many subscriptions read it. `_occurred_at` is `scheduled_at`.';
+
 CREATE EVENT system.key.parked VERSION 1 (
   subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL,
   error TEXT, attempts INT

@@ -348,6 +348,17 @@ pub enum Source {
     Event { name: Name, version: Option<u32> },
     /// `github.*`; the name leaves out the `.*`.
     Prefix(Name),
+    /// `CRON('0 9 * * 1-5', 'America/Los_Angeles')`: a subscription's own ticks.
+    Cron(Cron),
+}
+
+/// A schedule that comes up. Two are equal if they're written the same, bar the spaces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cron {
+    /// Five fields with a space between them.
+    pub schedule: Name,
+    /// An IANA name.
+    pub time_zone: Name,
 }
 
 #[derive(Debug, Clone, PartialEq)]

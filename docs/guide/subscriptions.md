@@ -28,6 +28,21 @@ It covers what happens from now on. Add `FROM POSITION 0` to start from the begi
 
 `WITH` holds the options that the target's type asks for. `SHOW TARGET TYPES` lists them. An option is a constant, as here, or the name of a column of the event, which gives each delivery its own value.
 
+## Deliver at a set time
+
+To start an agent at a time instead of when something happens, read from `CRON`:
+
+```sql title="Every weekday at 9:00"
+CREATE SUBSCRIPTION morning_summary AS
+  SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles')
+  DELIVER TO support_agent
+  WITH (prompt = 'Summarize the threads that are still open.');
+```
+
+The schedule is minute, hour, day of month, month and day of week, as in cron. Without a time zone it's UTC. The delivery holds only the time it was for, so say in the prompt what the agent should look up.
+
+If the server was down at 9:00, the agent gets the last time it missed once it's back. [The reference](../reference/sql/subscriptions.md#cron) has the whole syntax, and what happens when clocks change.
+
 ## Choose the key
 
 `PARTITION BY` is the most important choice you make here. Each different value is a key, and each key has:

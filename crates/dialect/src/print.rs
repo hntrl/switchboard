@@ -374,6 +374,10 @@ impl Display for Source {
                 version: Some(version),
             } => write!(f, "{}@{version}", event_name(&name.value)),
             Self::Prefix(name) => write!(f, "{}.*", event_name(&name.value)),
+            Self::Cron(cron) => {
+                let (schedule, time_zone) = (&cron.schedule.value, &cron.time_zone.value);
+                write!(f, "CRON({}, {})", string(schedule), string(time_zone))
+            }
         }
     }
 }
