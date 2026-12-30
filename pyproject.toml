@@ -1,7 +1,8 @@
-# The Python workspace: its members share uv.lock, .venv and the tools below.
+# The Python workspace: its members share uv.lock, .venv and the tools below. It runs on the version
+# in .python-version, because Managed Deep Agents, which an example uses, needs that one or newer.
 
 [tool.uv.workspace]
-members = ["sdks/python", "workers/langgraph", "examples/live-agents"]
+members = ["sdks/python", "workers/langgraph", "examples/blank-agent", "examples/live-agents"]
 
 [dependency-groups]
 dev = ["mypy", "pytest>=9", "pytest-asyncio>=1", "ruff"]
@@ -16,6 +17,11 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.mypy]
 strict = true
+
+[[tool.mypy.overrides]]
+# mypy 2.5 crashes on it.
+module = "managed_deepagents.*"
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

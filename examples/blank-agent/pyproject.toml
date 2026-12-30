@@ -1,0 +1,31 @@
+[project]
+name = "switchboard-blank-agent"
+description = "An agent with a log and no instructions about what to do with it"
+version = "0.1.0"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+# What the deployed agent needs. `mda deploy` installs these.
+dependencies = [
+  "dulwich>=1.2",
+  "httpx>=0.28",
+  "langchain>=1.7",
+  "langchain-anthropic>=1.9",
+  "langsmith[sandbox]>=0.18",
+  "managed-deepagents==0.11.7",
+  "mcp>=2.4,<3",
+]
+
+[dependency-groups]
+# What the tests also need. stop.py and they use the Python SDK too, which `uv run --all-packages` has
+# from this repo. Naming it here would fail the deployment's install, since it isn't on PyPI.
+dev = [
+  "langgraph-sdk>=0.4",
+  "starlette>=1.6",
+  "uvicorn>=0.54",
+]
+
+[tool.mda]
+python-version = "3.13"
+
+[tool.ruff]
+extend = "../../pyproject.toml"
