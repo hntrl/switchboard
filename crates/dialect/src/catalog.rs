@@ -95,7 +95,7 @@ pub enum Change {
     /// The type with its new version last.
     Altered(Arc<EventType>),
     Dropped(Arc<EventType>),
-    /// The server as it now stands, whether it's new or was refreshed.
+    /// The server as it now stands, whether it's new or was altered.
     Attached(Arc<McpServer>),
     Detached(Arc<McpServer>),
     /// The type at its new version, whether or not there was one before.
@@ -170,6 +170,10 @@ impl Catalog {
             Statement::DropEvent { event } => self.event(event).cloned().map(Change::Dropped),
             Statement::DetachMcpServer { server } => {
                 self.server(server).cloned().map(Change::Detached)
+            }
+            Statement::SetAutoRefresh { .. } | Statement::SetMcpToken { .. } => {
+                let server = self.attaching(statement)?;
+                Ok(Change::Attached(Arc::new(server)))
             }
             Statement::AttachMcpServer { server, .. } | Statement::RefreshMcpServer { server } => {
                 Err(Diagnostic::new(

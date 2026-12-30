@@ -130,7 +130,9 @@ DETACH MCP SERVER pagerduty;
 
 - Without `LISTEN` it takes every type. The arguments are the server's own filters.
 - Quote names that aren't lower case or have a hyphen: `LISTEN "clock-tick" ("everyNth" = 5)`.
-- `REFRESH` picks up new types and columns. `DETACH` keeps the history.
+- `REFRESH` picks up new types and columns, and `AUTO REFRESH ON` does so by itself. `DETACH` keeps the history.
+- `TOKEN '…'` at the end of `ATTACH`, or `ALTER MCP SERVER x TOKEN '…'`, sets a bearer token.
+  Nothing shows it again, but your transcript would: have a person run it.
 - To change what it listens to, detach it and attach it again.
 - An event that can't be stored is skipped, and `system.error` has its `event_id` and `payload`.
 

@@ -119,7 +119,7 @@ async fn deliveries_are_checked_and_stored() {
     let store = fresh_store("swb_webhook").await.expect("a fresh log");
     let config = Config {
         public_url: Some("https://switchboard.example/".to_owned()),
-        tokens: [(format!("http://{address}/mcp"), "k3y".to_owned())].into(),
+        ..Config::default()
     };
     let log = Arc::new(Listeners::new(Arc::new(store), config));
     let router = switchboard_server::router(
@@ -130,7 +130,9 @@ async fn deliveries_are_checked_and_stored() {
     );
     let service = Service { log, router };
     service
-        .rows(&format!("ATTACH MCP SERVER up URL 'http://{address}/mcp'"))
+        .rows(&format!(
+            "ATTACH MCP SERVER up URL 'http://{address}/mcp' TOKEN 'k3y'"
+        ))
         .await;
     tokio::spawn(service.log.clone().run());
     service.status("listening").await;

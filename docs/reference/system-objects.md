@@ -60,6 +60,7 @@ One row for each event type of each attached server.
 | `last_append` | when it last added an event |
 | `last_gap` | when the server last said that it skipped some |
 | `last_skip`, `skipped_id`, `skip_reason` | the last event that couldn't be stored: when, its id at the server, and why. [`system.error`](#systemerror) has them all |
+| `refresh_error` | why the last automatic refresh of the server failed, if it did |
 
 ### system.target_types
 
@@ -118,7 +119,7 @@ LIMIT 20;
 | event | columns |
 | --- | --- |
 | `system.event.created`, `.altered` | `name`, `version`, `definition` |
-| `system.mcp_server.attached`, `.altered` | `name`, `url`, `definition`, `events` |
+| `system.mcp_server.attached`, `.altered` | `name`, `url`, `definition`, `events`, `has_token` |
 | `system.target_type.created`, `.altered` | `name`, `version`, `definition` |
 | `system.target.created`, `.altered` | `name`, `type`, `options` |
 | `system.subscription.created`, `.altered` | `name`, `query`, `partition_by`, `deliver_to`, `options`, `option_columns`, `coalesce_after`, `max_attempts`, `retry_after`, `retry_up_to`, `from_position`, `origin`, `origin_key` |

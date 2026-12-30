@@ -38,6 +38,39 @@ impl From<&str> for Name {
     }
 }
 
+/// A credential. It prints as `<hidden>`, which doesn't parse, so no statement, error or log
+/// line can show it, and none that hides it can be run again.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The credential itself, to send or store.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+
+    /// `text` without the credential, for text that someone who has it wrote.
+    pub fn hide_in(&self, text: &str) -> String {
+        text.replace(&self.0, &self.to_string())
+    }
+}
+
+impl fmt::Display for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<hidden>")
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     CreateEvent {
@@ -58,10 +91,24 @@ pub enum Statement {
         url: String,
         /// Empty for every event type the server offers.
         listen: Vec<Listen>,
+        /// The bearer token to send it. Never in a recorded definition.
+        token: Option<Secret>,
+        /// `AUTO REFRESH ON`: its event types are read again whenever they change.
+        auto_refresh: bool,
     },
     /// `ALTER MCP SERVER … REFRESH`.
     RefreshMcpServer {
         server: Name,
+    },
+    /// `ALTER MCP SERVER … AUTO REFRESH`.
+    SetAutoRefresh {
+        server: Name,
+        on: bool,
+    },
+    /// `ALTER MCP SERVER … TOKEN`.
+    SetMcpToken {
+        server: Name,
+        token: Secret,
     },
     DetachMcpServer {
         server: Name,

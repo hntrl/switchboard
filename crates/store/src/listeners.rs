@@ -6,7 +6,7 @@ use std::sync::Arc;
 use deadpool_postgres::ClientWrapper;
 use jiff::Timestamp;
 use serde_json::{Map, Value};
-use switchboard_dialect::ast::Statement;
+use switchboard_dialect::ast::{Secret, Statement};
 use switchboard_dialect::bind;
 use switchboard_dialect::catalog::{Change, McpServer, Offer};
 
@@ -31,7 +31,15 @@ CREATE TABLE IF NOT EXISTS mcp_listeners (
   skipped_id text,
   skip_reason text,
   status text NOT NULL,
-  error text
+  error text,
+  refresh_error text
+);
+
+-- The log and the catalog never hold these. A token is only for the URL it was given with.
+CREATE TABLE IF NOT EXISTS mcp_tokens (
+  server text PRIMARY KEY,
+  url text NOT NULL,
+  token text NOT NULL
 );
 ";
 
@@ -86,20 +94,6 @@ pub struct Skipped {
     pub reason: String,
     /// The whole message it came in.
     pub message: Value,
-}
-
-impl Skipped {
-    /// Takes out what can't be recorded: `token`, which the server could have quoted, and NUL,
-    /// which Postgres text can't hold.
-    fn clean(&mut self, token: Option<&str>) {
-        if let Some(token) = token.filter(|token| !token.is_empty()) {
-            let hide = |text: &mut String| *text = text.replace(token, "<hidden>");
-            self.id.iter_mut().for_each(hide);
-            hide(&mut self.reason);
-            replace_text(&mut self.message, token, "<hidden>");
-        }
-        self.reason = self.reason.replace('\0', "");
-    }
 }
 
 /// What a listener read in one go.
@@ -168,10 +162,17 @@ impl Store {
                     "INSERT INTO mcp_listeners (event, server, offered, since, status) \
                      VALUES ($1, $2, $3, $4, 'starting') \
                      ON CONFLICT (event) DO UPDATE \
-                     SET since = excluded.since, status = excluded.status, error = NULL",
+                     SET since = excluded.since, status = excluded.status, error = NULL, \
+                     refresh_error = NULL",
                     &[event, &server.name, offered, &position],
                 )
                 .await?;
+        }
+        if let Statement::AttachMcpServer {
+            token: Some(token), ..
+        } = statement
+        {
+            keep_token(&writer.tx, &server, token).await?;
         }
         self.commit(writer).await?;
         Ok(Outcome::McpServer {
@@ -179,6 +180,46 @@ impl Store {
             events,
             position,
         })
+    }
+
+    /// Runs `statement`, which changes one of its server's settings.
+    pub(crate) async fn alter_server(
+        &self,
+        caller: &str,
+        statement: &Statement,
+    ) -> Result<Outcome> {
+        let mut client = self.connection().await?;
+        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
+        let folded = self.catalog.current(&writer.tx).await?;
+        let change = folded.catalog.change(statement)?;
+        let Change::Attached(server) = &change else {
+            unreachable!("the statement is an ALTER");
+        };
+        let position = record(&mut writer, statement, &change).await?;
+        if let Statement::SetMcpToken { token, .. } = statement {
+            keep_token(&writer.tx, server, token).await?;
+            // Its listeners start again, with the new token.
+            let sql = "UPDATE mcp_listeners SET since = $2, status = 'starting', error = NULL \
+                       WHERE server = $1";
+            writer.tx.execute(sql, &[&server.name, &position]).await?;
+        }
+        if !server.auto_refresh {
+            let sql = "UPDATE mcp_listeners SET refresh_error = NULL WHERE server = $1";
+            writer.tx.execute(sql, &[&server.name]).await?;
+        }
+        self.commit(writer).await?;
+        Ok(Outcome::McpServer {
+            server: server.name.clone(),
+            events: names(server),
+            position,
+        })
+    }
+
+    /// The token to send `server`, if it has one.
+    pub async fn token(&self, server: &McpServer) -> Result<Option<Secret>> {
+        let mut client = self.connection().await?;
+        let tx = client.transaction().await?;
+        token(&tx, server).await
     }
 
     pub(crate) async fn detach(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
@@ -197,6 +238,8 @@ impl Store {
                 &[&server.name],
             )
             .await?;
+        let forget = "DELETE FROM mcp_tokens WHERE server = $1";
+        writer.tx.execute(forget, &[&server.name]).await?;
         self.commit(writer).await?;
         Ok(Outcome::McpServer {
             server: server.name.clone(),
@@ -231,15 +274,9 @@ impl Store {
     }
 
     /// Appends what `listener` read and moves its cursor, together. It passes over events it
-    /// already appended, and ones that can't be stored, and records each of those, without the
-    /// server's `token`. Returns whether the listener is still wanted; if not, nothing was
-    /// stored.
-    pub async fn receive(
-        &self,
-        listener: &Listener,
-        batch: Batch,
-        token: Option<&str>,
-    ) -> Result<bool> {
+    /// already appended, and ones that can't be stored, and records each of those. Returns
+    /// whether the listener is still wanted; if not, nothing was stored.
+    pub async fn receive(&self, listener: &Listener, batch: Batch) -> Result<bool> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
         // Nothing to append, so there's no need to hold up other writers.
@@ -261,10 +298,8 @@ impl Store {
         for arrival in batch.events {
             let arrival = match arrival {
                 Ok(arrival) => arrival,
-                Err(mut unreadable) => {
-                    unreadable.clean(token);
-                    record_skip(&mut writer, listener, &unreadable).await?;
-                    last_skipped = Some(unreadable);
+                Err(unreadable) => {
+                    last_skipped = Some(record_skip(&mut writer, listener, unreadable).await?);
                     continue;
                 }
             };
@@ -288,14 +323,12 @@ impl Store {
             match stored {
                 Ok(_) => appended = true,
                 Err(Error::Rejected(problem)) => {
-                    let mut skipped = Skipped {
+                    let skipped = Skipped {
                         id: Some(arrival.id),
                         reason: problem.message,
                         message: arrival.message,
                     };
-                    skipped.clean(token);
-                    record_skip(&mut writer, listener, &skipped).await?;
-                    last_skipped = Some(skipped);
+                    last_skipped = Some(record_skip(&mut writer, listener, skipped).await?);
                 }
                 Err(error) => return Err(error),
             }
@@ -320,8 +353,7 @@ impl Store {
         status: Status,
         error: Option<&str>,
     ) -> Result<()> {
-        // Postgres text can't hold NUL, and the error quotes the server.
-        let error = error.map(|error| error.replace('\0', ""));
+        let error = self.quotable(&listener.server, error).await?;
         self.connection()
             .await?
             .execute(
@@ -331,15 +363,66 @@ impl Store {
             .await?;
         Ok(())
     }
+
+    /// Records whether the last automatic refresh of `server` failed.
+    pub async fn report_refresh(&self, server: &McpServer, error: Option<&str>) -> Result<()> {
+        let error = self.quotable(server, error).await?;
+        let sql = "UPDATE mcp_listeners SET refresh_error = $2 WHERE server = $1";
+        let client = self.connection().await?;
+        client.execute(sql, &[&server.name, &error]).await?;
+        Ok(())
+    }
+
+    /// `error`, which may quote `server`, without its token and without NUL, which Postgres
+    /// text can't hold.
+    async fn quotable(&self, server: &McpServer, error: Option<&str>) -> Result<Option<String>> {
+        let Some(error) = error else {
+            return Ok(None);
+        };
+        let error = error.replace('\0', "");
+        Ok(Some(match self.token(server).await? {
+            Some(token) => token.hide_in(&error),
+            None => error,
+        }))
+    }
+}
+
+async fn token(
+    tx: &deadpool_postgres::Transaction<'_>,
+    server: &McpServer,
+) -> Result<Option<Secret>> {
+    let sql = "SELECT token FROM mcp_tokens WHERE server = $1 AND url = $2";
+    let row = tx.query_opt(sql, &[&server.name, &server.url]).await?;
+    Ok(row.map(|row| Secret::new(row.get::<_, String>(0))))
+}
+
+async fn keep_token(
+    tx: &deadpool_postgres::Transaction<'_>,
+    server: &McpServer,
+    token: &Secret,
+) -> Result<()> {
+    let sql = "INSERT INTO mcp_tokens (server, url, token) VALUES ($1, $2, $3) \
+               ON CONFLICT (server) DO UPDATE SET url = excluded.url, token = excluded.token";
+    let token = token.reveal();
+    tx.execute(sql, &[&server.name, &server.url, &token])
+        .await?;
+    Ok(())
 }
 
 /// Appends that `listener` skipped an event, unless that's in the log already, because the
-/// server sent it again.
+/// server sent it again. Returns `skipped` as it can be shown: without the server's token, which
+/// it could have quoted, and without NUL, which Postgres text can't hold.
 async fn record_skip(
     writer: &mut Writer<'_>,
     listener: &Listener,
-    skipped: &Skipped,
-) -> Result<()> {
+    mut skipped: Skipped,
+) -> Result<Skipped> {
+    skipped.reason = skipped.reason.replace('\0', "");
+    if let Some(token) = token(&writer.tx, &listener.server).await? {
+        skipped.id = skipped.id.map(|id| token.hide_in(&id));
+        skipped.reason = token.hide_in(&skipped.reason);
+        replace_text(&mut skipped.message, token.reveal(), &token.to_string());
+    }
     let caller = listener.caller();
     // Hashed, as an id can be too long for an index, which is one reason to be here.
     let key = match &skipped.id {
@@ -358,7 +441,8 @@ async fn record_skip(
         payload: Some(&skipped.message),
         ..Failure::default()
     };
-    failures::record(writer, Some(&id), failure).await
+    failures::record(writer, Some(&id), failure).await?;
+    Ok(skipped)
 }
 
 /// Replaces `from` in every string and key of `value`.

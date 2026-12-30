@@ -1,6 +1,6 @@
 # ATTACH MCP SERVER, as far as it goes without a server.
 
-query TTTTTTTTTT
+query TTTTTTTTTTT
 SELECT * FROM system.mcp_servers
 ----
 
@@ -18,6 +18,12 @@ ATTACH MCP SERVER system URL 'http://127.0.0.1:1/mcp'
 
 statement error no MCP server `up` is attached
 ALTER MCP SERVER up REFRESH
+
+statement error no MCP server `up` is attached
+ALTER MCP SERVER up AUTO REFRESH ON
+
+statement error no MCP server `up` is attached
+ALTER MCP SERVER up TOKEN 'secret'
 
 statement error no MCP server `up` is attached
 DETACH MCP SERVER up
