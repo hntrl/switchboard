@@ -1,5 +1,8 @@
+import asyncio
+import json
 import os
 import socket
+from collections.abc import AsyncGenerator, Callable, Collection
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Literal, Self, TypedDict
@@ -8,6 +11,9 @@ from uuid import uuid4
 import httpx
 
 LEASE_ENDED = -32001
+
+SILENCE = 45.0
+"""Seconds a stream can take to start."""
 
 
 class Refused(Exception):
@@ -133,13 +139,85 @@ class Switchboard:
         params = {"lease": lease.id, "error": error}
         await self._call("/worker", "subscriptions/release", params)
 
+    async def _changes(self, events: Collection[str]) -> AsyncGenerator[None]:
+        """For `serve`: yields once it's streaming every one of `events`, and then each time some
+        have been appended.
+
+        It ends when any of the streams does, and raises if one drops or the layer refuses it.
+        """
+        changed = asyncio.Event()
+        opening = set(events)
+
+        def heard(event: str) -> None:
+            opening.discard(event)
+            if not opening:
+                changed.set()
+
+        streams = [asyncio.create_task(self._stream(event, heard)) for event in events]
+        for stream in streams:
+            stream.add_done_callback(lambda _: changed.set())
+        try:
+            while True:
+                await changed.wait()
+                changed.clear()
+                for stream in streams:
+                    if stream.done():
+                        stream.result()
+                        return
+                yield
+        finally:
+            for stream in streams:
+                stream.cancel()
+            await asyncio.gather(*streams, return_exceptions=True)
+
+    async def _stream(self, event: str, heard: Callable[[str], None]) -> None:
+        """Calls `heard` once the stream of `event` is open, and for each one appended. Raises
+        `TimeoutError` if it goes quiet."""
+        clock = asyncio.get_running_loop()
+        silence = SILENCE
+        request = self._http.stream(
+            "POST",
+            "/mcp",
+            json=_request("events/stream", {"name": event}),
+            headers={"Mcp-Name": event},
+            timeout=None,
+        )
+        async with asyncio.timeout(silence) as quiet, request as response:
+            response.raise_for_status()
+            if response.headers["Content-Type"].startswith("application/json"):
+                _result(json.loads(await response.aread()))  # Refused, so this raises.
+            # Not `aiter_lines`, which also splits at characters that JSON leaves as they are.
+            rest = b""
+            async for chunk in response.aiter_bytes():
+                *lines, rest = (rest + chunk).split(b"\n")
+                for line in lines:
+                    if not line.startswith(b"data: "):
+                        continue
+                    message = json.loads(line.removeprefix(b"data: "))
+                    match message.get("method"):
+                        case "notifications/events/active":
+                            # It's gone if it misses three heartbeats.
+                            silence = message["params"]["heartbeatMs"] * 3 / 1000
+                            heard(event)
+                        case "notifications/events/event":
+                            heard(event)
+                        case None:
+                            _result(message)
+                quiet.reschedule(clock.time() + silence)
+
     async def _call(self, path: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-        response = await self._http.post(path, json=request)
+        response = await self._http.post(path, json=_request(method, params))
         response.raise_for_status()
-        answer = response.json()
-        if error := answer.get("error"):
-            refused = LeaseEnded if error["code"] == LEASE_ENDED else Refused
-            raise refused(error["message"])
-        result: dict[str, Any] = answer["result"]
-        return result
+        return _result(response.json())
+
+
+def _request(method: str, params: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+
+
+def _result(answer: dict[str, Any]) -> dict[str, Any]:
+    if error := answer.get("error"):
+        refused = LeaseEnded if error["code"] == LEASE_ENDED else Refused
+        raise refused(error["message"])
+    result: dict[str, Any] = answer["result"]
+    return result

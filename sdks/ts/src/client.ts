@@ -7,7 +7,7 @@ const LEASE_ENDED = -32001;
 /** Seconds before a live read that dropped is tried again. */
 const RETRY = 1;
 
-/** Seconds a live read can hear nothing. The layer says something every 15. */
+/** Seconds a connection can hear nothing. The layer says something every 15. */
 const SILENCE = 45;
 
 /** The layer refused a call. */
@@ -68,6 +68,13 @@ const Answer = z.union([
 
 const Live = z.object({ rows: z.array(Row) });
 
+/** What an `events/stream` brings: notifications, and an answer without a `method` at the end. */
+const Streamed = z.object({
+  method: z.string().optional(),
+  params: z.object({ heartbeatMs: z.number().optional() }).optional(),
+  error: z.object({ message: z.string() }).optional(),
+});
+
 /** An MCP server, as harnesses take it. */
 export interface McpServer {
   type: "http";
@@ -121,11 +128,61 @@ export class Switchboard {
     const url = new URL("/live", this.#url);
     url.searchParams.set("sql", sql);
     while (!signal.aborted) {
-      for await (const message of messages(url, signal)) {
+      for await (const message of messages("a live read", new Request(url), signal)) {
         yield Live.parse(JSON.parse(message)).rows;
         if (signal.aborted) return;
       }
       await sleep(RETRY, signal);
+    }
+  }
+
+  /**
+   * For `serve`: yields once it's streaming every one of `events`, and then each time some have
+   * been appended. It ends when `signal` aborts or any of the streams does, and throws if the layer
+   * refuses one.
+   *
+   * @internal
+   */
+  async *changes(events: string[], signal: AbortSignal): AsyncGenerator<void, void> {
+    const closed = new AbortController();
+    const stopped = AbortSignal.any([signal, closed.signal]);
+    let opening = events.length;
+    let isChanged = false;
+    let hasEnded = false;
+    let wake = () => {};
+    const follow = async (event: string) => {
+      const params = { name: event };
+      const request = this.#request("/mcp", "events/stream", params, { "mcp-name": event });
+      const limits = { silence: SILENCE };
+      for await (const message of messages(`the stream of ${event}`, request, stopped, limits)) {
+        const { method, params, error } = Streamed.parse(JSON.parse(message));
+        if (error) throw new Refused(error.message);
+        if (method === "notifications/events/active") {
+          opening -= 1;
+          // It's gone if it misses three heartbeats.
+          if (params?.heartbeatMs) limits.silence = (params.heartbeatMs * 3) / 1000;
+        } else if (method !== "notifications/events/event") {
+          continue;
+        }
+        if (opening > 0) continue;
+        isChanged = true;
+        wake();
+      }
+    };
+    const ended = Promise.race(events.map(follow)).finally(() => {
+      hasEnded = true;
+      wake();
+    });
+    ended.catch(() => {}); // It's awaited below, unless the caller leaves first.
+    try {
+      for (;;) {
+        if (!isChanged && !hasEnded) await new Promise<void>((resolve) => (wake = resolve));
+        if (hasEnded) return await ended;
+        isChanged = false;
+        yield;
+      }
+    } finally {
+      closed.abort();
     }
   }
 
@@ -159,43 +216,59 @@ export class Switchboard {
 
   /** Throws `Refused` for the layer's own errors, and anything else when it can't be reached. */
   async #call(path: string, method: string, params: object): Promise<unknown> {
-    const response = await fetch(new URL(path, this.#url), {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        "switchboard-caller": this.worker,
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      // `take` holds the request open for up to 30 seconds.
-      signal: AbortSignal.timeout(60_000),
-    });
+    // `take` holds the request open for up to 30 seconds.
+    const signal = AbortSignal.timeout(60_000);
+    const response = await fetch(this.#request(path, method, params), { signal });
     if (!response.ok) throw new Error(`${path} answered ${response.status}`);
     const answer = Answer.parse(await response.json());
     if ("result" in answer) return answer.result;
     const { code, message } = answer.error;
     throw new (code === LEASE_ENDED ? LeaseEnded : Refused)(message);
   }
+
+  #request(path: string, method: string, params: object, headers?: Record<string, string>) {
+    return new Request(new URL(path, this.#url), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "switchboard-caller": this.worker,
+        ...headers,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+  }
 }
 
-/** What a live read's connection brings, until it drops. Throws only if the layer refuses it. */
-async function* messages(url: URL, stopped: AbortSignal): AsyncGenerator<string, void> {
+/**
+ * What a connection brings, until it drops or hears nothing for `limits.silence` seconds, which can
+ * change as it goes. Throws only if the layer refuses it. `what` it's for goes in the warnings.
+ */
+async function* messages(
+  what: string,
+  request: Request,
+  stopped: AbortSignal,
+  limits = { silence: SILENCE },
+): AsyncGenerator<string, void> {
   const closed = new AbortController();
   const signal = AbortSignal.any([stopped, closed.signal]);
   /** `undefined` if the connection dropped, or was silent for so long that it must have. */
   const alive = async <T>(next: Promise<T>): Promise<T | undefined> => {
-    const timer = setTimeout(() => closed.abort(new Error("it went silent")), SILENCE * 1000);
+    const timer = setTimeout(
+      () => closed.abort(new Error("it went silent")),
+      limits.silence * 1000,
+    );
     try {
       return await next;
     } catch (error) {
-      if (!stopped.aborted) console.warn("a live read dropped, and is tried again:", error);
+      if (!stopped.aborted) console.warn(`${what} dropped, and is tried again:`, error);
       return undefined;
     } finally {
       clearTimeout(timer);
     }
   };
   try {
-    const response = await alive(fetch(url, { signal }));
+    const response = await alive(fetch(request, { signal }));
     if (!response) return;
     if (response.status >= 400 && response.status < 500) {
       const why = await alive(response.text());
@@ -203,7 +276,13 @@ async function* messages(url: URL, stopped: AbortSignal): AsyncGenerator<string,
       throw new (response.status === 400 ? StatementFailed : Refused)(why);
     }
     if (!response.ok || !response.body) {
-      console.warn(`a live read is tried again: ${url.pathname} answered ${response.status}`);
+      console.warn(`${what} is tried again: ${request.url} answered ${response.status}`);
+      return;
+    }
+    // A stream that can't start is answered like any other call.
+    if (response.headers.get("content-type")?.startsWith("application/json")) {
+      const answer = await alive(response.text());
+      if (answer !== undefined) yield answer;
       return;
     }
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();

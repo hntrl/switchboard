@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -16,20 +17,23 @@ import {
   threadId,
 } from "../src/index.js";
 import * as testing from "./testing.js";
-import { callTool, until } from "./testing.js";
+import { callTool, proxy, until } from "./testing.js";
 
 /** A server with an event and two targets. */
 async function connect(t: TestContext, database: string): Promise<Switchboard> {
   const layer = await testing.connect(t, database);
-  await layer.runStatement(
+  await setUp(layer);
+  return layer;
+}
+
+const setUp = (layer: Switchboard) =>
+  layer.runStatement(
     `CREATE EVENT job.queued VERSION 1 (k TEXT, n INT);
      CREATE TARGET TYPE shell VERSION 1
        TARGET OPTIONS (path TEXT NOT NULL) SUBSCRIPTION OPTIONS (command TEXT);
      CREATE TARGET box TYPE shell OPTIONS (path = '/a');
      CREATE TARGET other TYPE shell OPTIONS (path = '/b');`,
   );
-  return layer;
-}
 
 const subscribe = (name: string, target = "box", clauses = "") =>
   `CREATE SUBSCRIPTION ${name} AS SELECT k, n FROM job.queued PARTITION BY k
@@ -40,6 +44,21 @@ const queue = (layer: Switchboard, k: string, n: number) =>
 
 const key = async (layer: Switchboard, k = "a") =>
   (await layer.select(`SELECT * FROM system.keys WHERE key = '${k}'`))[0];
+
+/** Returns a function that waits for the worker's next whole read of the catalog. */
+function watchReads(layer: Switchboard): () => Promise<unknown> {
+  const run = layer.runStatement.bind(layer);
+  let count = 0;
+  layer.runStatement = async (sql) => {
+    const results = await run(sql);
+    if (sql.includes("FROM system.targets ")) count += 1;
+    return results;
+  };
+  return () => {
+    const before = count;
+    return until(() => count > before);
+  };
+}
 
 /** Serves while `body` runs, and returns once everything's been given back. */
 async function serving(
@@ -66,24 +85,117 @@ test("it follows the catalog", async (t) => {
     await ack();
   };
   const next = () => until(() => delivered.shift());
+  const reads = watchReads(layer);
   await serving(layer, deliver, { targets: ["box"] }, async () => {
     await layer.runStatement(subscribe("s", "box", "WITH (command = 'ls')"));
     await layer.runStatement(subscribe("elsewhere", "other"));
     await queue(layer, "a", 1);
     assert.deepEqual(await next(), ["s", "ls", "/a", 1]);
 
+    const altered = reads();
     await layer.runStatement("ALTER TARGET box OPTIONS (path = '/c')");
-    await sleep(1500);
+    await altered;
     await queue(layer, "a", 2);
     assert.deepEqual(await next(), ["s", "ls", "/c", 2]);
 
+    const dropped = reads();
     await layer.runStatement("DROP SUBSCRIPTION s");
-    await sleep(1500);
+    await dropped;
     await layer.runStatement(subscribe("again"));
     await queue(layer, "a", 3);
     assert.deepEqual(await next(), ["again", null, "/c", 3]);
   });
   assert.deepEqual(delivered, []);
+});
+
+test("it follows the catalog after its streams are cut, and asks for nothing between", async (t) => {
+  const url = await testing.start(t, "streams");
+  const layer = new Switchboard(url);
+  await setUp(layer);
+  const line = await proxy(t, url);
+  const worker = new Switchboard(line.url);
+  const sent: string[] = [];
+  const run = worker.runStatement.bind(worker);
+  worker.runStatement = (sql) => {
+    sent.push(sql);
+    return run(sql);
+  };
+  const delivered: unknown[] = [];
+  const deliver: Deliver = async ({ name }, { events, ack }) => {
+    delivered.push([name, events[0]?.n]);
+    await ack();
+  };
+  const next = () => until(() => delivered.shift());
+  /** Waits until the worker has read the catalog and gone quiet, and says that it stays so. */
+  const idle = async () => {
+    for (let before = -1; before !== sent.length; await sleep(1000)) before = sent.length;
+    const before = sent.length;
+    await sleep(2500);
+    assert.equal(sent.length, before, "an idle worker doesn't read the catalog");
+  };
+  await serving(worker, deliver, { targets: ["box"] }, async () => {
+    await layer.runStatement(subscribe("s"));
+    await queue(layer, "a", 1);
+    assert.deepEqual(await next(), ["s", 1]);
+    await idle();
+
+    line.cut();
+    await layer.runStatement(subscribe("missed"));
+    await layer.runStatement("DROP SUBSCRIPTION s");
+    line.mend();
+    await queue(layer, "a", 2);
+    assert.deepEqual(await next(), ["missed", 2]);
+    await idle();
+
+    // It's another target's from here on, and then this one's again.
+    await layer.runStatement(subscribe("missed", "other").replace("CREATE", "ALTER"));
+    await idle();
+    await queue(layer, "a", 3);
+    await sleep(500);
+    assert.deepEqual(delivered, []);
+    await layer.runStatement(subscribe("missed").replace("CREATE", "ALTER"));
+    assert.deepEqual(await next(), ["missed", 3]);
+
+    await layer.runStatement("DROP SUBSCRIPTION missed");
+    await layer.runStatement(subscribe("again"));
+    await queue(layer, "a", 4);
+    assert.deepEqual(await next(), ["again", 4]);
+  });
+  assert.deepEqual(delivered, []);
+});
+
+test("streams that miss three heartbeats are opened again, and the catalog is read", async (t) => {
+  const streamed: unknown[] = [];
+  let reads = 0;
+  const server = createServer(async (request, response) => {
+    const { method, params } = JSON.parse((await request.toArray()).join(""));
+    if (method === "events/stream") {
+      assert.equal(request.headers["mcp-name"], params.name);
+      streamed.push(params.name);
+      const active = { method: "notifications/events/active", params: { heartbeatMs: 100 } };
+      response.setHeader("content-type", "text/event-stream");
+      response.write(`data: ${JSON.stringify(active)}\n\n`);
+      return;
+    }
+    assert.equal(streamed.length % 6, 0, "every stream is open before the catalog is read");
+    if (params.arguments.sql.includes("FROM system.targets ")) reads += 1;
+    const structuredContent = { results: [{ rows: [], truncated: false }] };
+    response.end(JSON.stringify({ result: { isError: false, structuredContent } }));
+  });
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const { port } = server.address() as AddressInfo;
+  const layer = new Switchboard(`http://127.0.0.1:${port}`);
+  await serving(
+    layer,
+    async () => {},
+    {},
+    async () => {
+      await until(() => reads === 2);
+    },
+  );
+  assert.equal(new Set(streamed).size, 6);
+  assert.equal(streamed.length, 12);
 });
 
 test("a subscription never gets options its target had before it", async (t) => {
