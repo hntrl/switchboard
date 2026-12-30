@@ -162,7 +162,20 @@ impl Generator {
 
     /// Creates the subscription `name`, or alters it if it's there.
     fn subscription(&mut self, name: &'static str, live: &[EventType]) -> String {
-        let (from, columns) = self.from(live);
+        let (from, columns) = if self.chance(10) {
+            // It doesn't come up while this runs, and the reference has no clock.
+            let columns = [
+                ("schedule", "TEXT"),
+                ("time_zone", "TEXT"),
+                ("scheduled_at", "TIMESTAMPTZ"),
+            ];
+            (
+                "CRON('0 0 29 2 *', 'Asia/Tokyo')".to_owned(),
+                columns.into(),
+            )
+        } else {
+            self.from(live)
+        };
         let scope = Scope {
             columns: &columns,
             safe: true,

@@ -14,6 +14,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use jiff::Timestamp;
 use switchboard_mcp_events::Listeners;
 use switchboard_store::Store;
 use tokio_util::sync::CancellationToken;
@@ -32,6 +33,9 @@ const ANONYMOUS: &str = "anonymous";
 
 /// How often leases that ran out are ended.
 const EXPIRE_EVERY: Duration = Duration::from_secs(1);
+
+/// How often subscriptions' schedules are looked at.
+const TICK_EVERY: Duration = Duration::from_secs(1);
 
 /// How often projections look for events that another process appended.
 const PROJECT_EVERY: Duration = Duration::from_secs(1);
@@ -70,6 +74,16 @@ pub async fn expire_leases(store: Arc<Store>) {
             eprintln!("couldn't end expired leases: {error}");
         }
         tokio::time::sleep(EXPIRE_EVERY).await;
+    }
+}
+
+/// Appends the ticks of subscriptions' schedules, for as long as the service runs.
+pub async fn tick(store: Arc<Store>) {
+    loop {
+        if let Err(error) = store.tick(Timestamp::now()).await {
+            eprintln!("couldn't append ticks: {error}");
+        }
+        tokio::time::sleep(TICK_EVERY).await;
     }
 }
 

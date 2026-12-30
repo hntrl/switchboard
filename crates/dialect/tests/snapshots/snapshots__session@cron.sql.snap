@@ -1,0 +1,123 @@
+---
+source: crates/dialect/tests/snapshots.rs
+expression: output
+input_file: crates/dialect/tests/inputs/session/cron.sql
+---
+CREATE TARGET TYPE agent VERSION 1 SUBSCRIPTION OPTIONS (prompt TEXT)
+=> CREATE TARGET TYPE agent VERSION 1 SUBSCRIPTION OPTIONS (prompt TEXT)
+
+CREATE TARGET reporter TYPE agent
+=> CREATE TARGET reporter TYPE agent
+
+CREATE SUBSCRIPTION morning AS SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles') DELIVER TO reporter WITH (prompt = 'Write it up.')
+=> CREATE SUBSCRIPTION morning AS SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles') MAX ATTEMPTS 5 RETRY AFTER 1 SECONDS UP TO 60 SECONDS DELIVER TO reporter WITH (prompt = 'Write it up.')
+
+CREATE SUBSCRIPTION hourly AS SELECT * FROM cron('  0   * * * * ') DELIVER TO reporter
+=> CREATE SUBSCRIPTION hourly AS SELECT * FROM CRON('0 * * * *', 'UTC') MAX ATTEMPTS 5 RETRY AFTER 1 SECONDS UP TO 60 SECONDS DELIVER TO reporter
+
+CREATE SUBSCRIPTION named AS SELECT t.scheduled_at FROM CRON('*/15 9-17 1,15 jan-Mar MON,wed', 'utc') t WHERE t._position > 1 PARTITION BY scheduled_at DELIVER TO reporter
+=> CREATE SUBSCRIPTION named AS SELECT t.scheduled_at FROM CRON('*/15 9-17 1,15 jan-Mar MON,wed', 'UTC') AS t WHERE t._position > 1 PARTITION BY scheduled_at MAX ATTEMPTS 5 RETRY AFTER 1 SECONDS UP TO 60 SECONDS DELIVER TO reporter
+
+ALTER SUBSCRIPTION hourly AS SELECT * FROM CRON('30 * * * *') DELIVER TO reporter
+=> ALTER SUBSCRIPTION hourly AS SELECT * FROM CRON('30 * * * *', 'UTC') MAX ATTEMPTS 5 RETRY AFTER 1 SECONDS UP TO 60 SECONDS DELIVER TO reporter
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 * *') DELIVER TO reporter
+=> error: 1:47: a schedule has 5 fields, and this has 4
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 0 9 * * *') DELIVER TO reporter
+=> error: 1:47: a schedule has 5 fields, and this has 6
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('@daily') DELIVER TO reporter
+=> error: 1:47: a schedule has 5 fields, and this has 1
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('') DELIVER TO reporter
+=> error: 1:47: a schedule has 5 fields, and this has 0
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+ALTER SUBSCRIPTION hourly AS SELECT * FROM CRON('0 25 * * *') DELIVER TO reporter
+=> error: 1:49: `25` isn't valid as the hour
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('60 9 * * *') DELIVER TO reporter
+=> error: 1:47: `60` isn't valid as the minute
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 L * *') DELIVER TO reporter
+=> error: 1:47: `L` isn't valid as the day of month
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 ? * MON#2') DELIVER TO reporter
+=> error: 1:47: `?` isn't valid as the day of month
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 1,,2 * *') DELIVER TO reporter
+=> error: 1:47: `1,,2` isn't valid as the day of month
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 17-9 * * *') DELIVER TO reporter
+=> error: 1:47: `17-9` isn't valid as the hour
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('*/0 * * * *') DELIVER TO reporter
+=> error: 1:47: `*/0` isn't valid as the minute
+hint: a schedule is minute, hour, day of month, month and day of week: `'0 9 * * 1-5'` is 9:00 from Monday to Friday
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 30 2 *') DELIVER TO reporter
+=> error: 1:47: `0 9 30 2 *` never comes up
+
+CREATE SUBSCRIPTION bad AS
+  SELECT * FROM CRON('0 9 * * *', 'America/Los_Angelos')
+  DELIVER TO reporter
+=> error: 2:35: no time zone is called `America/Los_Angelos`
+hint: did you mean `America/Los_Angeles`?
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 * * *', 'PST8') DELIVER TO reporter
+=> error: 1:60: no time zone is called `PST8`
+hint: use an IANA name, such as 'America/Los_Angeles'
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 * * *', '+02:00') DELIVER TO reporter
+=> error: 1:60: no time zone is called `+02:00`
+hint: use an IANA name, such as 'America/Los_Angeles'
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON() DELIVER TO reporter
+=> error: 1:47: expected a literal, found `)`
+hint: a value is a string, a number, TRUE, FALSE, NULL or ARRAY[…]
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 * * *', 'UTC', 'x') DELIVER TO reporter
+=> error: 1:65: expected `)`, found `,`
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 * * *'), log DELIVER TO reporter
+=> error: 1:47: only a subscription reads `CRON(…)`, and it reads nothing else
+hint: `SELECT * FROM system.cron.ticked` reads the ticks so far
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 * * *'), CRON('0 17 * * *') DELIVER TO reporter
+=> error: 1:47: only a subscription reads `CRON(…)`, and it reads nothing else
+hint: `SELECT * FROM system.cron.ticked` reads the ticks so far
+
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 * * *') WHERE n = 1 DELIVER TO reporter
+=> error: 1:66: there's no column `n`
+
+SELECT * FROM CRON('0 9 * * *')
+=> error: 1:20: only a subscription reads `CRON(…)`, and it reads nothing else
+hint: `SELECT * FROM system.cron.ticked` reads the ticks so far
+
+CREATE PROJECTION days AS SELECT time_zone, count(*) AS n FROM CRON('0 9 * * *') GROUP BY time_zone
+=> error: 1:69: only a subscription reads `CRON(…)`, and it reads nothing else
+hint: `SELECT * FROM system.cron.ticked` reads the ticks so far
+
+CREATE AGGREGATE last(row CRON('0 9 * * *')) (STATE = INT, INIT = 0, STEP = 'state + 1')
+=> error: 1:32: only a subscription reads `CRON(…)`, and it reads nothing else
+hint: `SELECT * FROM system.cron.ticked` reads the ticks so far
+
+SELECT * FROM system.cron.ticked t JOIN CRON('0 9 * * *') c ON t._id = c._id
+=> error: 1:46: only a subscription reads `CRON(…)`, and it reads nothing else
+hint: `SELECT * FROM system.cron.ticked` reads the ticks so far
+
+SELECT schedule, time_zone, scheduled_at FROM system.cron.ticked
+=> SELECT schedule, time_zone, scheduled_at FROM system.cron.ticked
+
+INSERT INTO system.cron.ticked (schedule, time_zone, scheduled_at) VALUES ('0 9 * * *', 'UTC', '2026-01-01T09:00:00Z')
+=> error: 1:13: only the layer writes `system.*`

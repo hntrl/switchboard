@@ -97,6 +97,44 @@ SELECT retry_after, retry_up_to FROM system.subscriptions WHERE name = 'titles'
 ----
 00:00:01 00:01:00
 
+# A schedule is read by a subscription, alone. The `cron` test has the ticks.
+statement ok
+CREATE SUBSCRIPTION morning AS
+  SELECT * FROM CRON('0  9 * * 1-5', 'america/los_angeles')
+  DELIVER TO fixer WITH (prompt = 'go')
+
+query T
+SELECT query FROM system.subscriptions WHERE name = 'morning'
+----
+SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles')
+
+statement error 2:22: `25` isn't valid as the hour
+ALTER SUBSCRIPTION morning AS
+  SELECT * FROM CRON('0 25 * * *')
+  DELIVER TO fixer WITH (prompt = 'go')
+
+statement error no time zone is called `Mars/Olympus`
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 * * *', 'Mars/Olympus')
+  DELIVER TO fixer WITH (prompt = 'go')
+
+statement error only a subscription reads `CRON
+CREATE SUBSCRIPTION bad AS SELECT * FROM CRON('0 9 * * *'), job.queued
+  DELIVER TO fixer WITH (prompt = 'go')
+
+statement error only a subscription reads `CRON
+SELECT * FROM CRON('0 9 * * *')
+
+statement error only the layer
+INSERT INTO system.cron.ticked (schedule, time_zone, scheduled_at)
+VALUES ('0 9 * * *', 'UTC', '2026-01-01T09:00:00Z')
+
+query T
+SELECT _id FROM system.cron.ticked
+----
+
+statement ok
+DROP SUBSCRIPTION morning
+
 statement ok
 DROP SUBSCRIPTION titles
 
