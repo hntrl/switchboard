@@ -29,7 +29,7 @@ export function fenceTitle(meta: string): string | undefined {
   return /\btitle="([^"]+)"/.exec(meta)?.[1];
 }
 
-/** Puts a code block in a figure, with its title as the caption. */
+/** Puts a code block in a figure, with its title as the caption. `.code` styles it, not `prose`. */
 export const codeTitle: ShikiTransformer = {
   name: "code-title",
   root(root) {
@@ -46,7 +46,7 @@ export const codeTitle: ShikiTransformer = {
       {
         type: "element",
         tagName: "figure",
-        properties: { className: ["code"] },
+        properties: { className: ["code", "not-prose", "my-6"] },
         children: caption ? [caption, block] : [block],
       },
     ];
