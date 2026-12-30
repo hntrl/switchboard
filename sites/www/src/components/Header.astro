@@ -14,7 +14,10 @@ const { home = false, section: current } = Astro.props;
 ---
 
 <header
-  class:list={["sticky top-0 z-20 border-b bg-paper", home ? "border-transparent" : "border-line"]}
+  class:list={[
+    "sticky top-0 z-20 border-b",
+    home ? "border-transparent bg-paper" : "border-line bg-white",
+  ]}
 >
   <div
     class:list={[
