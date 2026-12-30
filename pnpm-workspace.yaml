@@ -4,6 +4,7 @@ packages:
   - workers/claude
   - workers/pi
   - examples/live-agents
+  - examples/board
   - sites/www
 allowBuilds:
   # It only prints a warning.
