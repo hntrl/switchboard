@@ -401,17 +401,18 @@ async fn a_loop_that_loses_postgres_is_recorded_once_its_back() {
     let database = "swb_failures_loops";
     let log = fresh_log(database).await.expect("a log");
     let store = log.store().clone();
-    tokio::spawn(switchboard_server::expire_leases(store.clone()));
-    tokio::spawn(switchboard_server::tick(store.clone()));
-    tokio::spawn(switchboard_server::project(store.clone()));
     let admin = admin("postgres").await;
     let allow = async |allowed: bool| {
         let sql = format!("ALTER DATABASE {database} ALLOW_CONNECTIONS {allowed}");
         admin.batch_execute(&sql).await.expect("alters");
     };
     allow(false).await;
-    let kill = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1";
+    let kill = "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $1";
     admin.query(kill, &[&database]).await.expect("runs");
+    // Only now, as a connection that's still opening would outlive that, and they'd share it.
+    tokio::spawn(switchboard_server::expire_leases(store.clone()));
+    tokio::spawn(switchboard_server::tick(store.clone()));
+    tokio::spawn(switchboard_server::project(store.clone()));
     // Long enough for a few rounds.
     tokio::time::sleep(Duration::from_millis(3500)).await;
     allow(true).await;
