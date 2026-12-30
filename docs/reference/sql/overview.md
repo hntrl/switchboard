@@ -48,12 +48,14 @@ Keywords can be in either case, and unquoted names become lower case.
 | `INT`, `BIGINT` | `42` |
 | `DOUBLE PRECISION` | `1.5` |
 | `BOOLEAN` | `TRUE`, `FALSE` |
-| `TIMESTAMPTZ` | `'2026-01-31T09:30:00Z'`. Kept to the microsecond, and returned in UTC |
-| `INTERVAL` | `'5 minutes'`. Returned in seconds, as `PT300S` |
+| `TIMESTAMPTZ` | `'2026-01-31T09:30:00Z'`. Kept to the microsecond, and shown in UTC as `2026-01-31 09:30:00+00` |
+| `INTERVAL` | `'5 minutes'`, `'1 day 02:00:00'`. Whole seconds, shown as `00:05:00`. 24 hours are `1 day` |
 | `JSONB` | `'{"status": "open"}'`. Its numbers are 64-bit integers or doubles |
 | `TEXT[]`, `INT[]`, `BIGINT[]`, `DOUBLE PRECISION[]`, `BOOLEAN[]` | `ARRAY['a', 'b']` |
 
 A string takes the type of what it's compared with or inserted into. A smaller number type becomes a larger one by itself, and anything else needs a cast.
+
+A time or an interval is written the same way in a result, an event's `data` and a cast to text, and you can use that text to write it again. Not every browser reads that text as a date, so in JavaScript write `new Date(at.replace(" ", "T") + ":00")`.
 
 ## Operators
 
@@ -62,7 +64,7 @@ A string takes the type of what it's compared with or inserted into. A smaller n
 | compare | `=` `<>` `<` `<=` `>` `>=`, `IS NULL`, `IS NOT NULL`, `IN (…)`, `BETWEEN 1 AND 5` |
 | match text | `title LIKE 'fix%'`, or `ILIKE` to ignore case |
 | combine | `AND` `OR` `NOT` |
-| join text | `repo \|\| '#' \|\| number` |
+| join text | `repo \|\| '#' \|\| number`. Numbers, booleans, times and intervals are written out |
 | calculate | `+` `-` `*` `/` `%` |
 | look in an array | `'urgent' = ANY(labels)` |
 | look in JSON | `data -> 'user'` gives JSON, and `data ->> 'user'` gives text. A number picks from an array |

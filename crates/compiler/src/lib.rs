@@ -2,7 +2,8 @@
 //! everything here is built from `switchboard_dialect::bound`, and [`literal`] and
 //! [`quoted`] are the only ways text gets in.
 //!
-//! The SQL runs against the store's tables and expects its session's `TimeZone` to be UTC.
+//! The SQL runs against the store's tables and expects a session with `TimeZone` UTC,
+//! `DateStyle` ISO and `IntervalStyle` postgres.
 
 mod delivery;
 mod expr;
@@ -12,7 +13,7 @@ mod projection;
 use switchboard_dialect::ast::BinaryOp;
 use switchboard_dialect::bound::{Expr, ExprKind, PAYLOAD, Read, Relation, Select};
 use switchboard_dialect::catalog::{EventType, Version};
-use switchboard_dialect::types::{Scalar, Type};
+use switchboard_dialect::types::{Const, Scalar, Type};
 
 pub use delivery::{deliver, reads_event, reroute, route};
 use expr::{expr, sort_key};
@@ -29,6 +30,30 @@ const SYSTEM: &str = "position AS _position, event AS _event, version AS _versio
 const SYSTEM_NAMES: &str = "_position, _event, _version, _id, _occurred_at, _recorded_at, \
                             _appended_by, _in_response_to, _data";
 
+/// What the SQL expects besides the tables.
+///
+/// `upcast_works` works one column of an upcast event out, and fails with an error that names
+/// the event if that does. `upcast_is_null` fails. Its `at` keeps Postgres from calling it
+/// while planning.
+pub const FUNCTIONS: &str = "
+CREATE OR REPLACE FUNCTION upcast_works(
+  event text, version int, latest int, at bigint, upcast text, name text
+) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  EXECUTE format('SELECT %I FROM (%s) AS e WHERE e._position = $1', name, upcast) USING at;
+  RETURN TRUE;
+EXCEPTION WHEN data_exception OR program_limit_exceeded THEN
+  RAISE data_exception USING MESSAGE = format(
+    '`%s` version %s can''t be upcast to version %s at the event %s: %s',
+    event, version, latest, at, SQLERRM);
+END $$;
+CREATE OR REPLACE FUNCTION upcast_is_null(at bigint, name text)
+RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+BEGIN
+  RAISE null_value_not_allowed USING MESSAGE = format('`%s` is NOT NULL, and would be NULL', name);
+END $$;
+";
+
 /// What a query's relations read.
 #[derive(Debug, Clone, Default)]
 pub struct Reads {
@@ -36,19 +61,34 @@ pub struct Reads {
     only: Option<String>,
     /// How to read each projection. One that isn't here is worked out from its own query.
     projections: Projections,
+    /// Whether an upcast that fails says on which event. That takes much longer, so it's for
+    /// running a statement again after it failed.
+    explains: bool,
 }
 
 impl Reads {
     /// Events up to `until`, if it's set, and each projection as it says.
     pub fn new(until: Option<i64>, projections: Projections) -> Self {
         let only = until.map(|until| format!("e._position <= {until}::int8"));
-        Self { only, projections }
+        Self {
+            only,
+            projections,
+            explains: false,
+        }
+    }
+
+    #[must_use]
+    pub fn explained(self) -> Self {
+        Self {
+            explains: true,
+            ..self
+        }
     }
 
     fn only(condition: &str) -> Self {
         Self {
             only: Some(condition.to_owned()),
-            projections: Projections::new(),
+            ..Self::default()
         }
     }
 }
@@ -146,12 +186,19 @@ fn output(value: &Expr) -> String {
 }
 
 fn to_json(sql: &str, ty: Type) -> String {
-    let sql = match ty {
-        Type::Timestamptz => format!(r#"to_char({sql}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#),
-        Type::Interval => format!("'PT' || trim_scale(extract(epoch FROM {sql})) || 'S'"),
-        _ => sql.to_owned(),
-    };
-    format!("to_jsonb({sql})")
+    match ty {
+        Type::Timestamptz | Type::Interval => format!("to_jsonb({})", to_text(sql, ty)),
+        _ => format!("to_jsonb({sql})"),
+    }
+}
+
+/// `sql` as text. An interval is equal to others that Postgres prints in other ways, so this
+/// makes every 24 hours a day.
+fn to_text(sql: &str, ty: Type) -> String {
+    match ty {
+        Type::Interval => format!("justify_hours({sql})::text"),
+        _ => format!("({sql})::text"),
+    }
 }
 
 /// `columns` of `e` as one JSON object, without the ones that are NULL. [`read`] reads one.
@@ -171,9 +218,13 @@ fn record<'a>(columns: impl Iterator<Item = (&'a String, &'a Expr)>) -> String {
 fn relation(relation: &Relation, reads: &Reads) -> String {
     let all = match relation {
         Relation::Log => format!("SELECT {SYSTEM} FROM events"),
-        Relation::Events { reads, columns } => {
-            let reads: Vec<String> = reads.iter().map(|read| events(read, columns)).collect();
-            reads.join(" UNION ALL ")
+        Relation::Events {
+            reads: types,
+            columns,
+        } => {
+            let types = types.iter();
+            let types = types.map(|read| events(read, columns, reads.explains));
+            types.collect::<Vec<_>>().join(" UNION ALL ")
         }
         Relation::View { view, rows } => return delivery::view(*view, rows),
         Relation::Fold(fold) => {
@@ -213,8 +264,9 @@ fn sources(relation: &Relation) -> &'static str {
 }
 
 /// An event type read at one version: a branch for each version it was written with, each
-/// upcast step by step.
-fn events(read: &Read, columns: &[String]) -> String {
+/// upcast step by step. Postgres works out only the columns that a query uses, so an upcast
+/// fails only for those.
+fn events(read: &Read, columns: &[String], explains: bool) -> String {
     let event = &*read.event;
     let branches: Vec<String> = event
         .versions
@@ -222,14 +274,36 @@ fn events(read: &Read, columns: &[String]) -> String {
         .enumerate()
         .take_while(|(_, written)| written.number <= read.version)
         .map(|(n, written)| {
-            let steps = event.versions[n + 1..]
-                .iter()
-                .take_while(|version| version.number <= read.version);
-            let read = steps.fold(stored(event, written), |before, version| {
-                upcast(&before, version)
+            let steps = event.versions[n..].windows(2);
+            let steps = steps.take_while(|step| step[1].number <= read.version);
+            let is_it = format!(
+                "_event = {} AND _version = {}",
+                literal(&event.name),
+                written.number
+            );
+            let from = steps.fold(stored(event, written), |from, step| {
+                upcast(&from, &is_it, &step[0], &step[1])
             });
-            let columns: String = columns.iter().map(|c| format!(", {}", quoted(c))).collect();
-            format!("SELECT {SYSTEM_NAMES}{columns} FROM ({read}) AS e")
+            if !explains || written.number == read.version {
+                let columns = columns.iter().map(|c| format!(", {}", quoted(c)));
+                let columns: String = columns.collect();
+                return format!("SELECT {SYSTEM_NAMES}{columns} FROM ({from}) AS e");
+            }
+            let columns = columns.iter().map(|column| {
+                format!(
+                    ", CASE WHEN upcast_works(_event, _version, {}, _position, _upcast, {}) \
+                     THEN {name} END AS {name}",
+                    read.version,
+                    literal(column),
+                    name = quoted(column)
+                )
+            });
+            let columns: String = columns.collect();
+            format!(
+                "SELECT {SYSTEM_NAMES}{columns} FROM (SELECT *, {}::text AS _upcast \
+                 FROM ({from}) AS e) AS e",
+                literal(&from)
+            )
         })
         .collect();
     branches.join(" UNION ALL ")
@@ -256,14 +330,33 @@ fn stored(event: &EventType, version: &Version) -> String {
     format!("SELECT {SYSTEM}{columns} FROM events WHERE {is_it}")
 }
 
-fn upcast(before: &str, version: &Version) -> String {
-    let columns: String = version
-        .columns
-        .iter()
-        .zip(&version.upcast)
-        .map(|(column, value)| format!(", {} AS {}", expr(value), quoted(&column.name)))
-        .collect();
-    format!("SELECT {SYSTEM_NAMES}{columns} FROM ({before}) AS e")
+/// The events of `from`, which are at version `before`, as `version`. As in [`stored`], an
+/// upcast mustn't fail on an event of another type or version, so `is_it` says which are these.
+fn upcast(from: &str, is_it: &str, before: &Version, version: &Version) -> String {
+    let columns = version.columns.iter().zip(&version.upcast);
+    let columns = columns.map(|(column, bound)| {
+        let name = quoted(&column.name);
+        let mut value = expr(bound);
+        let is_known = match &*bound.kind {
+            ExprKind::Column(key) => before.column(key).is_some_and(|column| column.not_null),
+            ExprKind::Const(value) => *value != Const::Null,
+            _ => false,
+        };
+        let checks = column.not_null && !is_known;
+        if checks {
+            value = format!(
+                "coalesce({value}, upcast_is_null(_position, {})::{})",
+                literal(&column.name),
+                type_name(column.ty)
+            );
+        }
+        if checks || !matches!(&*bound.kind, ExprKind::Column(_) | ExprKind::Const(_)) {
+            value = format!("CASE WHEN {is_it} THEN {value} END");
+        }
+        format!(", {value} AS {name}")
+    });
+    let columns: String = columns.collect();
+    format!("SELECT {SYSTEM_NAMES}{columns} FROM ({from}) AS e")
 }
 
 /// The `ty` that the JSON object `data` holds under `key`.
@@ -305,31 +398,16 @@ pub fn checks(version: &Version) -> Option<String> {
     ))
 }
 
-/// Reads every stored event at its latest version and counts those with a NULL in a NOT NULL
-/// column. It fails if an upcast does.
-pub fn verify_upcast(event: &EventType) -> String {
+/// Plans a read of `event` at its latest version, which fails if an upcast has a constant that
+/// does, such as `1 / 0`. It reads no events.
+pub fn plan_upcast(event: &EventType) -> String {
     let latest = event.latest();
     let columns: Vec<String> = latest.columns.iter().map(|c| c.name.clone()).collect();
     let read = Read {
         event: event.clone().into(),
         version: latest.number,
     };
-    let nulls: Vec<String> = latest
-        .columns
-        .iter()
-        .filter(|column| column.not_null)
-        .map(|column| format!("{} IS NULL", quoted(&column.name)))
-        .collect();
-    let nulls = if nulls.is_empty() {
-        "FALSE".to_owned()
-    } else {
-        nulls.join(" OR ")
-    };
-    // Aggregating each row's text keeps the planner from skipping columns nothing uses.
-    format!(
-        "SELECT count(*) FILTER (WHERE {nulls}), max(length((e.*)::text)) FROM ({}) AS e",
-        events(&read, &columns)
-    )
+    format!("EXPLAIN {}", events(&read, &columns, false))
 }
 
 /// The partial index behind one `UNIQUE`. `data` spells each value one way, so comparing its

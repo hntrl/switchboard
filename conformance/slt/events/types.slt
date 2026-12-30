@@ -15,17 +15,51 @@ INSERT INTO t.all (s, i, b, d, f, t, v, j, l) VALUES (
 query TIIRBTT??
 SELECT s, i, b, d, f, t, v, j, l FROM t.all
 ----
-é -1 9007199254740993 0.1 true 2026-01-02T01:04:05.500000Z PT5400S {"a":[1,null]} [1,2]
+é -1 9007199254740993 0.1 true 2026-01-02 01:04:05.5+00 01:30:00 {"a":[1,null]} [1,2]
 
 query TTT
 SELECT data ->> 't' AS t, data ->> 'v' AS v, data ->> 'b' AS b FROM log WHERE _event = 't.all'
 ----
-2026-01-02T01:04:05.500000Z PT5400S 9007199254740993
+2026-01-02 01:04:05.5+00 01:30:00 9007199254740993
 
 query B
 SELECT v = '5400 seconds' AND v < '1 day' AS same FROM t.all
 ----
 true
+
+# As text they're what Postgres prints, in UTC. Any 24 hours are a day, however they're written.
+query TT
+SELECT t::TEXT AS at, 'waits ' || v AS waits FROM t.all
+----
+2026-01-02 01:04:05.5+00 waits 01:30:00
+
+statement ok
+CREATE EVENT t.spelled VERSION 1 (n INT, t TIMESTAMPTZ, v INTERVAL, UNIQUE (t), UNIQUE (v))
+
+statement ok
+INSERT INTO t.spelled (n, t, v) VALUES
+  (1, '2026-12-29T18:05:34.980349Z', '24 hours'),
+  (2, '2026-12-29 18:05:34+00', '36 hours'),
+  (3, '2026-12-29', '0 seconds'),
+  (4, '0001-01-01', '90 days 5 seconds')
+
+query ITT
+SELECT n, t, v FROM t.spelled
+----
+1 2026-12-29 18:05:34.980349+00 1 day
+2 2026-12-29 18:05:34+00 1 day 12:00:00
+3 2026-12-29 00:00:00+00 00:00:00
+4 0001-01-01 00:00:00+00 90 days 00:00:05
+
+# So one that's shown can be written back, and equal ones are the same `UNIQUE` key.
+statement error UNIQUE \(v\)
+INSERT INTO t.spelled (v) VALUES ('1 day 12:00:00')
+
+statement error UNIQUE \(t\)
+INSERT INTO t.spelled (t) VALUES ('2026-12-29T19:05:34.980349+01:00')
+
+statement error isn't an interval
+INSERT INTO t.spelled (v) VALUES ('1:99:00')
 
 statement error out of range|INT
 INSERT INTO t.all (i) VALUES (2147483648)

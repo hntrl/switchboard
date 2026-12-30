@@ -447,10 +447,26 @@ async fn deliver(
     subscription: &bound::Subscription,
     positions: &[i64],
 ) -> Result<Result<(Vec<Object>, Object, Value), String>> {
+    let delivered = deliver_by(tx, catalog, definition, subscription, positions, false).await?;
+    match (delivered, positions) {
+        // Again, to say which event an upcast fails on.
+        (Err(_), [_]) => deliver_by(tx, catalog, definition, subscription, positions, true).await,
+        (delivered, _) => Ok(delivered),
+    }
+}
+
+async fn deliver_by(
+    tx: &Transaction<'_>,
+    catalog: &Catalog,
+    definition: &Subscription,
+    subscription: &bound::Subscription,
+    positions: &[i64],
+    explains: bool,
+) -> Result<Result<(Vec<Object>, Object, Value), String>> {
     let params: &[&(dyn ToSql + Sync)] = &[&positions];
+    let sql = compiler::deliver(subscription, explains);
     tx.batch_execute("SAVEPOINT deliver").await?;
-    let found = tx.query(&compiler::deliver(subscription), params).await;
-    match found.map_err(Error::from) {
+    match tx.query(&sql, params).await.map_err(Error::from) {
         Ok(found) => {
             let query = &subscription.query;
             let mut set = definition.options.clone();

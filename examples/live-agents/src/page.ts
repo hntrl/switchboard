@@ -33,7 +33,8 @@ function createCard(run: Run, parent: Run | undefined): HTMLElement {
   const card = find<HTMLElement>("li", document.importNode(template.content, true));
   find("h2", card).textContent = run.agent;
   find(".parent", card).textContent = parent ? `for ${parent.agent}` : "";
-  find<HTMLTimeElement>("time", card).dateTime = run.started_at;
+  // As ISO 8601, which is what every browser can read.
+  find<HTMLTimeElement>("time", card).dateTime = `${run.started_at.replace(" ", "T")}:00`;
   return card;
 }
 

@@ -117,8 +117,10 @@ impl Subscription {
         };
         let partition_by = data["partition_by"].as_array().into_iter().flatten();
         let seconds = |key: &str| -> Option<u32> {
-            let interval = data[key].as_str()?;
-            interval.strip_prefix("PT")?.strip_suffix('S')?.parse().ok()
+            match Const::from_text(data[key].as_str()?, Type::Interval).ok()? {
+                Const::Interval(seconds) => seconds.try_into().ok(),
+                _ => None,
+            }
         };
         Some(Self {
             name: text("name")?,
