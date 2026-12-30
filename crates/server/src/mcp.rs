@@ -162,8 +162,12 @@ impl Tools {
     }
 }
 
-/// `Mcp-Name` has to repeat the event's name, as the transport checks for a tool's.
+/// `Mcp-Name` has to repeat the event's name, as the transport checks for a tool's. Without a
+/// `name` it passes: reading the params says what's wrong with them.
 fn check_name(context: &RequestContext<RoleServer>, params: &Value) -> Result<(), ErrorData> {
+    let Some(event) = params["name"].as_str() else {
+        return Ok(());
+    };
     let name = context
         .extensions
         .get::<Parts>()
@@ -174,7 +178,7 @@ fn check_name(context: &RequestContext<RoleServer>, params: &Value) -> Result<()
         String::from_utf8(BASE64_STANDARD.decode(text).ok()?).ok()
     };
     let name = name.map(|name| encoded(name).unwrap_or_else(|| name.to_owned()));
-    if name.is_some() && name.as_deref() == params["name"].as_str() {
+    if name.as_deref() == Some(event) {
         return Ok(());
     }
     Err(ErrorData::new(
