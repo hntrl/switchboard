@@ -918,7 +918,7 @@ impl<'a, 'b> Grammar<'a, 'b> {
         let step = expression(&text).map_err(|problem| Diagnostic {
             message: format!("in STEP, {}", problem.message),
             at,
-            hint: problem.hint,
+            ..problem
         })?;
         self.expect(&Token::RParen, "`)`")?;
         Ok(Aggregate {

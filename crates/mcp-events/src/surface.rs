@@ -324,7 +324,7 @@ fn filter(event: &EventType, arguments: Map<String, Value>) -> Result<String> {
 }
 
 fn literal(value: Value, ty: Type) -> std::result::Result<Literal, String> {
-    let value = Const::from_json(value, ty)?;
+    let value = Const::from_json(value, ty).map_err(|problem| problem.to_string())?;
     Ok(match value.to_json() {
         Some(Value::Bool(value)) => Literal::Bool(value),
         Some(Value::String(text)) => Literal::String(text),

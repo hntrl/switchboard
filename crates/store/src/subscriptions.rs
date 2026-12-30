@@ -357,7 +357,7 @@ async fn run_past(
     queue: fn(&bound::Subscription, bool) -> String,
     name: &str,
     range: (i64, i64),
-) -> Result<Vec<(i64, String)>> {
+) -> Result<Vec<(i64, Diagnostic)>> {
     let statement = [queue(query, false)];
     let explained = [queue(query, true)];
     let mut failures = Vec::new();
@@ -391,19 +391,21 @@ pub(crate) async fn record_failure(
     name: &str,
     key: Option<&str>,
     position: i64,
-    error: &str,
+    why: &Diagnostic,
 ) -> Result<()> {
     let sql = "SELECT event FROM events WHERE position = $1";
     let event: String = writer.tx.query_one(sql, &[&position]).await?.get(0);
     let failure = Failure {
-        kind: "subscription",
-        name,
-        code: "query_failed",
-        error,
         position: Some(position),
         event: Some(&event),
         key,
-        ..Failure::default()
+        ..Failure::new(
+            "subscription",
+            name,
+            "event_skipped",
+            &why.code,
+            &why.message,
+        )
     };
     failures::record(writer, None, failure).await
 }
@@ -422,7 +424,7 @@ pub(crate) async fn attempt(
     tx: &Transaction<'_>,
     statements: &[String],
     params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-) -> Result<Option<String>> {
+) -> Result<Option<Diagnostic>> {
     tx.batch_execute("SAVEPOINT attempt").await?;
     for sql in statements {
         let prepared = tx.prepare_cached(sql).await?;
@@ -431,7 +433,7 @@ pub(crate) async fn attempt(
             Err(Error::Rejected(problem)) => {
                 tx.batch_execute("ROLLBACK TO SAVEPOINT attempt; RELEASE SAVEPOINT attempt")
                     .await?;
-                return Ok(Some(problem.message));
+                return Ok(Some(problem));
             }
             Err(error) => return Err(error),
         }

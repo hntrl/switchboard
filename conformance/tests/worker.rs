@@ -425,10 +425,10 @@ async fn an_event_its_query_cant_select_is_skipped() {
     assert!(taken.iter().all(|lease| lease["attempt"] == 1), "{taken:?}");
     let at = "SELECT _position FROM job.queued WHERE k = 'a' AND n = 0";
     let at = service.sql(at).await[0]["_position"].clone();
-    let failed = "SELECT kind, name, code, position, event, key, error FROM system.error";
+    let failed = "SELECT kind, name, outcome, code, position, event, key, error FROM system.error";
     let row = json!({
-        "kind": "subscription", "name": "s", "code": "query_failed", "position": at,
-        "event": "job.queued", "key": "a",
+        "kind": "subscription", "name": "s", "outcome": "event_skipped", "code": "22012",
+        "position": at, "event": "job.queued", "key": "a",
         "error": "division by zero",
     });
     assert_eq!(service.sql(failed).await, [row]);
@@ -474,8 +474,8 @@ async fn an_event_that_cant_be_upcast_is_skipped() {
     let error = format!(
         "`job.queued` version 1 can't be upcast to version 2 at the event {at}: division by zero"
     );
-    let failed = "SELECT name, position, key, error FROM system.error";
-    let row = |subscription: &str, key: Value| json!({ "name": subscription, "position": at, "key": key, "error": error });
+    let failed = "SELECT name, position, key, code, error FROM system.error";
+    let row = |subscription: &str, key: Value| json!({ "name": subscription, "position": at, "key": key, "code": "22012", "error": error });
 
     // It has a key, and can't be delivered.
     service.sql(&alter("")).await;
@@ -755,12 +755,13 @@ async fn an_option_can_come_from_the_event() {
         service.on("subscriptions/ack", &lease).await.expect("acks");
     }
     // A NULL that a required option can't take skips that event, and only that one.
-    let failed =
-        |name: &str| format!("SELECT position, key, error FROM system.error WHERE name = '{name}'");
+    let failed = |name: &str| {
+        format!("SELECT position, key, code, error FROM system.error WHERE name = '{name}'")
+    };
     let nulls = "SELECT _position FROM job.queued WHERE k IS NULL";
     let skipped = |at: &Value| {
         let error = "the option `about` has to be set, and its column is NULL";
-        json!({ "position": at["_position"], "key": "", "error": error })
+        json!({ "position": at["_position"], "key": "", "code": "23502", "error": error })
     };
     let at = service.sql(nulls).await;
     assert_eq!(service.sql(&failed("fed")).await, [skipped(&at[0])]);

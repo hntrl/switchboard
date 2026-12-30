@@ -125,7 +125,7 @@ CREATE SUBSCRIPTION supervise AS
 A query can fail on an event too, such as `body::INT` on text that isn't a number. So can an event type's `UPCAST` that it needs. That's not a failed delivery: the event is skipped, and the others still go out. The same goes for an event with NULL in a column that a `NOT NULL` option needs. [`system.error`](../reference/system-objects.md#systemerror) says which, and why:
 
 ```sql title="What was skipped?"
-SELECT name, position, error
+SELECT name, position, code, error
 FROM system.error
 WHERE kind = 'subscription'
 ORDER BY _position DESC

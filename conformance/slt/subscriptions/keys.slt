@@ -82,10 +82,10 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'casts'
 ----
 a 2 idle
 
-query TTTTTTTT
-SELECT kind, name, code, position, event, key, error, _appended_by FROM system.error
+query TTTTTTTTT
+SELECT kind, name, outcome, code, position, event, key, error, _appended_by FROM system.error
 ----
-subscription casts query_failed 18 job.queued NULL invalid input syntax for type integer: "many" switchboard
+subscription casts event_skipped 22P02 18 job.queued NULL invalid input syntax for type integer: "many" switchboard
 
 # Its events aren't read again.
 query T
@@ -98,10 +98,10 @@ statement ok
 ALTER SUBSCRIPTION casts AS SELECT * FROM job.queued WHERE 1 / (note::INT - 1) > 0
   PARTITION BY repo DELIVER TO pool
 
-query TTT
-SELECT position, key, error FROM system.error WHERE position <> 18
+query TTTT
+SELECT position, key, code, error FROM system.error WHERE position <> 18
 ----
-17 a division by zero
+17 a 22012 division by zero
 
 query TT
 SELECT key, lag FROM system.keys WHERE subscription = 'casts'
@@ -113,7 +113,7 @@ DROP SUBSCRIPTION casts
 
 # One that reads these events can fail on them too. That's skipped without another.
 statement ok
-CREATE SUBSCRIPTION watch AS SELECT * FROM log WHERE (data ->> 'code')::INT > 0
+CREATE SUBSCRIPTION watch AS SELECT * FROM log WHERE (data ->> 'outcome')::INT > 0
   FROM POSITION 0 DELIVER TO pool
 
 query T
@@ -166,3 +166,29 @@ SELECT name, count(*) AS n FROM system.error GROUP BY name ORDER BY name
 ----
 casts 2
 never 3
+
+# Each has Postgres's code for it, also when an UPCAST is what fails.
+statement ok
+CREATE EVENT x.noted VERSION 1 (n TEXT)
+
+statement count 5
+INSERT INTO x.noted (n) VALUES ('1'), ('two'), (NULL), ('3000000000'), ('0')
+
+statement ok
+ALTER EVENT x.noted ADD VERSION 2 (n INT NOT NULL) UPCAST FROM 1 AS SELECT n::INT AS n
+
+statement ok
+CREATE SUBSCRIPTION upcast AS SELECT * FROM x.noted WHERE 1 / n > 0 FROM POSITION 0 DELIVER TO pool
+
+query TT
+SELECT key, lag FROM system.keys WHERE subscription = 'upcast'
+----
+(empty) 1
+
+query T
+SELECT code FROM system.error WHERE name = 'upcast' ORDER BY _position
+----
+22P02
+23502
+22003
+22012

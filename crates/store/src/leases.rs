@@ -9,6 +9,7 @@ use deadpool_postgres::Transaction;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use switchboard_compiler as compiler;
+use switchboard_dialect::Diagnostic;
 use switchboard_dialect::ast::{Retry, Run};
 use switchboard_dialect::bound;
 use switchboard_dialect::catalog::{Catalog, Subscription};
@@ -446,7 +447,7 @@ async fn deliver(
     definition: &Subscription,
     subscription: &bound::Subscription,
     positions: &[i64],
-) -> Result<Result<(Vec<Object>, Object, Value), String>> {
+) -> Result<Result<(Vec<Object>, Object, Value), Diagnostic>> {
     let delivered = deliver_by(tx, catalog, definition, subscription, positions, false).await?;
     match (delivered, positions) {
         // Again, to say which event an upcast fails on.
@@ -462,7 +463,7 @@ async fn deliver_by(
     subscription: &bound::Subscription,
     positions: &[i64],
     explains: bool,
-) -> Result<Result<(Vec<Object>, Object, Value), String>> {
+) -> Result<Result<(Vec<Object>, Object, Value), Diagnostic>> {
     let params: &[&(dyn ToSql + Sync)] = &[&positions];
     let sql = compiler::deliver(subscription, explains);
     tx.batch_execute("SAVEPOINT deliver").await?;
@@ -487,7 +488,7 @@ async fn deliver_by(
         Err(Error::Rejected(problem)) => {
             tx.batch_execute("ROLLBACK TO SAVEPOINT deliver; RELEASE SAVEPOINT deliver")
                 .await?;
-            Ok(Err(problem.message))
+            Ok(Err(problem))
         }
         Err(error) => Err(error),
     }

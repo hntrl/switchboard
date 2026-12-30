@@ -107,7 +107,7 @@ A key over 512 bytes is cut to its first 100 characters and a hash.
 If the `SELECT`, `WHERE` or `PARTITION BY` fails on an event, such as a cast of text that isn't a number, that event is skipped. The same goes for one that [can't be upcast](events.md#events-that-cant-be-upcast), and one with NULL in a column that a `NOT NULL` option without a default uses. The others still go out, including the rest of its batch. Each one skipped is recorded as a [`system.error`](../system-objects.md#systemerror) event, with its position and the error:
 
 ```sql title="What was skipped, and why?"
-SELECT name, position, event, key, error FROM system.error WHERE code = 'query_failed';
+SELECT name, position, event, key, code, error FROM system.error WHERE kind = 'subscription';
 ```
 
 An `ALTER` that fixes the query applies from then on. To deliver what was skipped before that, create another subscription with `FROM POSITION`.

@@ -45,7 +45,7 @@ A listener remembers where it was, so a restart or an outage doesn't lose or rep
 An event that can't be stored, such as one that doesn't match the server's own schema, is skipped, and listening goes on. Each one is recorded, with the message the server sent:
 
 ```sql title="What was skipped, and why?"
-SELECT event, event_id, error, payload
+SELECT event, event_id, code, error, payload
 FROM system.error
 WHERE kind = 'mcp_server' AND name = 'pagerduty';
 ```

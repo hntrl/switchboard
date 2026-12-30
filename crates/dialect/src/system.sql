@@ -93,6 +93,7 @@ CREATE EVENT system.aggregate.created VERSION 1 (
 ) DESCRIPTION 'An aggregate was created. `definition` is its CREATE AGGREGATE statement.';
 
 CREATE EVENT system.error VERSION 1 (
-  kind TEXT NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL, error TEXT NOT NULL,
+  kind TEXT NOT NULL, name TEXT NOT NULL, outcome TEXT NOT NULL,
+  code TEXT NOT NULL, error TEXT NOT NULL,
   position BIGINT, event TEXT, event_id TEXT, key TEXT, payload JSONB
-) DESCRIPTION 'Something failed while Switchboard was working by itself. `kind` and `name` say what, such as a subscription, `code` is the sort of failure, and `error` is the message. The rest is the event it failed on: `position` if it''s in the log, or `event_id`, the sender''s id, and `payload`, the whole message, if it isn''t.';
+) DESCRIPTION 'Something failed while Switchboard was working by itself. `kind` and `name` say what, such as a subscription, `outcome` is what came of it, `code` is the SQLSTATE that says why, and `error` is the message. The rest is the event it failed on: `position` if it''s in the log, or `event_id`, the sender''s id, and `payload`, the whole message, if it isn''t.';

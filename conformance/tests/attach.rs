@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Json, Response};
 use futures_util::{StreamExt, stream};
 use serde_json::{Map, Value, json};
 use switchboard_conformance::{fresh_log, fresh_store, open_store, serve};
+use switchboard_dialect::SqlState;
 use switchboard_mcp_events::{Config, Listeners};
 use switchboard_server::sql;
 use switchboard_store::{Arrival, Batch, Outcome, Skipped};
@@ -182,23 +183,25 @@ async fn a_batch_is_stored_without_the_events_that_cant_be() {
     let long: String = (0..1000).map(hash).collect();
     let unreadable = Skipped {
         id: None,
+        code: SqlState::PROTOCOL_VIOLATION,
         reason: "it's malformed: k3y".to_owned(),
         message: json!({ "data": { "k3y": ["Bearer k3y"] } }),
     };
     // The listeners replace NUL, so this stands for whatever Postgres refuses.
     let unstorable = Skipped {
         id: Some("5".to_owned()),
+        code: SqlState::PROTOCOL_VIOLATION,
         reason: "it's malformed".to_owned(),
         message: json!("\0"),
     };
     let batch = Batch {
         events: vec![
             arrival("1", json!(1)),
-            Err(unreadable),
+            Err(Box::new(unreadable)),
             arrival("2", json!("two")),
             arrival(&long, json!(3)),
             arrival("4", json!(4)),
-            Err(unstorable),
+            Err(Box::new(unstorable)),
         ],
         cursor: Some(Some("c4".to_owned())),
         gap: false,
@@ -228,31 +231,38 @@ async fn a_batch_is_stored_without_the_events_that_cant_be() {
     // Each is in the log once, without the token.
     let skips = run(
         &log,
-        "SELECT kind, name, code, error, event, event_id, payload, _appended_by FROM system.error \
+        "SELECT kind, name, outcome, code, error, event, event_id, payload, _appended_by FROM system.error \
          ORDER BY _position",
     )
     .await;
     let expected = [
         (
             Value::Null,
+            "08P01",
             "it's malformed: <hidden>",
             json!({ "data": { "<hidden>": ["Bearer <hidden>"] } }),
         ),
-        (json!("2"), "`n` is BIGINT", message("2", &json!("two"))),
-        (json!(long), "index row", message(&long, &json!(3))),
+        (
+            json!("2"),
+            "22P02",
+            "`n` is BIGINT",
+            message("2", &json!("two")),
+        ),
+        (json!(long), "54000", "index row", message(&long, &json!(3))),
         (
             json!("5"),
+            "08P01",
             "it's malformed, and its payload can't be kept: ",
             Value::Null,
         ),
     ];
     assert_eq!(skips.len(), expected.len(), "{skips:?}");
-    for (skip, (id, reason, payload)) in skips.iter().zip(expected) {
+    for (skip, (id, code, reason, payload)) in skips.iter().zip(expected) {
         assert_eq!((&skip["event_id"], &skip["payload"]), (&id, &payload));
         let given = skip["error"].as_str().expect("an error");
         assert!(given.starts_with(reason), "{given}");
-        let what = ["kind", "name", "code", "event"].map(|column| &skip[column]);
-        assert_eq!(what, ["mcp_server", "up", "event_skipped", "up.a.b"]);
+        let what = ["kind", "name", "outcome", "code", "event"].map(|column| &skip[column]);
+        assert_eq!(what, ["mcp_server", "up", "event_skipped", code, "up.a.b"]);
         assert_eq!(skip["_appended_by"], "switchboard");
     }
     let waiting = "SELECT lag FROM system.keys WHERE subscription = 'skips'";

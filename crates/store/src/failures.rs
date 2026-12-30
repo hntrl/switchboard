@@ -1,6 +1,7 @@
 //! What fails while the layer works by itself, recorded in the log as `system.error`.
 
 use serde_json::{Map, Value};
+use switchboard_dialect::SqlState;
 
 use crate::LAYER;
 use crate::error::{Error, Result};
@@ -9,14 +10,16 @@ use crate::events::{NewEvent, Writer};
 const ERROR: &str = "system.error";
 
 /// One failure. Its fields are the columns of `system.error`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Failure<'a> {
     /// The sort of thing that failed, such as `subscription`.
     pub kind: &'static str,
     /// The name of the thing that failed.
     pub name: &'a str,
-    /// What went wrong, in a word that never changes, such as `query_failed`.
-    pub code: &'static str,
+    /// What came of it, such as `event_skipped`.
+    pub outcome: &'static str,
+    /// Why it failed.
+    pub code: &'a SqlState,
     pub error: &'a str,
     /// The event it failed on: where that is, if it's in the log.
     pub position: Option<i64>,
@@ -27,12 +30,34 @@ pub(crate) struct Failure<'a> {
     pub payload: Option<&'a Value>,
 }
 
-impl Failure<'_> {
+impl<'a> Failure<'a> {
+    pub fn new(
+        kind: &'static str,
+        name: &'a str,
+        outcome: &'static str,
+        code: &'a SqlState,
+        error: &'a str,
+    ) -> Self {
+        Self {
+            kind,
+            name,
+            outcome,
+            code,
+            error,
+            position: None,
+            event: None,
+            event_id: None,
+            key: None,
+            payload: None,
+        }
+    }
+
     fn data(&self) -> Map<String, Value> {
         let columns = [
             ("kind", Some(self.kind.into())),
             ("name", Some(self.name.into())),
-            ("code", Some(self.code.into())),
+            ("outcome", Some(self.outcome.into())),
+            ("code", Some(self.code.as_str().into())),
             // Postgres text can't hold NUL, and the error quotes what it's about.
             ("error", Some(self.error.replace('\0', "").into())),
             ("position", self.position.map(Value::from)),

@@ -11,6 +11,7 @@ use crate::bound::{self, View};
 use crate::catalog::{Catalog, Change, EventType, Projection};
 use crate::diagnostic::{Diagnostic, Location, Result};
 use crate::print::{definition, event_name, ident};
+use crate::sqlstate::SqlState;
 use crate::types::{Const, Type};
 
 /// Options as they were given, without the defaults.
@@ -181,12 +182,13 @@ impl Catalog {
     }
 
     /// Every option of a delivery to `target`, where `options` are the ones that are set.
-    pub fn delivery_options(&self, target: &str, options: &Options) -> Result<Json, String> {
+    pub fn delivery_options(&self, target: &str, options: &Options) -> Result<Json> {
         let defs = self.subscription_options(target);
         match unset(defs, &options.keys().collect::<Vec<_>>()) {
-            Some(name) => Err(format!(
-                "the option `{name}` has to be set, and its column is NULL"
-            )),
+            Some(name) => {
+                let problem = format!("the option `{name}` has to be set, and its column is NULL");
+                Err(Diagnostic::new(problem, None).code(SqlState::NOT_NULL_VIOLATION))
+            }
             None => Ok(filled(defs, options)),
         }
     }

@@ -7,8 +7,8 @@ use deadpool_postgres::ClientWrapper;
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 use switchboard_dialect::ast::{Secret, Statement};
-use switchboard_dialect::bind;
 use switchboard_dialect::catalog::{Change, McpServer, Offer};
+use switchboard_dialect::{SqlState, bind};
 
 use crate::Store;
 use crate::error::{Error, Result};
@@ -91,6 +91,7 @@ pub struct Arrival {
 pub struct Skipped {
     /// The server's id for it, if it has one.
     pub id: Option<String>,
+    pub code: SqlState,
     pub reason: String,
     /// The whole message it came in.
     pub message: Value,
@@ -100,7 +101,7 @@ pub struct Skipped {
 #[derive(Debug, Clone, Default)]
 pub struct Batch {
     /// An `Err` couldn't be read.
-    pub events: Vec<Result<Arrival, Skipped>>,
+    pub events: Vec<Result<Arrival, Box<Skipped>>>,
     /// Where to resume after `events`. The inner `None` is an event type with no replay.
     pub cursor: Option<Option<String>>,
     /// The server skipped events before these.
@@ -299,7 +300,7 @@ impl Store {
             let arrival = match arrival {
                 Ok(arrival) => arrival,
                 Err(unreadable) => {
-                    last_skipped = Some(record_skip(&mut writer, listener, unreadable).await?);
+                    last_skipped = Some(record_skip(&mut writer, listener, *unreadable).await?);
                     continue;
                 }
             };
@@ -325,6 +326,7 @@ impl Store {
                 Err(Error::Rejected(problem)) => {
                     let skipped = Skipped {
                         id: Some(arrival.id),
+                        code: problem.code,
                         reason: problem.message,
                         message: arrival.message,
                     };
@@ -432,14 +434,16 @@ async fn record_skip(
     let sql = "SELECT encode(sha256(convert_to($1, 'UTF8')), 'hex')";
     let id: String = writer.tx.query_one(sql, &[&key]).await?.get(0);
     let failure = Failure {
-        kind: "mcp_server",
-        name: &listener.server.name,
-        code: "event_skipped",
-        error: &skipped.reason,
         event: Some(&listener.event()),
         event_id: skipped.id.as_deref(),
         payload: Some(&skipped.message),
-        ..Failure::default()
+        ..Failure::new(
+            "mcp_server",
+            &listener.server.name,
+            "event_skipped",
+            &skipped.code,
+            &skipped.reason,
+        )
     };
     failures::record(writer, Some(&id), failure).await?;
     Ok(skipped)

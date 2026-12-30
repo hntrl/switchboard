@@ -9,10 +9,10 @@ use reqwest::Url;
 use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde_json::Value;
-use switchboard_dialect::Diagnostic;
 use switchboard_dialect::ast::{Secret, Statement};
 use switchboard_dialect::catalog::{McpServer, Offer};
 use switchboard_dialect::types::{Const, Type};
+use switchboard_dialect::{Diagnostic, SqlState};
 use switchboard_store::{
     Arrival, Batch, Error, Listener, Outcome, Skipped, Status, Store, replace_text,
 };
@@ -532,17 +532,18 @@ pub(crate) fn terminated(error: &Value) -> Trouble {
 }
 
 /// `event`, an [`Occurrence`], or why it can't be read.
-pub(crate) fn arrival(mut message: Value) -> Result<Arrival, Skipped> {
+pub(crate) fn arrival(mut message: Value) -> Result<Arrival, Box<Skipped>> {
     // Postgres can't store NUL, and whoever writes a pull request's title could send one.
     replace_text(&mut message, "\0", "\u{fffd}");
     let event = match Occurrence::deserialize(&message) {
         Ok(event) => event,
         Err(error) => {
-            return Err(Skipped {
+            return Err(Box::new(Skipped {
                 id: message["eventId"].as_str().map(str::to_owned),
+                code: SqlState::PROTOCOL_VIOLATION,
                 reason: format!("it's malformed: {error}"),
                 message,
-            });
+            }));
         }
     };
     // A timestamp that can't be read is no reason to lose the event.
