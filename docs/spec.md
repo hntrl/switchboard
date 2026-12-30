@@ -227,7 +227,7 @@ DETACH MCP SERVER pagerduty;           -- stop listening; history stays
 
 These listeners are the only outbound connections the layer makes. Producers that aren't MCP servers just `INSERT`.
 
-**The read-only MCP Events surface.** The layer is also an MCP Events server for clients that only want to watch. `events/list` lists every `EVENT`, with its columns as `payloadSchema`. `events/poll` is `SELECT … WHERE _position > cursor`, with the arguments as the filter: each names a column and the value it has to equal. The `eventId` is the position, because `_id` is unique only within a writer. `events/stream` is the same query as a live tail, and ends if the event type is dropped or loses a column. Webhook delivery isn't offered, and SEP-3415 makes every mode optional. A client that needs keys, leases or retries should use a subscription.
+**The read-only MCP Events surface.** The layer is also an MCP Events server for clients that only want to watch. `events/list` lists every `EVENT`, with its columns as `payloadSchema`. `events/poll` is `SELECT … WHERE _position > cursor`, with the arguments as the filter: each names a column and the value it has to equal, and `_where` is a condition in the dialect (`{"_where": "n > 1 AND tag LIKE 'a%'"}`), parsed and bound like any other. A bad one is an invalid-params error with the usual message. The `eventId` is the position, because `_id` is unique only within a writer. `events/stream` is the same query as a live tail, and ends if the event type is dropped or loses a column. Webhook delivery isn't offered, and SEP-3415 makes every mode optional. A client that needs keys, leases or retries should use a subscription.
 
 ## Subscriptions
 

@@ -23,5 +23,5 @@ pub mod types;
 
 pub use diagnostic::{Diagnostic, Location};
 pub use lower::is_name;
-pub use parse::{data_type, parse};
+pub use parse::{data_type, expression, parse};
 pub use print::{event_name, ident};

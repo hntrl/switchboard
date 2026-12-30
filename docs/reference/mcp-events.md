@@ -20,7 +20,14 @@ Lists every event type, including `system.*`:
   "delivery": ["poll", "push"],
   "inputSchema": {
     "type": "object",
-    "properties": { "repo": { "type": "string" }, "number": { "type": "integer" } },
+    "properties": {
+      "repo": { "type": "string" },
+      "number": { "type": "integer" },
+      "_where": {
+        "type": "string",
+        "description": "A condition over the columns, as after WHERE in the SQL dialect."
+      }
+    },
     "additionalProperties": false
   },
   "payloadSchema": {
@@ -49,7 +56,7 @@ curl http://127.0.0.1:7922/mcp \
 | parameter | |
 | --- | --- |
 | `name` | the event type. Required |
-| `arguments` | columns and the values they have to equal |
+| `arguments` | columns and the values they have to equal, and a [condition](#conditions) in `_where` |
 | `cursor` | read what comes after this. Without one, you get no events, only a cursor for now |
 | `maxEvents` | at most this many, up to 1000 |
 | `maxAgeMs` | skip events that were added longer ago than this |
@@ -79,6 +86,16 @@ curl http://127.0.0.1:7922/mcp \
 - When `hasMore` is `true`, poll again right away. Otherwise, wait for `nextPollMs`.
 - `truncated` is `true` when `maxAgeMs` skipped something.
 
+### Conditions
+
+For more than equality, put a condition in the `_where` argument. It's what you'd write after `WHERE` in a [SELECT](sql/select.md), and can use any column, including the ones that start with `_`:
+
+```json title="Arguments: one repo's newer pull requests"
+{ "repo": "acme/app", "_where": "number > 100 AND _writer = 'github'" }
+```
+
+An event has to match every argument. One that doesn't match is never sent.
+
 ## events/stream
 
 Takes the same parameters as a poll, except `maxEvents`, and stays open. It answers with server-sent events, each a notification:
@@ -88,7 +105,7 @@ Takes the same parameters as a poll, except `maxEvents`, and stays open. It answ
 | `notifications/events/active` | the first one, with the `cursor` it starts from |
 | `notifications/events/event` | an event, in the same form as in a poll |
 | `notifications/events/heartbeat` | the current `cursor`, after 15 seconds with nothing new |
-| `notifications/events/terminated` | the last one, with an `error`, when the event type was dropped or lost a column |
+| `notifications/events/terminated` | the last one, with an `error`, when the event type was dropped or lost a column, or the condition failed on an event |
 
 If the connection drops, open another one with the last `cursor` you got.
 
@@ -96,7 +113,7 @@ If the connection drops, open another one with the last `cursor` you got.
 
 | code | when |
 | --- | --- |
-| `-32602` | a parameter is wrong, such as an argument that isn't a column |
+| `-32602` | a parameter is wrong, such as an argument that isn't a column, or a condition that can't run |
 | `-32020` | `Mcp-Name` is missing or doesn't match `name` |
 | `-32023` | there's no such event type |
 | `-32026` | the event type changed while you were streaming it. List the types again |

@@ -43,7 +43,7 @@ pub fn parse(sql: &str) -> Result<Vec<Statement>> {
 }
 
 /// Parses `text` as one expression.
-fn expression(text: &str) -> Result<Expr> {
+pub fn expression(text: &str) -> Result<Expr> {
     let dialect = Switchboard::default();
     let mut parser = Parser::new(&dialect)
         .try_with_sql(text)

@@ -80,4 +80,4 @@ The events it already added stay in the log.
 
 ## Watch Switchboard from another client
 
-It works the other way too. Switchboard is an MCP Events server itself, so a client that supports them can list its event types, poll them or stream them [from `/mcp`](../reference/mcp-events.md). That's read-only, and there are no retries. For work that has to get done, use a [subscription](subscriptions.md).
+It works the other way too. Switchboard is an MCP Events server itself, so a client that supports them can list its event types, poll them or stream them [from `/mcp`](../reference/mcp-events.md). They can filter with a condition in the dialect. That's read-only, and there are no retries. For work that has to get done, use a [subscription](subscriptions.md).
