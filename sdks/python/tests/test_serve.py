@@ -29,7 +29,7 @@ CREATE TARGET other TYPE shell OPTIONS (path = '/b');
 def subscribe(name: str, target: str = "box", clauses: str = "") -> str:
     return (
         f"CREATE SUBSCRIPTION {name} AS SELECT k, n FROM job.queued PARTITION BY k "
-        f"MAX ATTEMPTS 2 DELIVER TO {target} {clauses}"
+        f"MAX ATTEMPTS 2 RETRY AFTER 0 SECONDS DELIVER TO {target} {clauses}"
     )
 
 

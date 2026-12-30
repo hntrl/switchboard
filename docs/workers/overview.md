@@ -83,7 +83,7 @@ The worker creates a thread that doesn't exist. Deliveries to one thread run one
 1. The worker takes a key's next event, or a batch of them with `COALESCE AFTER`. The key is leased, so nobody else gets it.
 2. It finds the delivery's thread, or creates it, and gives the agent the events. Each key has its own thread, unless the subscription [names one](#threads).
 3. Codex, Claude and Pi get `run_statement` for that run, and what they insert names the events they were given. The LangGraph worker doesn't pass it on, so a graph that writes events has to connect to the server itself.
-4. Once the harness has started the run, the worker acks the delivery and the key moves on. If the run can't be started, that's a failed attempt, and the same events are delivered again after a wait: 1 second, then 2, then 4, up to a minute.
+4. Once the harness has started the run, the worker acks the delivery and the key moves on. If the run can't be started, that's a failed attempt, and the same events are delivered again after a wait: 1 second, then 2, then 4, up to a minute, or what your [`RETRY AFTER`](../reference/sql/subscriptions.md#create-subscription) says.
 5. After five failed attempts, or your `MAX ATTEMPTS`, the key parks. `RESUME KEY` tries again and `SKIP EVENT` moves past the event.
 
 A run that fails after it has started is [the harness's to recover](../guide/agent-runs.md#when-a-run-fails), and isn't delivered again.

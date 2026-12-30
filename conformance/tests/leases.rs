@@ -33,8 +33,6 @@ const WORKERS: u64 = 6;
 const EVENTS_EACH: usize = 40;
 const LEASE: f64 = 0.15;
 const MAX_ATTEMPTS: i64 = 3;
-/// Between the first failed attempt and the second.
-const WAIT: Duration = Duration::from_millis(40);
 /// Long enough to deliver everything once the faults stop.
 const DRAIN: Duration = Duration::from_secs(30);
 
@@ -45,14 +43,16 @@ CREATE EVENT job.queued VERSION 1 (
 CREATE TARGET TYPE worker VERSION 1;
 CREATE TARGET pool TYPE worker;
 CREATE SUBSCRIPTION each AS SELECT *, 1 / s AS one FROM job.queued WHERE wanted AND 1 / w = 1
-  PARTITION BY k MAX ATTEMPTS 3 DELIVER TO pool;
+  PARTITION BY k MAX ATTEMPTS 3 RETRY AFTER 0 SECONDS DELIVER TO pool;
 CREATE SUBSCRIPTION bursts AS SELECT *, 1 / s AS one FROM job.queued WHERE wanted AND 1 / w = 1
-  PARTITION BY k COALESCE AFTER 1 SECOND MAX ATTEMPTS 3 DELIVER TO pool;
+  PARTITION BY k COALESCE AFTER 1 SECOND MAX ATTEMPTS 3 RETRY AFTER 0 SECONDS
+  DELIVER TO pool;
 INSERT INTO job.queued (_id, k, wanted, poison, w, s) VALUES ('first', 'a', TRUE, FALSE, 1, 1);
 ";
-/// Made by a run of `each` on key `a`, so what it delivers has that key too.
+/// Made by a run of `each` on key `a`, so what it delivers has that key too. It's the one that
+/// waits between attempts, because it has the fewest events: 1 second, and then 2.
 const SHARES: &str = "CREATE SUBSCRIPTION shares AS SELECT * FROM job.queued
-  WHERE wanted AND k = 'b' MAX ATTEMPTS 3 DELIVER TO CURRENT";
+  WHERE wanted AND k = 'b' MAX ATTEMPTS 3 RETRY AFTER 1 SECOND DELIVER TO CURRENT";
 
 #[tokio::test]
 async fn leases_hold_through_faults() {
@@ -159,7 +159,8 @@ async fn case(seed: u64) -> Result<(), String> {
     }
     // Matches again everything that's waiting, and comes to the same.
     let alter = "ALTER SUBSCRIPTION each AS SELECT *, 1 / s AS one FROM job.queued \
-                 WHERE wanted AND 1 / w = 1 AND TRUE PARTITION BY k MAX ATTEMPTS 3 DELIVER TO pool";
+                 WHERE wanted AND 1 / w = 1 AND TRUE PARTITION BY k MAX ATTEMPTS 3 \
+                 RETRY AFTER 0 SECONDS DELIVER TO pool";
     world.insist("setup", alter).await;
     sleep(Duration::from_millis(300)).await;
     world.calm.cancel();
@@ -183,8 +184,7 @@ async fn case(seed: u64) -> Result<(), String> {
 }
 
 fn listeners(store: Store) -> Arc<Listeners> {
-    let store = Arc::new(store.retry_after(WAIT));
-    Arc::new(Listeners::new(store, Mcp::default()))
+    Arc::new(Listeners::new(Arc::new(store), Mcp::default()))
 }
 
 fn serve(log: Arc<Listeners>) -> (Arc<Listeners>, Router) {
@@ -508,7 +508,7 @@ async fn check_failed(world: &World, events: &[Value]) -> Result<(), String> {
 }
 
 /// Checks that nobody got a key while someone else held it, or too soon after a failed attempt.
-fn check_holders(lane: &[Delivery]) -> Result<(), String> {
+fn check_holders(subscription: &str, lane: &[Delivery]) -> Result<(), String> {
     for (one, next) in lane.iter().zip(lane.iter().skip(1)) {
         if one.end == End::None && next.granted < one.until {
             return Err(format!(
@@ -524,7 +524,10 @@ fn check_holders(lane: &[Delivery]) -> Result<(), String> {
             // The one that failed may have been a take that was cut off.
             _ => one.failed.unwrap_or(one.granted).min(one.until),
         };
-        let wait = WAIT * (1 << (one.attempt - 1));
+        let wait = match subscription {
+            "shares" => Duration::from_secs(1 << (one.attempt - 1)),
+            _ => Duration::ZERO,
+        };
         if next.granted < failed + wait {
             return Err(format!("{} got it too soon to try again", next.worker));
         }
@@ -535,7 +538,7 @@ fn check_holders(lane: &[Delivery]) -> Result<(), String> {
 /// Checks one key's deliveries, in the order they were granted, against its events: each
 /// one's position, and whether it's poison.
 fn check_lane(subscription: &str, queue: &[(i64, bool)], lane: &[Delivery]) -> Result<(), String> {
-    check_holders(lane)?;
+    check_holders(subscription, lane)?;
     // Where the key may be: past which event. An answer that got lost leaves both.
     let mut past = BTreeSet::from([0]);
     for delivery in lane {

@@ -139,6 +139,7 @@ pub struct Subscription {
     /// In seconds.
     pub coalesce_after: Option<u32>,
     pub max_attempts: u32,
+    pub retry: Retry,
     pub deliver_to: DeliverTo,
     pub options: Vec<(Name, OptionValue)>,
     pub from_position: Option<u64>,
@@ -171,6 +172,19 @@ pub struct Run {
 
 /// How many times a key is delivered before it parks, unless `MAX ATTEMPTS` says.
 pub const MAX_ATTEMPTS: u32 = 5;
+
+/// How long a key waits after a failed delivery, in seconds. It's twice as long each time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retry {
+    pub after: u32,
+    pub up_to: u32,
+}
+
+/// What applies unless `RETRY AFTER` says.
+pub const RETRY: Retry = Retry {
+    after: 1,
+    up_to: 60,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TargetType {

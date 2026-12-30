@@ -204,8 +204,14 @@ impl Generator {
             };
             ("CREATE", key, start)
         };
+        let retries = [
+            "",
+            " RETRY AFTER 0 SECONDS",
+            " RETRY AFTER 2 SECONDS UP TO 1 HOUR",
+        ];
+        let retry = self.pick(&retries);
         self.next_subscription = Some((name, Some(key.clone())));
-        format!("{verb} SUBSCRIPTION {name} AS {query}{key}{start}")
+        format!("{verb} SUBSCRIPTION {name} AS {query}{retry}{key}{start}")
     }
 
     /// Creates a projection, alters it if it's there, or drops it. Now and then it's an

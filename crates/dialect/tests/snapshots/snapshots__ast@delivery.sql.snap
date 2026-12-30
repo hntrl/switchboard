@@ -111,6 +111,10 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
                 120,
             ),
             max_attempts: 5,
+            retry: Retry {
+                after: 1,
+                up_to: 60,
+            },
             deliver_to: Target(
                 `fixer`,
             ),
@@ -160,6 +164,10 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
             ],
             coalesce_after: None,
             max_attempts: 5,
+            retry: Retry {
+                after: 1,
+                up_to: 60,
+            },
             deliver_to: Target(
                 `fixer`,
             ),
@@ -216,6 +224,121 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
             partition_by: [],
             coalesce_after: None,
             max_attempts: 3,
+            retry: Retry {
+                after: 1,
+                up_to: 60,
+            },
+            deliver_to: Target(
+                `fixer`,
+            ),
+            options: [],
+            from_position: None,
+        },
+    ),
+    AlterSubscription(
+        Subscription {
+            name: `fix_ci`,
+            query: Select {
+                distinct: false,
+                items: [
+                    Wildcard,
+                ],
+                from: [
+                    Log,
+                ],
+                alias: None,
+                join: None,
+                as_of: None,
+                min_position: None,
+                session: None,
+                filter: None,
+                group_by: [],
+                having: None,
+                order_by: [],
+                limit: None,
+                offset: None,
+            },
+            partition_by: [],
+            coalesce_after: None,
+            max_attempts: 5,
+            retry: Retry {
+                after: 5,
+                up_to: 3600,
+            },
+            deliver_to: Target(
+                `fixer`,
+            ),
+            options: [],
+            from_position: None,
+        },
+    ),
+    AlterSubscription(
+        Subscription {
+            name: `fix_ci`,
+            query: Select {
+                distinct: false,
+                items: [
+                    Wildcard,
+                ],
+                from: [
+                    Log,
+                ],
+                alias: None,
+                join: None,
+                as_of: None,
+                min_position: None,
+                session: None,
+                filter: None,
+                group_by: [],
+                having: None,
+                order_by: [],
+                limit: None,
+                offset: None,
+            },
+            partition_by: [],
+            coalesce_after: None,
+            max_attempts: 5,
+            retry: Retry {
+                after: 0,
+                up_to: 60,
+            },
+            deliver_to: Target(
+                `fixer`,
+            ),
+            options: [],
+            from_position: None,
+        },
+    ),
+    AlterSubscription(
+        Subscription {
+            name: `fix_ci`,
+            query: Select {
+                distinct: false,
+                items: [
+                    Wildcard,
+                ],
+                from: [
+                    Log,
+                ],
+                alias: None,
+                join: None,
+                as_of: None,
+                min_position: None,
+                session: None,
+                filter: None,
+                group_by: [],
+                having: None,
+                order_by: [],
+                limit: None,
+                offset: None,
+            },
+            partition_by: [],
+            coalesce_after: None,
+            max_attempts: 5,
+            retry: Retry {
+                after: 300,
+                up_to: 300,
+            },
             deliver_to: Target(
                 `fixer`,
             ),
@@ -249,6 +372,10 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
             partition_by: [],
             coalesce_after: None,
             max_attempts: 5,
+            retry: Retry {
+                after: 1,
+                up_to: 60,
+            },
             deliver_to: Current(
                 None,
             ),
@@ -282,6 +409,10 @@ input_file: crates/dialect/tests/inputs/ast/delivery.sql
             partition_by: [],
             coalesce_after: None,
             max_attempts: 5,
+            retry: Retry {
+                after: 1,
+                up_to: 60,
+            },
             deliver_to: Target(
                 `current`,
             ),

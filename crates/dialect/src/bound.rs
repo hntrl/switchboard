@@ -228,6 +228,8 @@ impl View {
                 ("partition_by", TEXTS),
                 ("coalesce_after", Type::Interval),
                 ("max_attempts", Type::Int),
+                ("retry_after", Type::Interval),
+                ("retry_up_to", Type::Interval),
                 ("deliver_to", Type::Text),
                 ("options", Type::Jsonb),
                 ("option_columns", Type::Jsonb),

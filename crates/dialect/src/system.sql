@@ -50,14 +50,16 @@ CREATE EVENT system.target.dropped VERSION 1 (
 CREATE EVENT system.subscription.created VERSION 1 (
   name TEXT NOT NULL, query TEXT NOT NULL, partition_by TEXT[],
   deliver_to TEXT NOT NULL, options JSONB, option_columns JSONB,
-  coalesce_after INTERVAL, max_attempts INT NOT NULL, from_position BIGINT,
+  coalesce_after INTERVAL, max_attempts INT NOT NULL,
+  retry_after INTERVAL NOT NULL, retry_up_to INTERVAL NOT NULL, from_position BIGINT,
   origin TEXT, origin_key TEXT
 ) DESCRIPTION 'A subscription was created. `origin` and `origin_key` are the subscription and key that `DELIVER TO CURRENT` stands for. `option_columns` names the column that each option gets its value from, for the ones that aren''t constants.';
 
 CREATE EVENT system.subscription.altered VERSION 1 (
   name TEXT NOT NULL, query TEXT NOT NULL, partition_by TEXT[],
   deliver_to TEXT NOT NULL, options JSONB, option_columns JSONB,
-  coalesce_after INTERVAL, max_attempts INT NOT NULL, from_position BIGINT,
+  coalesce_after INTERVAL, max_attempts INT NOT NULL,
+  retry_after INTERVAL NOT NULL, retry_up_to INTERVAL NOT NULL, from_position BIGINT,
   origin TEXT, origin_key TEXT
 ) DESCRIPTION 'A subscription was altered. The columns hold its whole new definition.';
 

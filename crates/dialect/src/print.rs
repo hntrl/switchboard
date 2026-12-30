@@ -184,6 +184,8 @@ impl Display for Subscription {
             write!(f, " COALESCE AFTER {seconds} SECONDS")?;
         }
         write!(f, " MAX ATTEMPTS {}", self.max_attempts)?;
+        let Retry { after, up_to } = self.retry;
+        write!(f, " RETRY AFTER {after} SECONDS UP TO {up_to} SECONDS")?;
         if let Some(position) = self.from_position {
             write!(f, " FROM POSITION {position}")?;
         }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
 
-use crate::ast::{self, DeliverTo, InsertValue, Name, OptionDef, OptionValue, Statement};
+use crate::ast::{self, DeliverTo, InsertValue, Name, OptionDef, OptionValue, Retry, Statement};
 use crate::bind::{self, constant};
 use crate::bound::{self, View};
 use crate::catalog::{Catalog, Change, EventType, Projection};
@@ -32,6 +32,7 @@ pub struct Subscription {
     /// In seconds.
     pub coalesce_after: Option<u32>,
     pub max_attempts: u32,
+    pub retry: Retry,
     pub deliver_to: String,
     pub options: Options,
     /// The options that aren't constants, each with the column of the event that has its value.
@@ -100,6 +101,8 @@ impl Subscription {
             "option_columns": self.option_columns,
             "coalesce_after": self.coalesce_after.map(interval),
             "max_attempts": self.max_attempts,
+            "retry_after": interval(self.retry.after),
+            "retry_up_to": interval(self.retry.up_to),
             "from_position": self.from_position,
             "origin": self.origin.as_ref().map(|origin| &origin.subscription),
             "origin_key": self.origin.as_ref().map(|origin| &origin.key),
@@ -113,22 +116,25 @@ impl Subscription {
             return None;
         };
         let partition_by = data["partition_by"].as_array().into_iter().flatten();
-        let coalesce_after = text("coalesce_after");
-        let coalesce_after = coalesce_after.map(|text| {
-            let seconds = text.strip_prefix("PT")?.strip_suffix('S')?;
-            seconds.parse().ok()
-        });
+        let seconds = |key: &str| -> Option<u32> {
+            let interval = data[key].as_str()?;
+            interval.strip_prefix("PT")?.strip_suffix('S')?.parse().ok()
+        };
         Some(Self {
             name: text("name")?,
             query,
             partition_by: partition_by
                 .map(|name| name.as_str().map(str::to_owned))
                 .collect::<Option<_>>()?,
-            coalesce_after: match coalesce_after {
-                Some(seconds) => Some(seconds?),
-                None => None,
+            coalesce_after: match &data["coalesce_after"] {
+                Json::Null => None,
+                _ => Some(seconds("coalesce_after")?),
             },
             max_attempts: data["max_attempts"].as_u64()?.try_into().ok()?,
+            retry: Retry {
+                after: seconds("retry_after")?,
+                up_to: seconds("retry_up_to")?,
+            },
             deliver_to: text("deliver_to")?,
             options: data["options"].as_object()?.clone(),
             option_columns: serde_json::from_value(data["option_columns"].clone()).ok()?,
@@ -379,6 +385,7 @@ impl Catalog {
             partition_by: new.partition_by.iter().map(|n| n.value.clone()).collect(),
             coalesce_after: new.coalesce_after,
             max_attempts: new.max_attempts,
+            retry: new.retry,
             deliver_to: target.name.clone(),
             options,
             option_columns: columns
@@ -462,6 +469,8 @@ impl Catalog {
                         texts(&mut subscription.partition_by.iter()),
                         quiet.map_or(Const::Null, |seconds| Const::Interval(seconds.into())),
                         Const::Int(subscription.max_attempts.into()),
+                        Const::Interval(subscription.retry.after.into()),
+                        Const::Interval(subscription.retry.up_to.into()),
                         text(&subscription.deliver_to),
                         Const::Json(filled(defs, &subscription.options)),
                         Const::Json(json!(subscription.option_columns)),

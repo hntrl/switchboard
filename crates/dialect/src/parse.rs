@@ -97,6 +97,7 @@ const NOT_ALIASES: &[&str] = &[
     "ON",
     "ORDER",
     "PARTITION",
+    "RETRY",
     "RIGHT",
     "UNION",
     "WHERE",
@@ -334,7 +335,7 @@ impl<'a, 'b> Grammar<'a, 'b> {
             let at = grammar.at();
             let word = unquoted(&grammar.peek()).unwrap_or_default();
             let name = grammar.column_name()?;
-            if matches!(word.as_str(), "COALESCE" | "MAX" | "PARTITION")
+            if matches!(word.as_str(), "COALESCE" | "MAX" | "PARTITION" | "RETRY")
                 && grammar.peek().token != Token::Eq
             {
                 return Err(Diagnostic::new(
@@ -428,6 +429,7 @@ impl<'a, 'b> Grammar<'a, 'b> {
         let mut partition_by = None;
         let mut coalesce_after = None;
         let mut max_attempts = None;
+        let mut retry = None;
         let mut deliver_to = None;
         let mut options = None;
         let mut from_position = None;
@@ -438,6 +440,7 @@ impl<'a, 'b> Grammar<'a, 'b> {
                 "PARTITION" => partition_by.is_some(),
                 "COALESCE" => coalesce_after.is_some(),
                 "MAX" => max_attempts.is_some(),
+                "RETRY" => retry.is_some(),
                 "DELIVER" => deliver_to.is_some(),
                 "WITH" => options.is_some(),
                 "FROM" => from_position.is_some(),
@@ -486,6 +489,10 @@ impl<'a, 'b> Grammar<'a, 'b> {
                         count.ok_or_else(|| Diagnostic::new("`MAX ATTEMPTS` counts from 1", at))?;
                     max_attempts = Some(count.unsigned_abs());
                 }
+                "RETRY" => {
+                    self.expect_word("AFTER")?;
+                    retry = Some(self.retry()?);
+                }
                 "DELIVER" => {
                     self.expect_word("TO")?;
                     deliver_to = Some(if self.eat_word("CURRENT") {
@@ -526,10 +533,31 @@ impl<'a, 'b> Grammar<'a, 'b> {
             partition_by: partition_by.unwrap_or_default(),
             coalesce_after,
             max_attempts: max_attempts.unwrap_or(MAX_ATTEMPTS),
+            retry: retry.unwrap_or(RETRY),
             deliver_to,
             options: options.unwrap_or_default(),
             from_position,
         })
+    }
+
+    /// `1 SECOND [UP TO 1 MINUTE]`
+    fn retry(&mut self) -> Result<Retry> {
+        let after = self.duration()?;
+        if !self.eat_word("UP") {
+            let up_to = RETRY.up_to.max(after);
+            return Ok(Retry { after, up_to });
+        }
+        self.expect_word("TO")?;
+        let at = self.at();
+        let up_to = self.duration()?;
+        if up_to < after {
+            return Err(
+                Diagnostic::new("`UP TO` is shorter than the first wait", at).hint(
+                    "the wait starts at `RETRY AFTER`, and doubles after each failure up to `UP TO`",
+                ),
+            );
+        }
+        Ok(Retry { after, up_to })
     }
 
     /// `5 SECONDS`, in seconds.
