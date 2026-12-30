@@ -75,6 +75,7 @@ All of these run inside `cargo xtask gate`.
 | A projection's rows are what its query gives over the log up to its position | the differential suite reads every projection after each statement and compares it with the reference interpreter, which works it out from the start |
 | A projection that's rebuilding isn't read | `reads` in the store's `projections` module refuses it; the conformance `projections` and `live` tests |
 | A projection's position moves only with its rows | `Store::advance` is the only code that moves it, in one transaction; the conformance `projections` test runs several projectors at once |
+| A projection's rows are kept once, and the ones that read them are at the same position | they share a team, which has the only position; the conformance `projections` test counts copies and teams, and checks chains and diamonds against the log |
 | A web page gets live reads only, and only from an allowed origin. A live read runs one `SELECT` | the conformance `live` test, and a real browser in sdks/ts's `live` test |
 | Ack inserts no event | the conformance `worker` test checks that the log doesn't grow |
 | One worker holds a key at a time, and gets its events in order | the lease fault checker (conformance `leases` test): seeded crashes, cut-off calls and expired leases |

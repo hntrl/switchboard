@@ -225,7 +225,8 @@ SELECT branch, _sources FROM branches AS OF POSITION 1;
 - `GROUP BY` in a projection reads events, not another projection. `ORDER BY` and `LIMIT` go in
   the `SELECT` that reads it.
 - `SHOW PROJECTIONS` says how far each one is. One that's `stopped` has the reason in `error`:
-  fix the query with `ALTER PROJECTION x AS SELECT …`.
+  fix the query with `ALTER PROJECTION x AS SELECT …`. If `error` says it reads another that
+  stopped, fix that one.
 
 For a fold the aggregates can't do, write the step from one state to the next. Call it with `(*)`:
 

@@ -125,12 +125,15 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
              FROM subscription_keys) AS held) AS keys"
         ),
         View::Projections => format!(
-            "SELECT {columns} FROM (SELECT known.*, build.position, \
-             (SELECT coalesce(max(position), 0) FROM events) - build.position AS lag, \
+            "SELECT {columns} FROM (SELECT known.*, at.position, \
+             (SELECT coalesce(max(position), 0) FROM events) - at.position AS lag, \
              CASE WHEN build.error IS NOT NULL THEN 'stopped' \
-             WHEN build.position < build.defined_at THEN 'rebuilding' ELSE 'running' END \
+             WHEN at.position < build.defined_at THEN 'rebuilding' ELSE 'running' END \
              AS status, build.error FROM ({}) AS known \
-             JOIN projection_builds AS build ON build.projection = known.name) AS projections",
+             JOIN projection_builds AS build ON build.projection = known.name \
+             AND NOT build.is_copy JOIN projection_teams AS team ON team.id = build.team, \
+             LATERAL (SELECT coalesce(build.stopped_at, team.position) AS position) AS at) \
+             AS projections",
             known(view, rows)
         ),
         View::Events | View::TargetTypes | View::Subscriptions => {
