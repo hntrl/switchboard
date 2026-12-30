@@ -55,7 +55,7 @@ class Polled(Result):
     cursor: str
     has_more: bool
     truncated: bool
-    next_poll_ms: int = NEXT_POLL_MS
+    next_poll_ms: int
 
 
 LIST = Method("events/list", RequestParams, Listed)
@@ -65,9 +65,10 @@ POLL = Method("events/poll", PollParams, Polled, name_param="name")
 class Events(Extension):
     identifier = "io.modelcontextprotocol/events"
 
-    def __init__(self, journal: Journal, source: Source) -> None:
+    def __init__(self, journal: Journal, source: Source, next_poll_ms: int) -> None:
         self._journal = journal
         self._source = source
+        self._next_poll_ms = next_poll_ms
 
     def methods(self) -> Sequence[MethodBinding]:
         return [LIST.server_binding(self._list), POLL.server_binding(self._poll)]
@@ -113,16 +114,17 @@ class Events(Extension):
             cursor=page.cursor,
             has_more=page.has_more,
             truncated=page.truncated,
+            next_poll_ms=self._next_poll_ms,
         )
 
 
-def app(journal: Journal, sources: Sequence[Source]) -> Starlette:
-    """Serves each source at its name."""
+def app(journal: Journal, sources: Sequence[Source], next_poll_ms: int = NEXT_POLL_MS) -> Starlette:
+    """Serves each source at its name, and has its client ask again after `next_poll_ms`."""
     # Only a web page sends an origin, and none has business here.
     security = TransportSecuritySettings(allowed_hosts=["127.0.0.1:*", "localhost:*"])
     servers = [
         MCPServer(
-            f"handler-{source.name}", extensions=[Events(journal, source)]
+            f"handler-{source.name}", extensions=[Events(journal, source, next_poll_ms)]
         ).streamable_http_app(
             streamable_http_path=f"/{source.name}",
             json_response=True,
