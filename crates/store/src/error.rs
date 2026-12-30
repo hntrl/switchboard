@@ -20,6 +20,29 @@ impl Error {
     pub(crate) fn rejected(message: impl Into<String>) -> Self {
         Self::Rejected(Diagnostic::new(message, None))
     }
+
+    /// Why it failed.
+    pub fn code(&self) -> SqlState {
+        match self {
+            Self::Rejected(diagnostic) => diagnostic.code.clone(),
+            Self::LeaseEnded => SqlState::LEASE_EXPIRED,
+            Self::Database(error) | Self::Pool(PoolError::Backend(error)) => {
+                match error.as_db_error() {
+                    Some(db) => SqlState::from_postgres(db.code().code()),
+                    None if matches!(self, Self::Pool(_)) => SqlState::CANNOT_CONNECT,
+                    None => SqlState::CONNECTION_FAILURE,
+                }
+            }
+            Self::Pool(_) => SqlState::CANNOT_CONNECT,
+        }
+    }
+
+    /// Whether Postgres can't be used at all just now: it's gone, stopping, starting or full.
+    pub(crate) fn is_outage(&self) -> bool {
+        let code = self.code();
+        let class = code.as_str().get(..2);
+        class.is_some_and(|class| ["08", "53", "57"].contains(&class))
+    }
 }
 
 impl From<Diagnostic> for Error {
@@ -63,6 +86,10 @@ impl fmt::Display for Error {
                 Some(db) => write!(f, "Postgres: {}", db.message()),
                 None => write!(f, "Postgres: {error}"),
             },
+            Self::Pool(PoolError::Backend(error)) if error.as_db_error().is_some() => {
+                let problem = error.as_db_error().map_or("", |db| db.message());
+                write!(f, "couldn't get a Postgres connection: {problem}")
+            }
             Self::Pool(error) => write!(f, "couldn't get a Postgres connection: {error}"),
         }
     }

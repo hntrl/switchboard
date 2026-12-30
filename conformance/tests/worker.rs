@@ -202,7 +202,7 @@ async fn a_key_parks_when_its_attempts_run_out() {
         "others keep flowing"
     );
 
-    let parked = "SELECT * FROM system.key.parked";
+    let parked = "SELECT * FROM system.error WHERE parked = TRUE";
     let parked = &service.sql(parked).await[0];
     let poison = "SELECT _position FROM job.queued WHERE k = 'a' AND n = 1";
     let poison = service.sql(poison).await[0]["_position"].clone();

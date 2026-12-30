@@ -16,7 +16,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use switchboard_mcp_events::Listeners;
-use switchboard_store::Store;
+use switchboard_store::{Outage, Store};
 use tokio_util::sync::CancellationToken;
 
 pub use live::origin;
@@ -69,20 +69,20 @@ pub fn router(
 
 /// Ends leases that run out, for as long as the service runs.
 pub async fn expire_leases(store: Arc<Store>) {
+    let mut outage = Outage::new("leases");
     loop {
-        if let Err(error) = store.expire().await {
-            eprintln!("couldn't end expired leases: {error}");
-        }
+        outage.note(&store, &store.expire().await).await;
         tokio::time::sleep(EXPIRE_EVERY).await;
     }
 }
 
 /// Appends the ticks of subscriptions' schedules, for as long as the service runs.
 pub async fn tick(store: Arc<Store>) {
+    let mut outage = Outage::new("cron");
     loop {
-        if let Err(error) = store.tick(Timestamp::now()).await {
-            eprintln!("couldn't append ticks: {error}");
-        }
+        outage
+            .note(&store, &store.tick(Timestamp::now()).await)
+            .await;
         tokio::time::sleep(TICK_EVERY).await;
     }
 }
@@ -90,11 +90,12 @@ pub async fn tick(store: Arc<Store>) {
 /// Keeps every projection up with the log, for as long as the service runs.
 pub async fn project(store: Arc<Store>) {
     let mut appended = store.appended();
+    let mut outage = Outage::new("projections");
     loop {
-        match store.project().await {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(error) => eprintln!("couldn't move the projections on: {error}"),
+        let went = store.project().await;
+        outage.note(&store, &went).await;
+        if matches!(went, Ok(true)) {
+            continue;
         }
         // Another process may append, and an error may pass.
         let _ = tokio::time::timeout(PROJECT_EVERY, appended.changed()).await;

@@ -97,7 +97,7 @@ test("a query that fails once it's started isn't tried again", async (t) => {
   const next = await until(() => turns()[1]);
   assert.deepEqual(events(next.prompts[1]), [{ pr: 1, name: "test" }], "the next one goes on");
   await settled(layer, 1);
-  const parked = await layer.select("SELECT error FROM system.key.parked");
+  const parked = await layer.select("SELECT error FROM system.error WHERE parked = TRUE");
   assert.deepEqual(parked, []);
 });
 
