@@ -527,7 +527,9 @@ CREATE PROJECTION slack_sessions AS
   FROM slack.message.posted
   WINDOW SESSION (30 MINUTES)
   GROUP BY channel, thread_ts;
+```
 
+```sql
 SELECT * FROM pr_state WHERE number = 9945;                          -- now
 SELECT * FROM pr_state AS OF POSITION 1849302 WHERE number = 9945;    -- as it was then
 SELECT * FROM pr_state WITH (MIN_POSITION = 1850000);                 -- wait until caught up
