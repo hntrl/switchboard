@@ -1,4 +1,4 @@
-"""Records when deep agents start and finish. Needs the `deepagents` extra."""
+"""Records when deep agents start and finish."""
 
 import asyncio
 import logging
@@ -15,10 +15,9 @@ from langgraph.config import get_config
 from langgraph.errors import GraphBubbleUp
 from langgraph.runtime import Runtime
 from langgraph.types import Command
+from switchboard_sdk import Switchboard
 
-from ._client import Switchboard
-
-logger = logging.getLogger("switchboard_sdk")
+logger = logging.getLogger(__name__)
 
 TIMEOUT = 5.0
 """How long an agent waits for the layer to take an event, in seconds."""

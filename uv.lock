@@ -15,12 +15,12 @@ resolution-markers = [
 [manifest]
 members = [
     "switchboard-langgraph",
+    "switchboard-live-agents",
     "switchboard-sdk",
 ]
 
 [manifest.dependency-groups]
 dev = [
-    { name = "deepagents", specifier = ">=0.7.58" },
     { name = "mypy" },
     { name = "pytest", specifier = ">=9" },
     { name = "pytest-asyncio", specifier = ">=1" },
@@ -2685,6 +2685,23 @@ requires-dist = [
 ]
 
 [[package]]
+name = "switchboard-live-agents"
+version = "0.1.0"
+source = { virtual = "examples/live-agents" }
+dependencies = [
+    { name = "deepagents" },
+    { name = "langchain" },
+    { name = "switchboard-sdk" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "deepagents", specifier = ">=0.7.58" },
+    { name = "langchain", specifier = ">=1.7" },
+    { name = "switchboard-sdk", editable = "sdks/python" },
+]
+
+[[package]]
 name = "switchboard-sdk"
 version = "0.1.0"
 source = { editable = "sdks/python" }
@@ -2692,17 +2709,8 @@ dependencies = [
     { name = "httpx" },
 ]
 
-[package.optional-dependencies]
-deepagents = [
-    { name = "langchain" },
-]
-
 [package.metadata]
-requires-dist = [
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "langchain", marker = "extra == 'deepagents'", specifier = ">=1.7" },
-]
-provides-extras = ["deepagents"]
+requires-dist = [{ name = "httpx", specifier = ">=0.27" }]
 
 [[package]]
 name = "tenacity"

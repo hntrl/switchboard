@@ -109,13 +109,12 @@ fn sdks(names: &[&str]) -> Result<()> {
             "codex" => typescript(&root, "workers/codex", "@switchboard/codex")?,
             "claude" => typescript(&root, "workers/claude", "@switchboard/claude")?,
             "pi" => typescript(&root, "workers/pi", "@switchboard/pi")?,
-            "python" => python(&root, "sdks/python")?,
-            "langgraph" => python(&root, "workers/langgraph")?,
-            // The Python SDK's suite runs its agents.
+            "python" => python(&root, "sdks/python", "sdks/python/src")?,
+            "langgraph" => python(&root, "workers/langgraph", "workers/langgraph/src")?,
             "live-agents" => {
                 let example = "examples/live-agents";
                 typescript(&root, example, "@switchboard/live-agents")?;
-                python_lint(&root, example)?;
+                python(&root, example, example)?;
             }
             _ => bail!("there's no suite `{name}`\n\n{USAGE}"),
         }
@@ -160,24 +159,18 @@ fn site() -> Result<()> {
     pnpm(&["--filter", "@switchboard/www", "run", "check"])
 }
 
-/// Checks and tests a Python package.
-fn python(root: &Path, package: &str) -> Result<()> {
-    python_lint(root, package)?;
-    uv(root, &["mypy", &format!("{package}/src")])?;
-    uv(root, &["pytest", "-q", package])
-}
-
-fn python_lint(root: &Path, directory: &str) -> Result<()> {
-    uv(root, &["ruff", "format", "--check", directory])?;
-    uv(root, &["ruff", "check", directory])
-}
-
-/// Runs a command in the environment uv.lock describes.
-fn uv(root: &Path, args: &[&str]) -> Result<()> {
-    run(Command::new("uv")
-        .args(["run", "--locked", "--all-packages"])
-        .args(args)
-        .current_dir(root))
+/// Checks and tests a Python package, in the environment uv.lock describes. `typed` is what mypy checks.
+fn python(root: &Path, package: &str, typed: &str) -> Result<()> {
+    let uv = |args: &[&str]| {
+        run(Command::new("uv")
+            .args(["run", "--locked", "--all-packages"])
+            .args(args)
+            .current_dir(root))
+    };
+    uv(&["ruff", "format", "--check", package])?;
+    uv(&["ruff", "check", package])?;
+    uv(&["mypy", typed])?;
+    uv(&["pytest", "-q", package])
 }
 
 /// Which workspace crates each crate may depend on. Dependencies only point inward.

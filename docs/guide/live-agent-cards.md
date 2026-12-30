@@ -36,11 +36,11 @@ CREATE PROJECTION agent_runs AS
 
 ## Add the middleware
 
-It's in the [Python SDK](../workers/python-sdk.md), with the `deepagents` extra. Give it to the top-level agent, first in the list:
+It's one file, [middleware.py](../../examples/live-agents/middleware.py), on top of the [Python SDK](../workers/python-sdk.md). Copy it next to your agent, and give it to the top-level one, first in the list:
 
 ```py
 from deepagents import create_deep_agent
-from switchboard_sdk.deepagents import SwitchboardMiddleware
+from middleware import SwitchboardMiddleware
 
 agent = create_deep_agent(
     model,

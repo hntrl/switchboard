@@ -10,7 +10,8 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from switchboard_sdk import Switchboard
-from switchboard_sdk.deepagents import SwitchboardMiddleware
+
+from middleware import SwitchboardMiddleware
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 

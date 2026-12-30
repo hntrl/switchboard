@@ -1,7 +1,8 @@
 import asyncio
 import logging
+import subprocess
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -13,14 +14,15 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
-
 from switchboard_sdk import Switchboard
-from switchboard_sdk.deepagents import SwitchboardMiddleware
 
-EXAMPLE = Path(__file__).parents[3] / "examples/live-agents"
+from middleware import SwitchboardMiddleware
+
+EXAMPLE = Path(__file__).parent
+ROOT = EXAMPLE.parents[1]
 SCHEMA = EXAMPLE / "schema.sql"
 
-HELLO = {"messages": [{"role": "user", "content": "hello"}]}
+HELLO: Any = {"messages": [{"role": "user", "content": "hello"}]}
 
 
 class Scripted(BaseChatModel):
@@ -54,6 +56,21 @@ def delegate(to: str) -> tuple[str, dict[str, Any]]:
 
 def helper(name: str, **options: Any) -> Any:
     return {"name": name, "description": "Helps.", "system_prompt": "Help.", **options}
+
+
+@pytest.fixture
+def url(request: pytest.FixtureRequest) -> Iterator[str]:
+    """A server on a fresh log. `cargo xtask sdks` builds it."""
+    database = "swb_agents_" + request.node.name[:45].lower()
+    with subprocess.Popen(
+        [ROOT / "target/debug/serve", database],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as server:
+        assert server.stdin and server.stdout
+        yield server.stdout.readline().strip()
+        server.stdin.close()
 
 
 @pytest.fixture
@@ -221,7 +238,7 @@ async def test_the_agent_runs_without_switchboard(caplog: pytest.LogCaptureFixtu
         Scripted(calls=[delegate("general-purpose")]),
         middleware=[SwitchboardMiddleware("http://127.0.0.1:1")],
     )
-    with caplog.at_level(logging.WARNING, "switchboard_sdk"):
+    with caplog.at_level(logging.WARNING, "middleware"):
         result = await lead.ainvoke(HELLO)
         assert lead.invoke(HELLO)["messages"][-1].text == "done"
     assert result["messages"][-1].text == "done"
@@ -229,12 +246,12 @@ async def test_the_agent_runs_without_switchboard(caplog: pytest.LogCaptureFixtu
 
 
 def test_the_guide_has_the_examples_sql() -> None:
-    guide = (EXAMPLE.parents[1] / "docs/guide/live-agent-cards.md").read_text()
+    guide = (ROOT / "docs/guide/live-agent-cards.md").read_text()
     assert all(statement in guide for statement in SCHEMA.read_text().split("\n\n"))
 
 
 async def test_the_example(url: str) -> None:
-    command = [sys.executable, EXAMPLE / "agents.py", "--url", url, "--pace", "0.01"]
+    command: list[Any] = [sys.executable, EXAMPLE / "agents.py", "--url", url, "--pace", "0.01"]
     for _ in range(2):
         example = await asyncio.create_subprocess_exec(*command)
         assert await example.wait() == 0
