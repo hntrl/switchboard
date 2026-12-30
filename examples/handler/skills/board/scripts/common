@@ -1,0 +1,50 @@
+# shellcheck shell=bash
+# Shared by `task` and `slack`.
+
+# In the sandbox, the settings and what the run was told are in a file beside this.
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+# shellcheck source=/dev/null
+[[ ! -f $here/env ]] || source "$here/env"
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+# A value as a SQL string. Everything that isn't a constant goes through here.
+quote() {
+  local q="'"
+  printf "'%s'" "${1//$q/$q$q}"
+}
+
+quote_or_null() {
+  if [[ -n $1 ]]; then quote "$1"; else printf NULL; fi
+}
+
+# Runs statements and prints the last one's result as JSON. The sandbox's proxy adds the token.
+run_sql() {
+  local answer
+  answer=$(jq -n --arg sql "$1" \
+    '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "run_statement", arguments: {$sql}}}' |
+    curl --silent --show-error --fail-with-body --max-time 60 \
+      --header 'Content-Type: application/json' \
+      --header 'Accept: application/json, text/event-stream' \
+      --header 'Switchboard-Caller: handler' \
+      --data-binary @- "${SWITCHBOARD_URL%/}/mcp") ||
+    fail "couldn't reach Switchboard: $answer"
+  jq --exit-status --compact-output '.result | select(.isError | not) | .structuredContent.results[-1]' \
+    <<<"$answer" || fail "$(jq --raw-output '.error.message // .result.content[0].text' <<<"$answer")"
+}
+
+# insert <event> <columns> <values>: prints what was inserted. It's in response to the event that
+# started the run.
+insert() {
+  local because=
+  [[ -z ${SWITCHBOARD_EVENT:-} ]] || because=" IN RESPONSE TO ($(quote "$SWITCHBOARD_EVENT"))"
+  run_sql "INSERT INTO $1$because ($2) VALUES ($3)" | jq '.inserted[0]'
+}
+
+# The argument, or standard input for `-`.
+text() {
+  if [[ $1 == - ]]; then cat; else printf %s "$1"; fi
+}

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Posts in the handler's own channel and the owner's DMs, as its Slack app. The token isn't here:
+# the sandbox's proxy adds it to requests to slack.com.
+set -euo pipefail
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common"
+
+usage() {
+  cat <<'USAGE'
+slack post <text>                      start a thread in the handler's channel, and print its name
+slack reply <thread> <text>
+slack react <message> <emoji name>
+
+Threads and messages are slack:<channel>:<ts>. A <text> of - is read from standard input.
+USAGE
+}
+
+# Sets channel and ts from a slack:<channel>:<ts>.
+address() {
+  [[ $1 =~ ^slack:([CDG][A-Z0-9]+):([0-9]+\.[0-9]+)$ ]] || fail "$1 isn't slack:<channel>:<ts>"
+  channel=${BASH_REMATCH[1]} ts=${BASH_REMATCH[2]}
+  [[ $channel == "$HANDLER_CHANNEL_ID" || $channel == D* ]] || fail "the handler doesn't write in $channel"
+}
+
+# Nothing it writes pings a channel or a group.
+without_broadcasts() {
+  sed -E 's/<!(channel|here|everyone)(\|[^>]*)?>/@\1/g; s/<!subteam\^[A-Z0-9]+(\|@?([^>]*))?>/@\2/g'
+}
+
+# call <method> <body>: prints Slack's answer.
+call() {
+  local answer
+  answer=$(curl --silent --show-error --fail-with-body --max-time 30 \
+    --header 'Content-Type: application/json; charset=utf-8' \
+    --data-binary @- "${SLACK_API_URL:-https://slack.com/api}/$1" <<<"$2") || fail "couldn't reach Slack: $answer"
+  jq --exit-status --compact-output 'select(.ok or .error == "already_reacted")' <<<"$answer" ||
+    fail "Slack refused $1: $(jq --raw-output .error <<<"$answer")"
+}
+
+: "${HANDLER_CHANNEL_ID:?HANDLER_CHANNEL_ID, the channel the handler lives in, has to be set}"
+# A task's final message goes to the thread that asked, and that tells the owner. Two would say it twice.
+[[ ${SWITCHBOARD_THREAD:-} != task:* ]] ||
+  fail "a task's thread doesn't write in Slack: say it in your final message, or \`task send\` it to the conversation"
+case "${1:-} $#" in
+  'post 2')
+    body=$(text "$2" | without_broadcasts | jq --raw-input --slurp --arg channel "$HANDLER_CHANNEL_ID" '{$channel, text: .}')
+    call chat.postMessage "$body" | jq --raw-output '"slack:\(.channel):\(.ts)"'
+    ;;
+  'reply 3')
+    address "$2"
+    body=$(text "$3" | without_broadcasts | jq --raw-input --slurp --arg channel "$channel" --arg ts "$ts" '{$channel, thread_ts: $ts, text: .}')
+    call chat.postMessage "$body" | jq --raw-output '"slack:\(.channel):\(.ts)"'
+    ;;
+  'react 3')
+    address "$2"
+    name=${3//:/}
+    call reactions.add "$(jq -n --arg channel "$channel" --arg timestamp "$ts" --arg name "$name" '{$channel, $timestamp, $name}')" >/dev/null
+    ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

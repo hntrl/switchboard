@@ -11,7 +11,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   gate                  fmt, clippy, boundaries, deny, then every test suite
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files
-  sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents
+  sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents, handler
   site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
 
@@ -25,6 +25,7 @@ const SDKS: &[&str] = &[
     "claude",
     "pi",
     "live-agents",
+    "handler",
 ];
 
 fn main() -> Result<()> {
@@ -115,6 +116,11 @@ fn sdks(names: &[&str]) -> Result<()> {
                 let example = "examples/live-agents";
                 typescript(&root, example, "@switchboard/live-agents")?;
                 python(&root, example, example)?;
+            }
+            "handler" => {
+                // `serve` doesn't listen to MCP servers, which its bridge is.
+                cargo(&["build", "--locked", "-p", "switchboard-server"], &[])?;
+                python(&root, "examples/handler", "examples/handler")?;
             }
             _ => bail!("there's no suite `{name}`\n\n{USAGE}"),
         }

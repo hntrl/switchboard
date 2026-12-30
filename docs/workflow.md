@@ -44,7 +44,7 @@ Statements go through the `run_statement` tool's own path. Each named `connectio
 ## SDKs and workers
 
 ```sh
-cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex`, `claude`, `pi` or `live-agents` runs one
+cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex`, `claude`, `pi`, `live-agents` or `handler` runs one
 ```
 
 Each test gets a server on its own fresh log. The TypeScript SDK's suite also opens a page in Chrome, or in the browser that `CHROME` names, and leaves that out if there's none. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each TypeScript package is checked with oxfmt and oxlint: `pnpm exec oxfmt sdks workers examples` formats them all. A worker's suite runs against a stand-in for its harness, and workers/*/AGENTS.md says how to run it against the real one. Do that after changing a worker.

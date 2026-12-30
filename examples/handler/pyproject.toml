@@ -1,0 +1,28 @@
+[project]
+name = "switchboard-handler"
+description = "An agent that looks after your tasks, in Slack"
+version = "0.1.0"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+# What the deployed agent needs. `mda deploy` installs these.
+dependencies = ["fastmcp>=4.0.10,<5", "langchain-anthropic>=1.9", "managed-deepagents==0.11.7"]
+
+[dependency-groups]
+# What runs beside Switchboard: the bridge, the proxy and the tests. They also use the worker and the
+# Python SDK, which `uv run --all-packages` has from this repo. Naming those here would fail the
+# deployment's install, since it isn't in the repo.
+dev = [
+  "aiohttp>=3.14",
+  "httpx>=0.28",
+  "mcp>=2.4,<3",
+  "slack-sdk>=3.53",
+  "starlette>=1.6",
+  "uvicorn>=0.54",
+  "websockets>=17",
+]
+
+[tool.mda]
+python-version = "3.13"
+
+[tool.ruff]
+extend = "../../pyproject.toml"
