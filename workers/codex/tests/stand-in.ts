@@ -2,13 +2,12 @@
  * Stands in for the `codex` binary. It takes the arguments the SDK passes, and prints what the
  * real one was seen to print. The prompt says what the agent does: see `act`.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { act, callTool } from "@switchboard/sdk/testing";
 import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { text } from "node:stream/consumers";
-
-import { act, callTool } from "@switchboard/sdk/testing";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args[args.indexOf(name) + 1];

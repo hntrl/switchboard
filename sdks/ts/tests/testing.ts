@@ -3,10 +3,9 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { type AddressInfo, connect as dial, createServer } from "node:net";
 import { createInterface } from "node:readline";
-import type { TestContext } from "node:test";
+import { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-
 import { z } from "zod";
 
 import { Switchboard } from "../src/index.js";

@@ -2,14 +2,13 @@
  * Stands in for Claude Code. It speaks the stream-json protocol that the SDK was seen to speak
  * with the real one. The prompt says what the agent does: see `act`.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { act, callTool } from "@switchboard/sdk/testing";
 import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-
-import { act, callTool } from "@switchboard/sdk/testing";
 
 const TOOL = "mcp__switchboard__run_statement";
 

@@ -1,11 +1,10 @@
 /** The spec's chain: Codex fixes a failed check, and Claude reviews every fix. */
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import * as codex from "@switchboard/codex";
 import { harness as codexHarness } from "@switchboard/codex/testing";
 import { serve } from "@switchboard/sdk";
 import { connect, events, until } from "@switchboard/sdk/testing";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 
 import * as claude from "../src/index.js";
 import { harness as claudeHarness } from "./harness.js";

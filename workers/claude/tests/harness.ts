@@ -1,12 +1,11 @@
+import { type Options } from "@anthropic-ai/claude-agent-sdk";
+import { type Turn } from "@switchboard/sdk/testing";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import type { TestContext } from "node:test";
+import { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
-import type { Turn } from "@switchboard/sdk/testing";
 
 import { model } from "./model.js";
 

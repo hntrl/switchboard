@@ -1,11 +1,10 @@
 /** A model for the real Claude Code: an Anthropic Messages API that does what the prompt says. */
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import type { TestContext } from "node:test";
-import { json } from "node:stream/consumers";
-import { isDeepStrictEqual } from "node:util";
-
 import { type Turn, act } from "@switchboard/sdk/testing";
+import { createServer } from "node:http";
+import { type AddressInfo } from "node:net";
+import { json } from "node:stream/consumers";
+import { type TestContext } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 
 const TOOL = "mcp__switchboard__run_statement";
 

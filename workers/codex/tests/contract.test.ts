@@ -1,9 +1,8 @@
+import { type Switchboard, serve } from "@switchboard/sdk";
+import { connect, events, until } from "@switchboard/sdk/testing";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
-
-import { type Switchboard, serve } from "@switchboard/sdk";
-import { connect, events, until } from "@switchboard/sdk/testing";
 
 import { TARGET_TYPE, Worker } from "../src/index.js";
 import { type Harness, LIVE, harness } from "./harness.js";

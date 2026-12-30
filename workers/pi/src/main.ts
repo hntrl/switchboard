@@ -1,9 +1,8 @@
 #!/usr/bin/env node
+import { Switchboard, serve } from "@switchboard/sdk";
 import { hostname } from "node:os";
 import process from "node:process";
 import { parseArgs } from "node:util";
-
-import { Switchboard, serve } from "@switchboard/sdk";
 
 import { TARGET_TYPE, Worker } from "./index.js";
 

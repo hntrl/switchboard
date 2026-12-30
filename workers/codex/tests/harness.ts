@@ -1,13 +1,12 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { type Turn } from "@switchboard/sdk/testing";
 import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import type { TestContext } from "node:test";
+import { type TestContext } from "node:test";
 
-import type { Turn } from "@switchboard/sdk/testing";
-
-import type { WorkerOptions } from "../src/index.js";
+import { type WorkerOptions } from "../src/index.js";
 import { model } from "./model.js";
 
 export const LIVE = Boolean(process.env.SWITCHBOARD_LIVE);
