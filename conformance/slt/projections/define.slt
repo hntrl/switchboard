@@ -121,7 +121,7 @@ query TIIITT
 SELECT name, version, position, lag, status, error FROM system.projections
 ----
 open_prs 2 12 0 running NULL
-prs 1 8 4 running NULL
+prs 1 10 2 running NULL
 
 query TT
 SELECT _event, name FROM system.projection.*

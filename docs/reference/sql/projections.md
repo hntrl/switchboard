@@ -47,7 +47,7 @@ ALTER PROJECTION prs AS
 
 The new result is built from the start of the log. [Until it has caught up](#while-one-is-rebuilding), it can't be read.
 
-When something a projection reads changes in a way that could change its rows, it's rebuilt too.
+When something a projection reads changes in a way that could change its rows, it's rebuilt too. That includes another projection.
 
 ## While one is rebuilding
 
@@ -101,3 +101,5 @@ An aggregate can't be altered or dropped, so give a changed one a new name.
 ## When one stops
 
 If the query fails on an event, or the event [can't be upcast](events.md#events-that-cant-be-upcast), the projection stops there. `system.projections` has `status` and `error`. You can still read its rows up to that event, unless it stopped while it was rebuilding. `ALTER` it to a query that handles the event. There's no way to skip one.
+
+Projections that read a stopped one stop at the same position. Their `error` names it, such as ``it reads `prs`, which stopped at the event 12``. Altering that one rebuilds them too. The projections that a stopped one reads aren't affected.

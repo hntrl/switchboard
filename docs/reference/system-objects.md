@@ -102,7 +102,7 @@ One row for each key of each subscription.
 | `name`, `version`, `query` | its definition |
 | `status` | `running`, `rebuilding` or `stopped`. One that's [rebuilding](sql/projections.md#while-one-is-rebuilding) can't be read yet |
 | `position`, `lag` | how far it has read, and how many positions are left |
-| `error` | why it stopped |
+| `error` | why it stopped: the event its query failed on, or the projection it reads that did |
 
 ## Events
 

@@ -96,7 +96,7 @@ CREATE PROJECTION open_prs AS
   WHERE p.last_event = 'code.pr.opened';
 ```
 
-Each query takes one step, with at most one join and no subqueries. For more, build a projection on a projection.
+Each query takes one step, with at most one join and no subqueries. For more, build a projection on a projection. `open_prs` reads the rows that `prs` keeps, and the two are updated together, so they always agree.
 
 ## Split a conversation into sessions
 
@@ -141,5 +141,7 @@ SELECT name, status, position, lag, error FROM system.projections;
 ```
 
 A projection that's `stopped` met an event its query fails on, such as a cast of text that isn't a number, or one its type's `UPCAST` fails on. It stays there until you `ALTER` it to a query that handles that event. It never skips one, because then it couldn't be rebuilt to the same result.
+
+The projections that read a stopped one stop with it, and their `error` says which one to fix. The ones it reads carry on.
 
 [The reference](../reference/sql/projections.md) has every limit on what a projection can contain.
