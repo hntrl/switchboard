@@ -98,7 +98,13 @@ ALTER EVENT agent.triage.pr_triaged ADD VERSION 3 (
 ) UPCAST FROM 2 AS SELECT *, TRUE AS automatic;
 ```
 
-Stored events don't change. `FROM agent.triage.pr_triaged` reads all of them as version 3, and `FROM agent.triage.pr_triaged@1` returns only what was written as version 1, the way it was written. If the `UPCAST` would fail on an event that's already there, the `ALTER` is refused.
+Stored events don't change. `FROM agent.triage.pr_triaged` reads all of them as version 3, and `FROM agent.triage.pr_triaged@1` returns only what was written as version 1, the way it was written.
+
+The `UPCAST` runs when an event is read, not when you add it. If it fails on an old event, or leaves a `NOT NULL` column NULL, the read is an error with that event's version and position. After you add a version, count the column to check it:
+
+```sql title="Check the new version on every event"
+SELECT count(automatic) AS checked FROM agent.triage.pr_triaged;
+```
 
 `DROP EVENT` removes the type and keeps its events, which stay readable in `log`.
 

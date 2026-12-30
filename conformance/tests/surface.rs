@@ -137,7 +137,7 @@ async fn every_event_type_is_listed() {
                     "n": { "type": "integer" },
                     "tag": { "type": "string" },
                     "body": {},
-                    "wait": { "type": "string", "format": "duration" },
+                    "wait": { "type": "string" },
                 },
                 "required": ["n"],
             },

@@ -87,4 +87,4 @@ An aggregate can't be altered or dropped, so give a changed one a new name.
 
 ## When one stops
 
-If the query fails on an event, the projection stops there. `system.projections` has `status` and `error`. `ALTER` it to a query that handles the event. There's no way to skip one.
+If the query fails on an event, or the event [can't be upcast](events.md#events-that-cant-be-upcast), the projection stops there. `system.projections` has `status` and `error`. `ALTER` it to a query that handles the event. There's no way to skip one.

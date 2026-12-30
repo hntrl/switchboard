@@ -252,11 +252,16 @@ impl Tail {
             self.position = position.expect("every event has a position");
             let occurred_at = data.shift_remove("_occurred_at").unwrap_or_default();
             let recorded_at = data.shift_remove("_recorded_at").unwrap_or_default();
+            let at = if occurred_at.is_null() {
+                recorded_at
+            } else {
+                occurred_at
+            };
             json!({
                 // `_id` is unique only within a writer.
                 "eventId": self.cursor(),
                 "name": self.event,
-                "timestamp": if occurred_at.is_null() { recorded_at } else { occurred_at },
+                "timestamp": timestamp(at),
                 "data": data,
                 "cursor": self.cursor(),
             })
@@ -286,6 +291,14 @@ impl Tail {
             });
         }
         Ok(select)
+    }
+}
+
+/// A time from a row, as the protocol spells it.
+fn timestamp(at: Value) -> String {
+    match Const::from_json(at, Type::Timestamptz) {
+        Ok(Const::Timestamptz(at)) => at.to_string(),
+        other => unreachable!("every event has a time, not {other:?}"),
     }
 }
 

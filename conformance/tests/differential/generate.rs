@@ -529,7 +529,7 @@ impl Generator {
         if columns.is_empty() {
             columns.push(("c0", "INT"));
         }
-        let definition = self.definition(&columns, 20);
+        let definition = self.definition(&columns, 20, None);
         self.replace(EventType {
             name,
             versions: vec![(version, columns)],
@@ -538,11 +538,11 @@ impl Generator {
         format!("CREATE EVENT {name} VERSION {version} ({definition})")
     }
 
-    fn definition(&mut self, columns: &[Column], not_null: u32) -> String {
+    fn definition(&mut self, columns: &[Column], not_null: u32, known: Option<&str>) -> String {
         let mut parts = Vec::new();
         for column in columns {
             let mut part = format!("{} {}", column.0, column.1);
-            if self.chance(not_null) {
+            if self.chance(not_null) || known == Some(column.0) {
                 part += " NOT NULL";
             }
             if self.chance(20) {
@@ -569,6 +569,8 @@ impl Generator {
         let version = last + 1;
         let mut columns = before.clone();
         let mut upcast = String::new();
+        // A column that no stored event leaves NULL.
+        let mut known = None;
         if self.chance(70) {
             let scope = Scope {
                 columns: &before,
@@ -578,17 +580,18 @@ impl Generator {
             let mut items = vec!["*".to_owned()];
             let n = self.rng.usize(..columns.len());
             columns[n].1 = self.pick(&TYPES);
-            items.push(format!(
-                "{} AS {}",
-                self.expr(columns[n].1, scope, 2),
-                columns[n].0
-            ));
+            let mut value = self.expr(columns[n].1, scope, 2);
+            if columns[n].1 != "TEXT[]" && self.chance(30) {
+                value = format!("coalesce({value}, {})", self.literal(columns[n].1));
+                known = Some(columns[n].0);
+            }
+            items.push(format!("{value} AS {}", columns[n].0));
             upcast = format!(" UPCAST FROM {last} AS SELECT {}", items.join(", "));
         }
         if let Some(column) = COLUMNS.iter().find(|c| !before.iter().any(|b| b.0 == **c)) {
             columns.push((column, self.pick(&TYPES)));
         }
-        let definition = self.definition(&columns, if upcast.is_empty() { 0 } else { 5 });
+        let definition = self.definition(&columns, 0, known);
         let mut altered = event.clone();
         altered.versions.push((version, columns));
         self.replace(altered);
@@ -728,6 +731,7 @@ impl Generator {
                 "'2026-01-02T03:04:05Z'",
                 "'2026-01-02T03:04:05.123456789-08:00'",
                 "'1969-12-31T23:59:59.5Z'",
+                "'2026-12-29 18:05:34.980349+00'",
             ],
             "INTERVAL" => &[
                 "'0 seconds'",
@@ -735,6 +739,7 @@ impl Generator {
                 "'1 day'",
                 "'24 hours'",
                 "'90 minutes'",
+                "'1 day 02:00:05'",
             ],
             "JSONB" => &[
                 r#"'{"a": 1, "bb": [1, 2.5, null], "c": {"a": "x"}}'"#,
@@ -805,7 +810,7 @@ impl Generator {
                 format!("round({})", self.expr(ty, scope, depth))
             }
             "TEXT" if self.chance(50) => {
-                let from = self.pick(&["INT", "BIGINT", "BOOLEAN"]);
+                let from = self.pick(&["INT", "BIGINT", "BOOLEAN", "TIMESTAMPTZ", "INTERVAL"]);
                 format!("({})::TEXT", self.expr(from, scope, depth))
             }
             "TEXT" => format!("({} ->> {})", self.expr("JSONB", scope, depth), self.key()),
@@ -834,7 +839,7 @@ impl Generator {
         let text = self.expr("TEXT", scope, depth);
         match self.rng.u32(0..5) {
             0 | 1 => {
-                let ty = self.pick(&["TEXT", "INT", "BOOLEAN"]);
+                let ty = self.pick(&["TEXT", "INT", "BOOLEAN", "TIMESTAMPTZ", "INTERVAL"]);
                 format!("({text} || {})", self.expr(ty, scope, depth))
             }
             2 => {

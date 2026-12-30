@@ -97,25 +97,41 @@ impl Store {
             self.wait_for(select, position.cast_signed()).await?;
         }
         let mut client = self.connection().await?;
-        // One snapshot, so the catalog matches the events it describes.
-        let tx = client
-            .build_transaction()
-            .isolation_level(IsolationLevel::RepeatableRead)
-            .read_only(true)
-            .start()
-            .await?;
-        let catalog = self.catalog.current(&tx).await?;
-        let (serving, reads) = reads(&tx, &catalog.catalog, select).await?;
-        let bound = bind::select(serving.as_ref().unwrap_or(&catalog.catalog), select)?;
-        let found = tx
-            .query(&compiler::select(&bound, &reads, MAX_ROWS + 1), &[])
-            .await?;
-        let mut rows = rows(&bound, &found)?;
-        let truncated = rows.len() as u64 > MAX_ROWS;
-        if truncated {
-            rows.pop();
+        let mut explains = false;
+        loop {
+            // One snapshot, so the catalog matches the events it describes.
+            let tx = client
+                .build_transaction()
+                .isolation_level(IsolationLevel::RepeatableRead)
+                .read_only(true)
+                .start()
+                .await?;
+            let catalog = self.catalog.current(&tx).await?;
+            let (serving, mut reads) = reads(&tx, &catalog.catalog, select).await?;
+            let bound = bind::select(serving.as_ref().unwrap_or(&catalog.catalog), select)?;
+            if explains {
+                reads = reads.explained();
+            }
+            let sql = compiler::select(&bound, &reads, MAX_ROWS + 1);
+            let found = match tx.query(&sql, &[]).await.map_err(Error::from) {
+                Ok(found) => found,
+                // Again, to say which event an upcast fails on.
+                Err(Error::Rejected(_))
+                    if !explains
+                        && compiler::select(&bound, &reads.explained(), MAX_ROWS + 1) != sql =>
+                {
+                    explains = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let mut rows = rows(&bound, &found)?;
+            let truncated = rows.len() as u64 > MAX_ROWS;
+            if truncated {
+                rows.pop();
+            }
+            return Ok(Outcome::Rows { rows, truncated });
         }
-        Ok(Outcome::Rows { rows, truncated })
     }
 
     async fn insert(&self, caller: &str, insert: &ast::Insert) -> Result<Outcome> {
@@ -194,7 +210,10 @@ pub(crate) async fn define<'c>(
             event
         }
         Change::Altered(event) => {
-            verify_upcast(writer, event).await?;
+            writer
+                .tx
+                .batch_execute(&compiler::plan_upcast(event))
+                .await?;
             drop_indexes(writer, folded, &event.name).await?;
             create_indexes(writer, event).await?;
             event
@@ -274,34 +293,6 @@ async fn unique(writer: &Writer<'_>, event: &EventType, data: &Value) -> Result<
                 )),
             ));
         }
-    }
-    Ok(())
-}
-
-/// Older events are all in the log already, so an upcast that reads every one of them now
-/// can't fail later.
-async fn verify_upcast(writer: &Writer<'_>, event: &EventType) -> Result<()> {
-    let version = event.latest().number;
-    let nulls: i64 = match writer
-        .tx
-        .query_one(&compiler::verify_upcast(event), &[])
-        .await
-        .map_err(Error::from)
-    {
-        Ok(row) => row.get(0),
-        Err(Error::Rejected(problem)) => {
-            return Err(Error::rejected(format!(
-                "the UPCAST fails on a stored event: {}",
-                problem.message
-            )));
-        }
-        Err(error) => return Err(error),
-    };
-    if nulls > 0 {
-        return Err(Error::rejected(format!(
-            "the UPCAST leaves a NOT NULL column of version {version} NULL on {nulls} stored \
-             events"
-        )));
     }
     Ok(())
 }

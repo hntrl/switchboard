@@ -241,17 +241,14 @@ impl Log {
             Change::Dropped(event) => ("system.event.dropped", json!({ "name": event.name })),
             Change::Created(event) | Change::Altered(event) => {
                 let latest = event.latest();
-                let read = Read {
-                    event: event.clone(),
-                    version: latest.number,
-                };
-                for stored in self.events.iter().filter(|e| reads_event(&read, e)) {
-                    let row = declared(stored, &read)?;
-                    let mut columns = latest.columns.iter().filter(|c| c.not_null);
-                    if let Some(column) = columns.find(|c| row[&c.name] == Const::Null) {
-                        return Err(Error::Rejected(format!("{} would be NULL", column.name)));
-                    }
-                }
+                // Stored events are upcast only when something reads them.
+                blanks(&Relation::Events {
+                    reads: vec![Read {
+                        event: event.clone(),
+                        version: latest.number,
+                    }],
+                    columns: Vec::new(),
+                })?;
                 unique(&self.events, event)?;
                 let name = match &change {
                     Change::Created(_) => "system.event.created",
@@ -342,7 +339,7 @@ fn blanks(relation: &Relation) -> Result<Vec<Row>> {
                 version,
                 ..Event::default()
             };
-            let mut row = declared(&blank, read)?;
+            let mut row = upcast(&blank, read, false)?;
             row.extend(system());
             Ok(row)
         })
@@ -357,13 +354,24 @@ fn reads_event(read: &Read, event: &Event) -> bool {
 
 /// The declared columns of `event`, upcast to the version `read` asks for.
 fn declared(event: &Event, read: &Read) -> Result<Row> {
+    upcast(event, read, true)
+}
+
+/// [`declared`], which `checks` that no `NOT NULL` column is NULL.
+fn upcast(event: &Event, read: &Read, checks: bool) -> Result<Row> {
     let written = read.event.version(event.version).expect("reads_event");
     let mut row = stored(event, written);
     for next in &read.event.versions {
         if (event.version + 1..=read.version).contains(&next.number) {
             let columns = next.columns.iter().zip(&next.upcast);
             row = columns
-                .map(|(column, value)| Ok((column.name.clone(), eval(value, &row)?)))
+                .map(|(column, value)| {
+                    let value = eval(value, &row)?;
+                    if checks && column.not_null && value == Const::Null {
+                        return Err(Error::MayFail(format!("{} would be NULL", column.name)));
+                    }
+                    Ok((column.name.clone(), value))
+                })
                 .collect::<Result<_>>()?;
         }
     }

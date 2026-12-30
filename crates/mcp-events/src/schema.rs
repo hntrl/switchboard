@@ -79,7 +79,14 @@ fn not_null(schema: &Value) -> &Value {
 /// The JSON Schema of an event's columns.
 pub fn payload(version: &Version) -> Value {
     let properties = version.columns.iter();
-    let properties = properties.map(|column| (column.name.clone(), property(column.ty)));
+    // A time is spelled as in SQL, which isn't JSON Schema's `date-time`.
+    let properties = properties.map(|column| {
+        let property = match column.ty {
+            Type::Timestamptz => property(Type::Text),
+            ty => property(ty),
+        };
+        (column.name.clone(), property)
+    });
     let required = version.columns.iter().filter(|column| column.not_null);
     let required: Vec<&str> = required.map(|column| column.name.as_str()).collect();
     let mut schema = json!({
@@ -119,12 +126,11 @@ pub fn arguments(version: &Version) -> Value {
 
 fn property(ty: Type) -> Value {
     match ty {
-        Type::Text => json!({ "type": "string" }),
+        Type::Text | Type::Interval => json!({ "type": "string" }),
         Type::Int | Type::BigInt => json!({ "type": "integer" }),
         Type::Double => json!({ "type": "number" }),
         Type::Boolean => json!({ "type": "boolean" }),
         Type::Timestamptz => json!({ "type": "string", "format": "date-time" }),
-        Type::Interval => json!({ "type": "string", "format": "duration" }),
         Type::Jsonb => json!({}),
         Type::Array(item) => json!({ "type": "array", "items": property(item.into()) }),
     }
