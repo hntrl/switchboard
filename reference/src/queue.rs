@@ -190,7 +190,11 @@ impl Log {
         };
         let mut rows: Vec<Vec<Const>> = known.to_vec();
         match view {
-            View::McpServers | View::TargetTypes | View::Events | View::Subscriptions => {}
+            View::McpServers
+            | View::TargetTypes
+            | View::Events
+            | View::Subscriptions
+            | View::Deliveries => {}
             View::Projections => {
                 let head = self.events.len();
                 for row in &mut rows {

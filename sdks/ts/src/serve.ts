@@ -238,7 +238,7 @@ class Tunnel {
         // A lost lease counts as a failed attempt, so it's left to run out.
         if (held.lost.aborted)
           console.warn(`${about}: the lease was lost, so the delivery stopped`);
-        else await this.#giveBack(lease);
+        else await this.#giveBack(lease, problem);
       } else {
         await insist(() => this.layer.release(lease, problem), held.lost);
       }
@@ -266,8 +266,8 @@ class Tunnel {
     }
   }
 
-  async #giveBack(lease: Lease): Promise<void> {
-    await this.layer.release(lease).catch(() => {}); // Otherwise it expires by itself.
+  async #giveBack(lease: Lease, problem?: string): Promise<void> {
+    await this.layer.release(lease, problem).catch(() => {}); // Otherwise it expires by itself.
   }
 }
 

@@ -200,6 +200,11 @@ async def test_the_key_goes_on_after_the_ack_and_the_run_keeps_its_token(
     assert (len(tokens), refused) == (2, [False])
     assert (await key(layer))["lag"] == 0
     assert await insert(tokens[0]), "the token ended with the run"
+    ended = "SELECT outcome, error FROM system.deliveries ORDER BY started_at"
+    assert await layer.select(ended) == [
+        {"outcome": "failed", "error": "ValueError: a run that fails isn't delivered again"},
+        {"outcome": "done", "error": None},
+    ]
 
 
 async def test_stopping_lets_an_ack_through_and_waits_for_the_run(

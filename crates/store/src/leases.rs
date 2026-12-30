@@ -25,6 +25,9 @@ const PARKED: &str = "system.key.parked";
 /// for less.
 const FORGET_AFTER: &str = "interval '1 hour'";
 
+/// How long `system.deliveries` keeps a delivery that has ended.
+const KEEP_FOR: &str = "interval '7 days'";
+
 type Object = Map<String, Value>;
 
 /// One delivery: a key's next events, held by one worker.
@@ -158,6 +161,19 @@ impl Store {
             };
             let sql = "UPDATE subscription_keys SET options = $2 WHERE lease = $1";
             tx.execute(sql, &[&lease.id, &Value::Object(set)]).await?;
+            let sql = "INSERT INTO deliveries \
+                       (lease, subscription, key, started_at, positions, attempt, target, worker) \
+                       VALUES ($1, $2, $3, clock_timestamp(), $4, $5, $6, $7)";
+            let delivery: &[&(dyn ToSql + Sync)] = &[
+                &lease.id,
+                &subscription,
+                &lease.key,
+                &positions,
+                &lease.attempt,
+                &definition.deliver_to,
+                &worker,
+            ];
+            tx.execute(sql, delivery).await?;
             leases.push(Lease {
                 options,
                 positions,
@@ -275,6 +291,8 @@ impl Store {
              leased_until FROM subscription_keys AS held WHERE lease = $1"
         );
         tx.execute(&sql, &[&lease, &definition.deliver_to]).await?;
+        let sql = "UPDATE deliveries SET acked_at = clock_timestamp() WHERE lease = $1";
+        tx.execute(sql, &[&lease]).await?;
         let sql = "DELETE FROM subscription_events \
                    WHERE subscription = $1 AND key = $2 AND position <= $3";
         tx.execute(sql, &[&subscription, &key, &through]).await?;
@@ -321,19 +339,24 @@ impl Store {
     }
 
     /// Frees the key without moving it. With an `error` it counts as a failed attempt. If `lease`
-    /// is acked, this ends its run's token instead.
+    /// is acked, this ends its run instead, and `error` says why that failed.
     pub async fn release(&self, lease: &str, error: Option<&str>) -> Result<()> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
+        // Postgres text can't hold NUL.
+        let error = error.map(|error| error.replace('\0', ""));
         let sql = "DELETE FROM runs WHERE lease = $1";
         if tx.execute(sql, &[&lease]).await? > 0 {
+            let outcome = if error.is_some() { "failed" } else { "done" };
+            end(&tx, lease, outcome, error.as_deref()).await?;
             return Ok(tx.commit().await?);
         }
         if let Some(error) = error {
-            fail(&tx, lease, error).await?;
+            fail(&tx, lease, &error).await?;
         } else {
             let sql = "UPDATE subscription_keys SET lease = NULL WHERE lease = $1";
             ended(tx.execute(sql, &[&lease]).await?)?;
+            end(&tx, lease, "released", None).await?;
         }
         tx.commit().await?;
         drop(client);
@@ -343,12 +366,20 @@ impl Store {
     }
 
     /// Ends the leases and tokens that ran out, and parks the keys that are out of attempts. The
-    /// others wait before the next one, as their subscription's `RETRY AFTER` says.
+    /// others wait before the next one, as their subscription's `RETRY AFTER` says. Also forgets
+    /// the deliveries that ended long ago.
     pub async fn expire(&self) -> Result<()> {
         const EXPIRED: &str = "lease IS NOT NULL AND leased_until <= clock_timestamp()";
         let mut client = self.connection().await?;
-        let sql = "DELETE FROM runs WHERE ends_at <= clock_timestamp()";
-        client.execute(sql, &[]).await?;
+        let sql = format!(
+            "WITH forgotten AS (DELETE FROM deliveries \
+             WHERE ended_at < clock_timestamp() - {KEEP_FOR}), \
+             ended AS (DELETE FROM runs WHERE ends_at <= clock_timestamp() \
+             RETURNING lease, ends_at) \
+             UPDATE deliveries SET ended_at = ends_at, outcome = 'expired' \
+             FROM ended WHERE deliveries.lease = ended.lease"
+        );
+        client.execute(&sql, &[]).await?;
         let sql = format!("SELECT EXISTS (SELECT FROM subscription_keys WHERE {EXPIRED})");
         let row = client.query_one(&sql, &[]).await?;
         if !row.get::<_, bool>(0) {
@@ -357,11 +388,17 @@ impl Store {
         let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
         let folded = self.catalog.current(&writer.tx).await?;
         let sql = format!(
-            "UPDATE subscription_keys AS held SET lease = NULL, attempts = attempts + 1 \
-             FROM (SELECT subscription, key FROM subscription_keys WHERE {EXPIRED} \
+            "WITH ended AS (\
+             UPDATE subscription_keys AS held SET lease = NULL, attempts = attempts + 1 \
+             FROM (SELECT subscription, key, lease FROM subscription_keys WHERE {EXPIRED} \
              FOR UPDATE SKIP LOCKED) AS expired \
              WHERE held.subscription = expired.subscription AND held.key = expired.key \
-             RETURNING held.subscription, held.key, attempts, error, leased_through"
+             RETURNING held.subscription, held.key, attempts, error, leased_through, \
+             leased_until, expired.lease), \
+             recorded AS (UPDATE deliveries SET ended_at = leased_until, error = ended.error, \
+             outcome = CASE WHEN ended.error IS NULL THEN 'expired' ELSE 'failed' END \
+             FROM ended WHERE deliveries.lease = ended.lease) \
+             SELECT subscription, key, attempts, error, leased_through FROM ended"
         );
         for row in writer.tx.query(&sql, &[]).await? {
             let (name, key, attempts): (String, String, i32) = (row.get(0), row.get(1), row.get(2));
@@ -495,11 +532,17 @@ async fn deliver_by(
 
 /// Runs `lease` out now, because of `error`.
 async fn fail(tx: &Transaction<'_>, lease: &str, error: &str) -> Result<()> {
-    // Postgres text can't hold NUL.
-    let error = error.replace('\0', "");
     let sql = "UPDATE subscription_keys SET leased_until = clock_timestamp(), error = $2 \
                WHERE lease = $1";
     ended(tx.execute(sql, &[&lease, &error]).await?)
+}
+
+/// Records that the delivery of `lease` ended now.
+async fn end(tx: &Transaction<'_>, lease: &str, outcome: &str, error: Option<&str>) -> Result<()> {
+    let sql = "UPDATE deliveries SET ended_at = clock_timestamp(), outcome = $2, error = $3 \
+               WHERE lease = $1";
+    tx.execute(sql, &[&lease, &outcome, &error]).await?;
+    Ok(())
 }
 
 fn ended(leases: u64) -> Result<()> {

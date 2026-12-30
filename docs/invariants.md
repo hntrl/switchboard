@@ -12,7 +12,7 @@ Each thing below has exactly one owner. Before adding a helper, parser, table or
 | SQL emission | switchboard-compiler (crates/compiler) | build SQL text anywhere else, or send user SQL to Postgres as written |
 | The events table and its insert path | switchboard-store (crates/store), `events` module | a second insert path, or an insert path that looks at leases |
 | The catalog | switchboard-store | a second catalog, or catalog state that isn't derived from `system.*` events |
-| Subscription keys and leases | switchboard-store | lease logic in the server, a worker or an SDK; keys on events or projections |
+| Subscription keys, leases and the record of deliveries | switchboard-store, `leases` module | lease logic in the server, a worker or an SDK; keys on events or projections |
 | When a `CRON(…)` comes up, and the ticks it appends | switchboard-dialect reads the schedule (`Cron`). switchboard-store appends the ticks, `cron` module, through the one insert path | a timer for each subscription, a second cron parser, or a tick from anywhere else |
 | Postgres itself: its files, its process and the data directory | switchboard-postgres (crates/postgres) | start, stop or configure a Postgres anywhere else |
 | Projector state | switchboard-store | advance a projector's position outside the transaction that writes its state |
@@ -76,6 +76,7 @@ All of these run inside `cargo xtask gate`.
 | A web page gets live reads only, and only from an allowed origin. A live read runs one `SELECT` | the conformance `live` test, and a real browser in sdks/ts's `live` test |
 | Ack inserts no event | the conformance `worker` test checks that the log doesn't grow |
 | One worker holds a key at a time, and gets its events in order | the lease fault checker (conformance `leases` test): seeded crashes, cut-off calls and expired leases |
+| Every lease has one row in `system.deliveries`, which says how it ended. Nothing reads it but that view | the row is written in the transaction that grants, acks or ends the lease; the conformance `worker` test and the lease fault checker |
 | A key waits after a failed attempt, for as long as its subscription's `RETRY AFTER` says | the store sets `retry_at` from the definition, and `take` leases nothing before it; the conformance `worker` test and the lease fault checker |
 | An event a subscription's query fails on, or that leaves a required option NULL, is skipped and recorded once | both happen in one transaction that holds the writer's lock; the conformance `worker` test and the lease fault checker |
 | All the events of a delivery have the same options | with `COALESCE AFTER`, an option takes only `PARTITION BY` columns, which the catalog checks; the dialect's `delivery` snapshots |

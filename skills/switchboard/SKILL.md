@@ -176,6 +176,8 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
   wait. `retry_at` in `system.keys` says when it's due.
 - After `MAX ATTEMPTS` failures the key parks and `system.key.parked` says why. Then
   `RESUME KEY x '<key>'` tries again, or `SKIP EVENT x '<key>' AT <_position>` moves past it.
+- `system.deliveries` has each time a worker took a key, for 7 days: `started_at`, `acked_at`,
+  `ended_at`, `outcome` and `error`. A run that failed after its ack is there, and isn't tried again.
 
 To start an agent at set times, read a schedule instead of events:
 

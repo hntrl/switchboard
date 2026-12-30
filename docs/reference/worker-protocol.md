@@ -5,7 +5,7 @@ description: The four calls a worker uses to take events and finish them.
 
 The [SDKs](../workers/custom.md) use this protocol for you. Read this page to write a worker in another language.
 
-Each call is a JSON-RPC 2.0 request, sent as a `POST` to `/worker`. The `Switchboard-Caller` header is the worker's name. Give each process its own, because `system.keys` shows it.
+Each call is a JSON-RPC 2.0 request, sent as a `POST` to `/worker`. The `Switchboard-Caller` header is the worker's name. Give each process its own, because `system.keys` and `system.deliveries` show it.
 
 ```sh title="Take a key"
 curl http://127.0.0.1:7922/worker \
@@ -74,7 +74,7 @@ The run's token goes on working. Keep it alive with `extend`, and end it with `r
 
 `{"lease": "…", "error": "…"}`. Frees the key without moving it on. With an `error`, it counts as a failed attempt. Without one, such as when the worker is stopping, it doesn't, and the key can be taken again at once.
 
-After an `ack`, `release` ends the run's token and nothing else, with or without an `error`.
+After an `ack`, `release` ends the run's token and nothing else. Give an `error` if the run failed: the events aren't delivered again, but [`system.deliveries`](system-objects.md#systemdeliveries) shows it.
 
 ### Failed attempts
 

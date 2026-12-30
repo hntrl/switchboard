@@ -95,8 +95,8 @@ Each delivery is signed, and one with a bad signature is refused. Servers that s
 
 ## Look after it
 
-- **Back up the data directory.** Stop the server first, then copy the whole folder. With `--database-url`, back up that database instead. The log is the only thing that can't be rebuilt. Projections come from it, and sessions live with your workers.
-- **Watch the disk.** Nothing is ever removed.
+- **Back up the data directory.** Stop the server first, then copy the whole folder. With `--database-url`, back up that database instead. The log is what matters most: projections come from it, and sessions live with your workers.
+- **Watch the disk.** Nothing is ever removed, except the record of a [delivery](../reference/system-objects.md#systemdeliveries), 7 days after it ends.
 - **Restart whenever you need to.** Listeners and projections go on from where they were. Workers reconnect by themselves, though a lease that runs out in the meantime counts as a failed attempt.
 
 These three statements show whether anything needs attention:

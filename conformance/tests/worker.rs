@@ -50,6 +50,19 @@ async fn service_of(log: Arc<Listeners>, clauses: &str) -> Service {
     service
 }
 
+/// The store's own tables, to change what a test can't wait for.
+async fn admin(database: &str) -> tokio_postgres::Client {
+    let mut config: tokio_postgres::Config =
+        postgres().await.expect("started").parse().expect("a URL");
+    let (admin, connection) = config
+        .dbname(database)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("connects");
+    tokio::spawn(connection);
+    admin
+}
+
 impl Service {
     async fn sql(&self, text: &str) -> Vec<Value> {
         let ran = sql::run(&self.log, "tester", None, text).await;
@@ -181,6 +194,101 @@ async fn a_key_is_delivered_in_order_and_one_at_a_time() {
 }
 
 #[tokio::test]
+async fn every_delivery_is_recorded_with_how_it_ended() {
+    let service = service("swb_worker_deliveries", "RETRY AFTER 0 SECONDS").await;
+    service.queue("a", 1).await;
+    let head = service.head().await;
+    let release = |lease: &Value, error: &str| json!({ "lease": lease["lease"], "error": error });
+    let shown = "SELECT attempt, acked_at IS NOT NULL AS acked, ended_at IS NOT NULL AS ended, \
+                 outcome, error FROM system.deliveries ORDER BY started_at DESC LIMIT 1";
+    let row = |attempt: i32, acked: bool, outcome: Option<&str>, error: Option<&str>| {
+        json!({ "attempt": attempt, "acked": acked, "ended": outcome.is_some(),
+                "outcome": outcome, "error": error })
+    };
+
+    let lease = service.take(1, 0.0).await.remove(0);
+    let whose = "SELECT subscription, key, positions, target, worker FROM system.deliveries";
+    let expected = json!({ "subscription": "s", "key": "a", "positions": lease["positions"],
+                           "target": "pool", "worker": "w1" });
+    assert_eq!(service.sql(whose).await, [expected]);
+    assert_eq!(service.sql(shown).await, [row(1, false, None, None)]);
+    let released = service.on("subscriptions/release", &lease).await;
+    released.expect("releases");
+    let given_back = row(1, false, Some("released"), None);
+    assert_eq!(service.sql(shown).await, [given_back]);
+
+    let lease = service.take(1, 0.0).await.remove(0);
+    let failed = service.call("subscriptions/release", release(&lease, "no\0"));
+    failed.await.expect("releases");
+    let failed = row(1, false, Some("failed"), Some("no"));
+    assert_eq!(service.sql(shown).await, [failed]);
+
+    // Shown as soon as it runs out, whether or not anyone has looked for expired leases.
+    let run_out = async |lease: &Value| {
+        let extend = json!({ "lease": lease["lease"], "duration": 0.01 });
+        let extended = service.call("subscriptions/extend", extend).await;
+        extended.expect("extends");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let lease = service.take(1, 0.0).await.remove(0);
+    run_out(&lease).await;
+    let expired = row(2, false, Some("expired"), None);
+    assert_eq!(service.sql(shown).await, std::slice::from_ref(&expired));
+    service.log.store().expire().await.expect("expires");
+    assert_eq!(service.sql(shown).await, [expired]);
+
+    // A run goes on after its ack, and ends by itself.
+    for (n, outcome, error) in [
+        (1, "done", None),
+        (2, "failed", Some("the run died")),
+        (3, "expired", None),
+    ] {
+        if n > 1 {
+            service.queue("a", n).await;
+        }
+        let attempt = if n == 1 { 3 } else { 1 };
+        let lease = service.take(1, 0.0).await.remove(0);
+        let acked = service.on("subscriptions/ack", &lease).await;
+        acked.expect("acks");
+        assert_eq!(service.sql(shown).await, [row(attempt, true, None, None)]);
+        match (outcome, error) {
+            ("expired", _) => run_out(&lease).await,
+            (_, Some(error)) => {
+                let ended = service.call("subscriptions/release", release(&lease, error));
+                ended.await.expect("releases");
+            }
+            _ => {
+                let ended = service.on("subscriptions/release", &lease).await;
+                ended.expect("releases");
+            }
+        }
+        let ended = row(attempt, true, Some(outcome), error);
+        assert_eq!(service.sql(shown).await, std::slice::from_ref(&ended));
+        service.log.store().expire().await.expect("expires");
+        assert_eq!(service.sql(shown).await, [ended]);
+    }
+    // Only the inserts of the last two rounds.
+    let head = head.as_i64().expect("a position");
+    assert_eq!(service.head().await, head + 2);
+
+    // What was delivered outlives the subscription.
+    service.queue("a", 4).await;
+    service.take(1, 0.0).await.remove(0);
+    service.sql("DROP SUBSCRIPTION s").await;
+    let dropped = row(1, false, Some("dropped"), None);
+    assert_eq!(service.sql(shown).await, [dropped]);
+    let all = "SELECT key FROM system.deliveries";
+    assert_eq!(service.sql(all).await.len(), 7);
+
+    let admin = admin("swb_worker_deliveries").await;
+    let age = "UPDATE deliveries SET ended_at = ended_at - interval '7 days' \
+               WHERE outcome = 'done'";
+    admin.execute(age, &[]).await.expect("updates");
+    service.log.store().expire().await.expect("expires");
+    assert_eq!(service.sql(all).await.len(), 6);
+}
+
+#[tokio::test]
 async fn a_key_parks_when_its_attempts_run_out() {
     let service = service("swb_worker_park", "MAX ATTEMPTS 2 RETRY AFTER 0 SECONDS").await;
     service.queue("a", 1).await;
@@ -230,14 +338,7 @@ async fn a_key_parks_when_its_attempts_run_out() {
 async fn each_failed_attempt_waits_longer_for_the_next() {
     let database = "swb_worker_retry";
     let service = service(database, "MAX ATTEMPTS 9").await;
-    let mut config: tokio_postgres::Config =
-        postgres().await.expect("started").parse().expect("a URL");
-    let (admin, connection) = config
-        .dbname(database)
-        .connect(tokio_postgres::NoTls)
-        .await
-        .expect("connects");
-    tokio::spawn(connection);
+    let admin = admin(database).await;
     let shown = "SELECT retry_at, status FROM system.keys WHERE key = 'a'";
     let fail = |lease: &Value| json!({ "lease": lease["lease"], "error": "no" });
     // As if the wait was over.
