@@ -271,6 +271,11 @@ test("the demo fixes the shop without a key, and commits once you say so", async
   const ada = new Board(layer, "ada");
   const tasks = async () => (await ada.view()).tasks;
   await until(async () => (await layer.select("SHOW PROJECTIONS")).length > 6);
+  // As soon as there's a channel to write in.
+  const asked = await until(async () => {
+    const [found] = (await ada.view()).channels;
+    return found && ada.post(QUEUES.lead, "Hello?");
+  });
   const own = await until(async () => {
     const found = (await tasks()).find(({ channel }) => channel === QUEUES.worker);
     return found && ada.post(QUEUES.worker, "Fix initials.test.js");
@@ -291,7 +296,6 @@ test("the demo fixes the shop without a key, and commits once you say so", async
       ({ thread, reasons }) => thread === odd && reasons[0] === "mention",
     ),
   );
-  const asked = await ada.post(QUEUES.lead, "Hello?");
   const answer = await until(async () => (await ada.view()).threads.get(asked)?.[1]);
   assert.match(answer.text, /^I'm scripted/);
   await ada.unblock(commit.task);

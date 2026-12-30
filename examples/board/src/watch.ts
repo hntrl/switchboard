@@ -10,12 +10,9 @@ export interface Watcher {
   run: (events: Row[], signal: AbortSignal) => Promise<void>;
 }
 
-/** Runs a watcher until `signal` aborts. What happens while it isn't running waits for it. */
-export async function watch(
-  layer: Switchboard,
-  { name, query, key, run }: Watcher,
-  signal: AbortSignal,
-): Promise<void> {
+/** From here on, what happens waits for the watcher. What was there before isn't for it. */
+export async function subscribe(layer: Switchboard, watcher: Omit<Watcher, "run">): Promise<void> {
+  const { name, query, key } = watcher;
   await layer.runStatement("CREATE TARGET TYPE IF NOT EXISTS board_watcher VERSION 1");
   const found = await layer.select(`SELECT name FROM system.subscriptions WHERE name = '${name}'`);
   if (found.length === 0)
@@ -23,6 +20,16 @@ export async function watch(
       CREATE TARGET ${name} TYPE board_watcher;
       CREATE SUBSCRIPTION ${name} AS ${query} PARTITION BY ${key}
         COALESCE AFTER 1 SECOND DELIVER TO ${name}`);
+}
+
+/** Runs a watcher until `signal` aborts. What happens while it isn't running waits for it. */
+export async function watch(
+  layer: Switchboard,
+  watcher: Watcher,
+  signal: AbortSignal,
+): Promise<void> {
+  const { name, run } = watcher;
+  await subscribe(layer, watcher);
   await serve(
     layer,
     async (_, lease, stop) => {

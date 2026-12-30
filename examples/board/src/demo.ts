@@ -14,7 +14,7 @@ import { Board, Refused, setUp } from "./board.ts";
 import { connect, whoami } from "./connect.ts";
 import { Project } from "./project.ts";
 import { ScriptedModel } from "./scripted.ts";
-import { watch } from "./watch.ts";
+import { subscribe, watch } from "./watch.ts";
 
 const { values } = parseArgs({
   args: argv.slice(2).filter((argument, n) => n > 0 || argument !== "--"),
@@ -116,6 +116,16 @@ async function clean(): Promise<void> {
   }
 }
 
+const answers = answering({
+  board: root,
+  project,
+  owner: you,
+  agents: () => new Map([...running.keys()].map((name) => [name, AGENTS[name] as Role])),
+  model: real,
+});
+// Before there's anything to write about, so that nobody is missed.
+await subscribe(layer, answers);
+
 await clean();
 const lead = root.as(`${you}/lead`);
 const about = values.model ? `The agents run on \`${values.model}\`.` : SCRIPTED;
@@ -135,13 +145,6 @@ const input = createInterface({ input: stdin });
 input.on("line", listen);
 stop.signal.addEventListener("abort", () => input.close());
 
-const answers = answering({
-  board: root,
-  project,
-  owner: you,
-  agents: () => new Map([...running.keys()].map((name) => [name, AGENTS[name] as Role])),
-  model: real,
-});
 await Promise.all([
   watch(layer, answers, stop.signal),
   ...Object.entries(AGENTS).map(([name, role]) => start(name, role)),
