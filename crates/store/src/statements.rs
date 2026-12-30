@@ -26,7 +26,7 @@ pub enum Outcome {
         version: u32,
         position: i64,
     },
-    /// An MCP server was attached, refreshed or detached, recorded at `position`.
+    /// An MCP server was attached, altered or detached, recorded at `position`.
     McpServer {
         server: String,
         /// The events it writes, or wrote until now.
@@ -80,6 +80,9 @@ impl Store {
             | Statement::CreateAggregate(_) => self.project_as(caller, statement).await,
             Statement::ResumeKey { .. } | Statement::SkipEvent { .. } => {
                 self.recover(statement).await
+            }
+            Statement::SetMcpToken { .. } | Statement::SetAutoRefresh { .. } => {
+                self.alter_server(caller, statement).await
             }
             Statement::DetachMcpServer { .. } => self.detach(caller, statement).await,
             Statement::AttachMcpServer { server, .. } | Statement::RefreshMcpServer { server } => {

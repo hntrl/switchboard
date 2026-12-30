@@ -7,6 +7,8 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use serde_json::Value as Json;
 
+use crate::sqlstate::SqlState;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Text,
@@ -125,34 +127,55 @@ pub enum Const {
 /// Longer than any delay or age worth writing, and far inside Postgres's range.
 const MAX_INTERVAL_SECONDS: i64 = 100 * 366 * 24 * 60 * 60;
 
+/// Why a value isn't of a type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invalid(pub SqlState, pub String);
+
+impl Invalid {
+    fn text(problem: String) -> Self {
+        Self(SqlState::INVALID_TEXT_REPRESENTATION, problem)
+    }
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
 impl Const {
     /// Reads a string literal written where a `ty` is expected. Only the types SQL can't
     /// write any other way take strings.
-    pub fn from_text(text: &str, ty: Type) -> Result<Self, String> {
+    pub fn from_text(text: &str, ty: Type) -> Result<Self, Invalid> {
         match ty {
             Type::Text => Ok(Self::Text(text.to_owned())),
             Type::Timestamptz => timestamptz(text).map(Self::Timestamptz).ok_or_else(|| {
-                format!(
+                let problem = format!(
                     "'{text}' isn't a timestamp: write '2026-01-31T09:30:00Z', or \
                      '2026-01-31' for midnight UTC"
-                )
+                );
+                Invalid(SqlState::INVALID_DATETIME_FORMAT, problem)
             }),
             Type::Interval => interval(text).map(Self::Interval).ok_or_else(|| {
-                format!("'{text}' isn't an interval: write '5 minutes', '1 hour 30 minutes' or '01:30:00'")
+                let problem = format!("'{text}' isn't an interval: write '5 minutes', '1 hour 30 minutes' or '01:30:00'");
+                Invalid(SqlState::INVALID_DATETIME_FORMAT, problem)
             }),
             Type::Jsonb => match serde_json::from_str(text) {
-                Ok(json) if has_nul(&json) => Err("JSON strings can't contain \\u0000".to_owned()),
-                Ok(json) => Ok(Self::Json(json)),
-                Err(error) => Err(format!(
-                    "'{text}' isn't JSON ({error}): a JSON string needs its own double quotes"
+                Ok(json) if has_nul(&json) => Err(Invalid(
+                    SqlState::UNTRANSLATABLE_CHARACTER,
+                    "JSON strings can't contain \\u0000".to_owned(),
                 )),
+                Ok(json) => Ok(Self::Json(json)),
+                Err(error) => Err(Invalid::text(format!(
+                    "'{text}' isn't JSON ({error}): a JSON string needs its own double quotes"
+                ))),
             },
-            _ => Err(format!("expected {ty}, got a string")),
+            _ => Err(Invalid::text(format!("expected {ty}, got a string"))),
         }
     }
 
     /// Reads a JSON value as a `ty`.
-    pub fn from_json(value: Json, ty: Type) -> Result<Self, String> {
+    pub fn from_json(value: Json, ty: Type) -> Result<Self, Invalid> {
         let shown = |value: &Json| match value {
             Json::Array(_) => "an array".to_owned(),
             Json::Object(_) => "an object".to_owned(),
@@ -165,21 +188,31 @@ impl Const {
             (Type::Int | Type::BigInt, Json::Number(number)) => integer(&number)
                 .filter(|n| ty == Type::BigInt || i32::try_from(*n).is_ok())
                 .map(Self::Int)
-                .ok_or_else(|| format!("got {number}")),
+                .ok_or_else(|| {
+                    let whole = number.as_f64().is_some_and(|value| value.fract() == 0.0);
+                    let code = match whole {
+                        true => SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                        false => SqlState::INVALID_TEXT_REPRESENTATION,
+                    };
+                    Invalid(code, format!("got {number}"))
+                }),
             (Type::Double, Json::Number(number)) => number
                 .as_f64()
                 .map(Self::Double)
-                .ok_or_else(|| format!("got {number}")),
+                .ok_or_else(|| Invalid::text(format!("got {number}"))),
             (Type::Array(item), Json::Array(items)) => items
                 .into_iter()
                 .map(|value| match Self::from_json(value, item.into())? {
-                    Self::Null => Err("arrays can't hold null".to_owned()),
+                    Self::Null => Err(Invalid(
+                        SqlState::NULL_VALUE_NOT_ALLOWED,
+                        "arrays can't hold null".to_owned(),
+                    )),
                     value => Ok(value),
                 })
                 .collect::<Result<_, _>>()
                 .map(Self::Array),
             (Type::Text | Type::Timestamptz, Json::String(text)) => Self::from_text(&text, ty),
-            (_, value) => Err(format!("got {}", shown(&value))),
+            (_, value) => Err(Invalid::text(format!("got {}", shown(&value)))),
         }
     }
 
@@ -283,5 +316,27 @@ fn has_nul(json: &Json) -> bool {
             .iter()
             .any(|(key, value)| key.contains('\0') || has_nul(value)),
         Json::Null | Json::Bool(_) | Json::Number(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_value_that_doesnt_fit_has_postgres_code() {
+        for (value, ty, code) in [
+            (json!("two"), Type::Int, "22P02"),
+            (json!(1.5), Type::BigInt, "22P02"),
+            (json!(3_000_000_000_i64), Type::Int, "22003"),
+            (json!(1e300), Type::BigInt, "22003"),
+            (json!("someday"), Type::Timestamptz, "22007"),
+            (json!([1, null]), Type::Array(Scalar::Int), "22004"),
+        ] {
+            let refused = Const::from_json(value.clone(), ty).expect_err("doesn't fit");
+            assert_eq!(refused.0.as_str(), code, "{value}");
+        }
     }
 }

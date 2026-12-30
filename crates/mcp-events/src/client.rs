@@ -14,6 +14,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use sse_stream::SseStream;
+use switchboard_dialect::ast::Secret;
+use switchboard_dialect::{Diagnostic, SqlState};
 
 use crate::rpc::{self, EXTENSION, PROTOCOL};
 
@@ -29,14 +31,38 @@ pub enum Fault {
     /// The server's own answer.
     Refused(rpc::Error),
     /// No usable answer: it couldn't be reached, or it isn't speaking the protocol.
-    Failed(String),
+    Failed(SqlState, String),
+}
+
+impl Fault {
+    pub(crate) fn malformed(problem: impl Into<String>) -> Self {
+        Self::Failed(SqlState::PROTOCOL_VIOLATION, problem.into())
+    }
+
+    pub fn code(&self) -> SqlState {
+        match self {
+            Self::Refused(error) => match error.code {
+                rpc::NOT_FOUND => SqlState::UNDEFINED_OBJECT,
+                rpc::FORBIDDEN => SqlState::INVALID_AUTHORIZATION,
+                rpc::INVALID_PARAMS => SqlState::INVALID_PARAMETER_VALUE,
+                rpc::METHOD_NOT_FOUND | rpc::UNSUPPORTED => SqlState::FEATURE_NOT_SUPPORTED,
+                _ => SqlState::CONNECTION_REFUSED,
+            },
+            Self::Failed(code, _) => code.clone(),
+        }
+    }
+
+    /// What it says, with its code.
+    pub(crate) fn diagnostic(&self) -> Diagnostic {
+        Diagnostic::new(self.to_string(), None).code(self.code())
+    }
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(error) => write!(f, "the MCP server said: {}", error.message),
-            Self::Failed(problem) => f.write_str(problem),
+            Self::Failed(_, problem) => f.write_str(problem),
         }
     }
 }
@@ -51,7 +77,12 @@ impl From<reqwest::Error> for Fault {
             text = format!("{text}: {cause}");
             source = cause.source();
         }
-        Self::Failed(text)
+        let code = if error.is_connect() {
+            SqlState::CANNOT_CONNECT
+        } else {
+            SqlState::CONNECTION_FAILURE
+        };
+        Self::Failed(code, text)
     }
 }
 
@@ -75,9 +106,15 @@ pub struct Descriptor {
 #[serde(rename_all = "camelCase")]
 pub struct Occurrence {
     pub event_id: String,
+    #[serde(default)]
     pub timestamp: String,
     #[serde(default)]
     pub data: Map<String, Value>,
+}
+
+/// Where a message leaves its subscription.
+#[derive(Debug, Deserialize)]
+pub struct Position {
     /// Absent, or null when the type has no replay.
     #[serde(default, deserialize_with = "present")]
     pub cursor: Option<Option<String>>,
@@ -86,7 +123,8 @@ pub struct Occurrence {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
-    pub events: Vec<Occurrence>,
+    /// Each is an [`Occurrence`], if it can be read.
+    pub events: Vec<Value>,
     pub cursor: Option<String>,
     #[serde(default)]
     pub truncated: bool,
@@ -108,7 +146,7 @@ pub struct Grant {
 }
 
 /// Tells a null field from an absent one.
-pub fn present<'de, D: serde::Deserializer<'de>>(
+fn present<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<String>>, D::Error> {
     Option::deserialize(deserializer).map(Some)
@@ -127,12 +165,12 @@ pub type Messages = Pin<Box<dyn Stream<Item = Result<Value>> + Send>>;
 pub struct Client {
     http: reqwest::Client,
     url: String,
-    token: Option<String>,
+    token: Option<Secret>,
     next_id: AtomicU64,
 }
 
 impl Client {
-    pub fn new(http: reqwest::Client, url: String, token: Option<String>) -> Self {
+    pub fn new(http: reqwest::Client, url: String, token: Option<Secret>) -> Self {
         Self {
             http,
             url,
@@ -156,6 +194,7 @@ impl Client {
         let discovered: Discovered = self.call("server/discover", json!({}), &[]).await?;
         if discovered.capabilities["extensions"][EXTENSION].is_null() {
             return Err(Fault::Failed(
+                SqlState::FEATURE_NOT_SUPPORTED,
                 "the MCP server doesn't offer MCP Events".to_owned(),
             ));
         }
@@ -233,6 +272,20 @@ impl Client {
         done.map(drop)
     }
 
+    /// Opens a stream that says when the event types change. `None` if the server doesn't
+    /// offer one.
+    pub async fn changes(&self) -> Result<Option<Messages>> {
+        let params = json!({ "notifications": { "eventsListChanged": true } });
+        let opened = async {
+            let mut messages = self.send("subscriptions/listen", params, &[]).await?;
+            let first = messages.next().await.transpose()?.unwrap_or_default();
+            let agreed = first["method"] == "notifications/subscriptions/acknowledged"
+                && first["params"]["notifications"]["eventsListChanged"] == true;
+            Ok(agreed.then_some(messages))
+        };
+        timely(opened).await
+    }
+
     async fn call<T: DeserializeOwned>(
         &self,
         method: &str,
@@ -246,12 +299,12 @@ impl Client {
                     return answer;
                 }
             }
-            Err(Fault::Failed(format!(
+            Err(Fault::malformed(format!(
                 "the MCP server didn't answer {method}"
             )))
         };
         serde_json::from_value(timely(answer).await?).map_err(|error| {
-            Fault::Failed(format!(
+            Fault::malformed(format!(
                 "the MCP server's answer to {method} is malformed: {error}"
             ))
         })
@@ -280,7 +333,7 @@ impl Client {
             .header("mcp-protocol-version", PROTOCOL)
             .header("mcp-method", method);
         if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
+            request = request.bearer_auth(token.reveal());
         }
         for (name, value) in headers {
             request = request.header(name, header_value(value));
@@ -294,10 +347,15 @@ impl Client {
             let messages = events.filter_map(async |event| match event {
                 Ok(event) => event.data.filter(|data| !data.is_empty()).map(|data| {
                     serde_json::from_str(&data).map_err(|error| {
-                        Fault::Failed(format!("the MCP server sent a malformed message: {error}"))
+                        Fault::malformed(format!(
+                            "the MCP server sent a malformed message: {error}"
+                        ))
                     })
                 }),
-                Err(error) => Some(Err(Fault::Failed(format!("the stream broke: {error}")))),
+                Err(error) => {
+                    let problem = format!("the stream broke: {error}");
+                    Some(Err(Fault::Failed(SqlState::CONNECTION_FAILURE, problem)))
+                }
             });
             return Ok(Box::pin(messages));
         }
@@ -305,9 +363,15 @@ impl Client {
             Ok(message) if status.is_success() || answer(Value::clone(&message)).is_some() => {
                 Ok(Box::pin(stream::iter([Ok(message)])))
             }
-            _ => Err(Fault::Failed(format!(
-                "the MCP server answered HTTP {status}"
-            ))),
+            _ => {
+                let code = match status.as_u16() {
+                    401 | 403 => SqlState::INVALID_AUTHORIZATION,
+                    200..300 => SqlState::PROTOCOL_VIOLATION,
+                    _ => SqlState::CONNECTION_REFUSED,
+                };
+                let problem = format!("the MCP server answered HTTP {status}");
+                Err(Fault::Failed(code, problem))
+            }
         }
     }
 }
@@ -339,14 +403,17 @@ pub fn answer(mut message: Value) -> Option<Result<Value>> {
         let error = serde_json::from_value(message["error"].take());
         return Some(Err(match error {
             Ok(error) => Fault::Refused(error),
-            Err(error) => Fault::Failed(format!("the MCP server's error is malformed: {error}")),
+            Err(error) => Fault::malformed(format!("the MCP server's error is malformed: {error}")),
         }));
     }
     message.get_mut("result").map(|result| Ok(result.take()))
 }
 
 async fn timely<T>(call: impl Future<Output = Result<T>>) -> Result<T> {
-    let late = |_| Fault::Failed("the MCP server took too long to answer".to_owned());
+    let late = |_| {
+        let problem = "the MCP server took too long to answer".to_owned();
+        Fault::Failed(SqlState::CONNECTION_FAILURE, problem)
+    };
     tokio::time::timeout(TIMEOUT, call).await.map_err(late)?
 }
 

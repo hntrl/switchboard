@@ -1,12 +1,11 @@
+import { type Switchboard, serve } from "@switchboard/sdk";
+import { connect, events, until } from "@switchboard/sdk/testing";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 
-import { type Switchboard, serve } from "@switchboard/sdk";
-import { connect, events, until } from "@switchboard/sdk/testing";
-
 import { TARGET_TYPE, Worker } from "../src/index.js";
-import { type Harness, LIVE, harness } from "./harness.js";
+import { type Harness, harness } from "./harness.js";
 
 /** A server with a target `fixer`, and a worker that serves it until the test ends. */
 async function serving(t: TestContext, name: string): Promise<Harness & { layer: Switchboard }> {
@@ -18,7 +17,7 @@ async function serving(t: TestContext, name: string): Promise<Harness & { layer:
     await running;
   });
   const layer = await connect(t, `claude_${name}`);
-  const claude = await harness(t);
+  const claude = await harness(t, name);
   await layer.runStatement(
     `${TARGET_TYPE}
      CREATE TARGET fixer TYPE claude OPTIONS (repo_path = '${claude.repo}',
@@ -50,7 +49,7 @@ test("the spec declares the same target type", () => {
 });
 
 test("a key is a session, and a delivery is a query", async (t) => {
-  const { layer, turns, repo } = await serving(t, "threads");
+  const { layer, turns, starts, repo } = await serving(t, "threads");
   await layer.runStatement(subscribe("Fix it."));
   await fail(layer, 1, "lint");
   await settled(layer, 1);
@@ -65,10 +64,10 @@ test("a key is a session, and a delivery is a query", async (t) => {
   assert.equal(second?.prompts.length, 2, "it's the same session");
   assert.deepEqual(events(second?.prompts[1]), [{ pr: 1, name: "test" }]);
   assert.equal(other?.prompts.length, 1, "another key is another session");
-  if (!LIVE) {
-    const tools = "mcp__switchboard__run_statement,Read,Grep";
-    assert.deepEqual([first?.cwd, first?.tools, first?.mode], [repo, tools, "dontAsk"]);
-  }
+  const [start] = starts();
+  assert.equal(start?.cwd, repo);
+  assert.ok(start.args.includes("--allowedTools=mcp__switchboard__run_statement,Read,Grep"));
+  assert.ok(start.args.includes("--permission-mode=dontAsk"));
 });
 
 test("a run's statements are its own, and CURRENT is its session", async (t) => {
@@ -97,13 +96,25 @@ test("a query that fails once it's started isn't tried again", async (t) => {
   const next = await until(() => turns()[1]);
   assert.deepEqual(events(next.prompts[1]), [{ pr: 1, name: "test" }], "the next one goes on");
   await settled(layer, 1);
-  const parked = await layer.select("SELECT error FROM system.key.parked");
+  const parked = await layer.select("SELECT error FROM system.error WHERE parked = TRUE");
   assert.deepEqual(parked, []);
+});
+
+test("a query that Claude refuses to start is a failed attempt", async (t) => {
+  const { layer, turns, starts } = await serving(t, "refused");
+  await layer.runStatement("ALTER TARGET fixer OPTIONS (permission_mode = 'none')");
+  await layer.runStatement(subscribe("Fix it."));
+  await fail(layer, 1, "lint");
+  await until(
+    async () => (await layer.select("SELECT status FROM system.keys"))[0]?.status === "parked",
+  );
+  assert.equal(starts().length, 2, "it's tried again");
+  assert.deepEqual(turns(), []);
 });
 
 test("stopping the worker waits for a query that has started", async (t) => {
   const layer = await connect(t, "claude_stop");
-  const { repo, options, turns } = await harness(t);
+  const { repo, options, turns } = await harness(t, "stop");
   await layer.runStatement(
     `${TARGET_TYPE}
      CREATE TARGET fixer TYPE claude OPTIONS (repo_path = '${repo}');

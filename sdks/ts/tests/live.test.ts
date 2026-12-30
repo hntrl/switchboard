@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { accessSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { env } from "node:process";

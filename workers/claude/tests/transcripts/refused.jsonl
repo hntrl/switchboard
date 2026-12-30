@@ -1,0 +1,6 @@
+{"start":{"cwd":"{{home}}/repo","args":["--output-format","stream-json","--verbose","--input-format","stream-json","--allowedTools=mcp__switchboard__run_statement,Read,Grep","--permission-mode=none","--await-initialize","--session-id={{id1}}"],"env":{}}}
+{"in":{"request_id":"{{request1}}","type":"control_request","request":{"subtype":"initialize","mcpServers":{"switchboard":{"type":"http","url":"{{server1}}/mcp","headers":{"Switchboard-Token":"{{token1}}"},"alwaysLoad":true}}}}}
+{"exit":1,"stderr":"error: option '--permission-mode <mode>' argument 'none' is invalid. Allowed choices are acceptEdits, auto, bypassPermissions, manual, dontAsk, plan.\n"}
+{"start":{"cwd":"{{home}}/repo","args":["--output-format","stream-json","--verbose","--input-format","stream-json","--allowedTools=mcp__switchboard__run_statement,Read,Grep","--permission-mode=none","--await-initialize","--session-id={{id1}}"],"env":{}}}
+{"in":{"request_id":"{{request2}}","type":"control_request","request":{"subtype":"initialize","mcpServers":{"switchboard":{"type":"http","url":"{{server1}}/mcp","headers":{"Switchboard-Token":"{{token2}}"},"alwaysLoad":true}}}}}
+{"exit":1,"stderr":"error: option '--permission-mode <mode>' argument 'none' is invalid. Allowed choices are acceptEdits, auto, bypassPermissions, manual, dontAsk, plan.\n"}

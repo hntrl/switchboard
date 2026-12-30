@@ -63,7 +63,7 @@ pub struct Caller {
 
 /// Drops and recreates `database` on this process's Postgres, and opens a log on it.
 pub async fn fresh_store(database: &str) -> anyhow::Result<Store> {
-    let mut config: Config = postgres().await?.parse()?;
+    let config: Config = postgres().await?.parse()?;
     let (admin, connection) = config.connect(NoTls).await?;
     tokio::spawn(connection);
     // Separate statements: neither may run inside the implicit transaction of a batch.
@@ -75,6 +75,12 @@ pub async fn fresh_store(database: &str) -> anyhow::Result<Store> {
     admin
         .batch_execute(&format!("CREATE DATABASE \"{database}\""))
         .await?;
+    open_store(database).await
+}
+
+/// The log in a database that's already there, as after a restart.
+pub async fn open_store(database: &str) -> anyhow::Result<Store> {
+    let mut config: Config = postgres().await?.parse()?;
     Ok(Store::connect(config.dbname(database).clone()).await?)
 }
 

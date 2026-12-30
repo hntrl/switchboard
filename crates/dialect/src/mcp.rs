@@ -1,5 +1,6 @@
 //! Attached MCP servers in the catalog, and which event types attaching one defines.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{Map, Value as Json};
@@ -11,6 +12,7 @@ use crate::catalog::{Catalog, EventType, writable};
 use crate::diagnostic::{Diagnostic, Result};
 use crate::lower::is_name;
 use crate::print::{event_name, ident};
+use crate::sqlstate::SqlState;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct McpServer {
@@ -20,6 +22,10 @@ pub struct McpServer {
     pub listen: Vec<Listen>,
     /// The event types it listens to, by the server's names for them.
     pub events: Vec<String>,
+    /// Whether it's sent a token. The catalog doesn't know which.
+    pub has_token: bool,
+    /// Whether the layer reads its event types again when they change.
+    pub auto_refresh: bool,
 }
 
 /// An event type an MCP server offers.
@@ -40,6 +46,14 @@ pub struct Attachment {
     pub events: Vec<Statement>,
 }
 
+impl Attachment {
+    /// Whether it leaves `server` with the event types it already has.
+    pub fn changes_nothing(&self, server: &McpServer) -> bool {
+        let named = |server: &McpServer| server.events.iter().cloned().collect::<BTreeSet<_>>();
+        self.events.is_empty() && named(&self.server) == named(server)
+    }
+}
+
 impl McpServer {
     /// The event that `offered`, one of the server's event types, becomes.
     pub fn event(&self, offered: &str) -> String {
@@ -54,27 +68,34 @@ impl McpServer {
         arguments.map(|(n, v)| (n.value.clone(), json(v))).collect()
     }
 
-    /// The `ATTACH` statement that describes it.
+    /// The `ATTACH` statement that describes it, without its token.
     pub fn definition(&self) -> Statement {
         Statement::AttachMcpServer {
             server: Name::from(self.name.as_str()),
             url: self.url.clone(),
             listen: self.listen.clone(),
+            token: None,
+            auto_refresh: self.auto_refresh,
         }
     }
 
-    /// The inverse of [`Self::definition`], given the event types it listens to.
+    /// The inverse of [`Self::definition`], given the event types it listens to. It has a token
+    /// if `definition` does.
     pub fn from_definition(definition: Statement, events: Vec<String>) -> Option<Self> {
         match definition {
             Statement::AttachMcpServer {
                 server,
                 url,
                 listen,
+                token,
+                auto_refresh,
             } => Some(Self {
                 name: server.value,
                 url,
                 listen,
                 events,
+                has_token: token.is_some(),
+                auto_refresh,
             }),
             _ => None,
         }
@@ -93,8 +114,20 @@ impl Catalog {
         })
     }
 
-    /// The server `statement` attaches or refreshes, before its event types are known.
+    /// The server `statement` attaches or alters, before its event types are read.
     pub fn attaching(&self, statement: &Statement) -> Result<McpServer> {
+        if let Statement::SetMcpToken { server, .. } = statement {
+            return Ok(McpServer {
+                has_token: true,
+                ..McpServer::clone(self.server(server)?)
+            });
+        }
+        if let Statement::SetAutoRefresh { server, on } = statement {
+            return Ok(McpServer {
+                auto_refresh: *on,
+                ..McpServer::clone(self.server(server)?)
+            });
+        }
         if let Statement::RefreshMcpServer { server } = statement {
             return self.server(server).map(|server| McpServer::clone(server));
         }
@@ -231,11 +264,13 @@ fn chosen<'a>(listen: &Listen, offers: &'a [Offer]) -> Result<&'a Offer> {
     let offer = offers.iter().find(|offer| offer.name == wrote.value);
     let offer = offer.ok_or_else(|| {
         let printed = event_name(&wrote.value);
-        Diagnostic::new(format!("the MCP server offers no `{printed}`"), wrote.at).did_you_mean(
-            &wrote.value,
-            offers.iter().map(|offer| offer.name.as_str()),
-            event_name,
-        )
+        Diagnostic::new(format!("the MCP server offers no `{printed}`"), wrote.at)
+            .code(SqlState::UNDEFINED_OBJECT)
+            .did_you_mean(
+                &wrote.value,
+                offers.iter().map(|offer| offer.name.as_str()),
+                event_name,
+            )
     })?;
     require(offer, &listen.arguments, wrote.at)?;
     for (n, (name, _)) in listen.arguments.iter().enumerate() {

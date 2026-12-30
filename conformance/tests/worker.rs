@@ -202,7 +202,7 @@ async fn a_key_parks_when_its_attempts_run_out() {
         "others keep flowing"
     );
 
-    let parked = "SELECT * FROM system.key.parked";
+    let parked = "SELECT * FROM system.error WHERE parked = TRUE";
     let parked = &service.sql(parked).await[0];
     let poison = "SELECT _position FROM job.queued WHERE k = 'a' AND n = 1";
     let poison = service.sql(poison).await[0]["_position"].clone();
@@ -425,9 +425,10 @@ async fn an_event_its_query_cant_select_is_skipped() {
     assert!(taken.iter().all(|lease| lease["attempt"] == 1), "{taken:?}");
     let at = "SELECT _position FROM job.queued WHERE k = 'a' AND n = 0";
     let at = service.sql(at).await[0]["_position"].clone();
-    let failed = "SELECT subscription, position, event, key, error FROM system.query.failed";
+    let failed = "SELECT kind, name, outcome, code, position, event, key, error FROM system.error";
     let row = json!({
-        "subscription": "s", "position": at, "event": "job.queued", "key": "a",
+        "kind": "subscription", "name": "s", "outcome": "event_skipped", "code": "22012",
+        "position": at, "event": "job.queued", "key": "a",
         "error": "division by zero",
     });
     assert_eq!(service.sql(failed).await, [row]);
@@ -447,7 +448,7 @@ async fn an_event_its_query_cant_select_is_skipped() {
         .map(|lease| (lease["key"].as_str().expect("text"), &lease["events"]))
         .collect();
     assert_eq!(taken["c"], &batch);
-    let count = "SELECT key, count(*) AS n FROM system.query.failed GROUP BY key";
+    let count = "SELECT key, count(*) AS n FROM system.error GROUP BY key";
     let counts =
         ["a", "b", "c"].map(|key| json!({ "key": key, "n": if key == "c" { 2 } else { 1 } }));
     assert_eq!(service.sql(count).await, counts);
@@ -473,8 +474,8 @@ async fn an_event_that_cant_be_upcast_is_skipped() {
     let error = format!(
         "`job.queued` version 1 can't be upcast to version 2 at the event {at}: division by zero"
     );
-    let failed = "SELECT subscription, position, key, error FROM system.query.failed";
-    let row = |subscription: &str, key: Value| json!({ "subscription": subscription, "position": at, "key": key, "error": error });
+    let failed = "SELECT name, position, key, code, error FROM system.error";
+    let row = |subscription: &str, key: Value| json!({ "name": subscription, "position": at, "key": key, "code": "22012", "error": error });
 
     // It has a key, and can't be delivered.
     service.sql(&alter("")).await;
@@ -755,14 +756,12 @@ async fn an_option_can_come_from_the_event() {
     }
     // A NULL that a required option can't take skips that event, and only that one.
     let failed = |name: &str| {
-        format!(
-            "SELECT position, key, error FROM system.query.failed WHERE subscription = '{name}'"
-        )
+        format!("SELECT position, key, code, error FROM system.error WHERE name = '{name}'")
     };
     let nulls = "SELECT _position FROM job.queued WHERE k IS NULL";
     let skipped = |at: &Value| {
         let error = "the option `about` has to be set, and its column is NULL";
-        json!({ "position": at["_position"], "key": "", "error": error })
+        json!({ "position": at["_position"], "key": "", "code": "23502", "error": error })
     };
     let at = service.sql(nulls).await;
     assert_eq!(service.sql(&failed("fed")).await, [skipped(&at[0])]);

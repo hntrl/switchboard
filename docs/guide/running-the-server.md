@@ -14,7 +14,6 @@ Switchboard is one program and one data directory. There are no releases yet, so
 | `--listen` | `SWITCHBOARD_LISTEN` | the address to listen on, `127.0.0.1:7922` by default |
 | `--allow-host` | | another `Host` to answer to, besides loopback. Repeat it for more |
 | `--allow-origin` | `SWITCHBOARD_ALLOW_ORIGIN` | an origin whose web pages can [read the log](#let-a-web-page-read-it), such as `http://localhost:5173`. Repeat it for more, or separate them with commas. None by default |
-| `--mcp-tokens` | `SWITCHBOARD_MCP_TOKENS` | a JSON file of tokens for [attached MCP servers](mcp-servers.md#give-it-a-token), by URL |
 | `--public-url` | `SWITCHBOARD_PUBLIC_URL` | the `https` address where MCP servers can deliver webhooks |
 
 For example, to build it once and run the binary:
@@ -99,7 +98,7 @@ Each delivery is signed, and one with a bad signature is refused. Servers that s
 - **Watch the disk.** Nothing is ever removed.
 - **Restart whenever you need to.** Listeners and projections go on from where they were. Workers reconnect by themselves, though a lease that runs out in the meantime counts as a failed attempt.
 
-These three statements show whether anything needs attention:
+These statements show whether anything needs attention:
 
 ```sql title="Is anything stuck?"
 SELECT server, event, status, error FROM system.mcp_servers WHERE status <> 'listening';
@@ -110,3 +109,12 @@ SELECT name, workers_online, backlog FROM system.targets WHERE backlog > 0;
 ```
 
 A target with a backlog and no `workers_online` needs its worker started.
+
+Every failure that Switchboard meets is also in the log, so you can see what happened while you weren't looking, or [subscribe to it](subscriptions.md#when-a-delivery-fails):
+
+```sql title="What went wrong lately?"
+SELECT _recorded_at, kind, name, outcome, code, error
+FROM system.error
+ORDER BY _position DESC
+LIMIT 20;
+```
