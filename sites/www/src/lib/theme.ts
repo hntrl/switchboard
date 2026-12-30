@@ -1,4 +1,4 @@
-import type { ShikiConfig } from "astro";
+import { type ShikiConfig } from "astro";
 
 const color = (foreground: string, ...scope: string[]) => ({ scope, settings: { foreground } });
 

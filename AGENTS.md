@@ -51,6 +51,11 @@ before merging.
 - **One canonical thing:** one parser (crates/dialect), one catalog, one insert path, one
   lease implementation. Extend the owner; never parse SQL or touch Postgres from a worker.
 - **System events:** only the layer writes system.*; the worker protocol writes no events.
+- **Failures:** every failure the layer meets by itself is one `system.error`, not one for each
+  retry, through the store's `failures` module. A new source gets a case in the conformance
+  `failures` test. The SQLSTATE comes from crates/dialect's `SqlState`: Postgres's own if one
+  fits, else a new `SB` one. Never change a published code. An error the caller gets back isn't
+  recorded.
 - **Spec, skill, code in one commit:** a grammar or semantics change updates docs/spec.md,
   SKILL.md, the pages about it and conformance together; the drift test fails otherwise.
 - **Pre-alpha, zero back-compat:** no compat layers, deprecated flags or migration shims.

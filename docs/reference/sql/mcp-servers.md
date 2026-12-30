@@ -54,7 +54,7 @@ Its listeners reconnect with the new token and carry on from where they were.
 ALTER MCP SERVER pagerduty AUTO REFRESH ON;
 ```
 
-Switchboard refreshes the server when it says that its event types changed, and reads them every 10 minutes in case it doesn't. A refresh is only recorded if something changed, by the caller `mcp:<server>`. Without `LISTEN`, new event types are added too. `AUTO REFRESH OFF` stops it.
+Switchboard refreshes the server when it says that its event types changed, and reads them every 10 minutes in case it doesn't. A refresh that changed something is recorded by the caller `mcp:<server>`, and one that couldn't be made is a [`system.error`](../system-objects.md#systemerror). Without `LISTEN`, new event types are added too. `AUTO REFRESH OFF` stops it.
 
 To listen to something else, detach the server and attach it again.
 

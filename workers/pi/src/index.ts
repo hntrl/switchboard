@@ -1,6 +1,4 @@
 /** Runs Pi on Switchboard events: a session per key, and a prompt per delivery. */
-import { stat } from "node:fs/promises";
-
 import {
   type AgentSession,
   type CreateAgentSessionRuntimeFactory,
@@ -24,6 +22,7 @@ import {
   Turns,
   threadId,
 } from "@switchboard/sdk";
+import { stat } from "node:fs/promises";
 
 export const TARGET_TYPE = `CREATE TARGET TYPE IF NOT EXISTS pi VERSION 1
   TARGET OPTIONS (repo_path TEXT NOT NULL, tools TEXT[], model TEXT)

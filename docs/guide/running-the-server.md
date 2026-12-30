@@ -98,7 +98,7 @@ Each delivery is signed, and one with a bad signature is refused. Servers that s
 - **Watch the disk.** Nothing is ever removed.
 - **Restart whenever you need to.** Listeners and projections go on from where they were. Workers reconnect by themselves, though a lease that runs out in the meantime counts as a failed attempt.
 
-These three statements show whether anything needs attention:
+These statements show whether anything needs attention:
 
 ```sql title="Is anything stuck?"
 SELECT server, event, status, error FROM system.mcp_servers WHERE status <> 'listening';
@@ -109,3 +109,12 @@ SELECT name, workers_online, backlog FROM system.targets WHERE backlog > 0;
 ```
 
 A target with a backlog and no `workers_online` needs its worker started.
+
+Every failure that Switchboard meets is also in the log, so you can see what happened while you weren't looking, or [subscribe to it](subscriptions.md#when-a-delivery-fails):
+
+```sql title="What went wrong lately?"
+SELECT _recorded_at, kind, name, outcome, code, error
+FROM system.error
+ORDER BY _position DESC
+LIMIT 20;
+```

@@ -386,9 +386,9 @@ async fn supervise(world: Arc<World>) {
         for row in world.rows(parked).await {
             let (name, key) = (row["subscription"].as_str(), row["key"].as_str());
             let (name, key) = (name.expect("text"), key.expect("text"));
-            let events = "SELECT positions FROM system.key.parked";
+            let events = "SELECT positions FROM system.error";
             let last = format!(
-                "{events} WHERE subscription = '{name}' AND key = '{key}' \
+                "{events} WHERE parked = TRUE AND name = '{name}' AND key = '{key}' \
                  ORDER BY _position DESC LIMIT 1"
             );
             let positions = world.rows(&last).await[0]["positions"].clone();
@@ -490,12 +490,14 @@ async fn check_failed(world: &World, events: &[Value]) -> Result<(), String> {
             expected.push((position(event), subscription, key.to_string()));
         }
     }
-    let failed = world.rows("SELECT * FROM system.query.failed").await;
+    let failed = world
+        .rows("SELECT * FROM system.error WHERE outcome = 'event_skipped'")
+        .await;
     let mut actual: Vec<_> = failed
         .iter()
         .map(|failed| {
             let at = failed["position"].as_i64().expect("a position");
-            let name = failed["subscription"].as_str().expect("a name");
+            let name = failed["name"].as_str().expect("a name");
             (at, name, failed["key"].to_string())
         })
         .collect();
@@ -580,10 +582,20 @@ fn check_lane(subscription: &str, queue: &[(i64, bool)], lane: &[Delivery]) -> R
     }
 }
 
+/// Checks that each failed attempt was recorded, one after another, and only the last one parks.
 async fn check_parked(world: &World) -> Result<(), String> {
-    for parked in world.rows("SELECT * FROM system.key.parked").await {
-        if parked["attempts"] != MAX_ATTEMPTS || parked["_appended_by"] != "switchboard" {
-            return Err(format!("parked early: {parked}"));
+    let failed = "SELECT * FROM system.error WHERE outcome = 'delivery_failed' ORDER BY _position";
+    let mut last = BTreeMap::new();
+    for failed in world.rows(failed).await {
+        let attempts = failed["attempts"].as_i64().expect("a number");
+        let key = (failed["name"].to_string(), failed["key"].to_string());
+        let before = last.insert(key, attempts).unwrap_or(0);
+        let is_last = attempts == MAX_ATTEMPTS;
+        if (attempts != 1 && attempts != before + 1)
+            || failed["parked"] != is_last
+            || failed["_appended_by"] != "switchboard"
+        {
+            return Err(format!("after {before} attempts: {failed}"));
         }
     }
     let left = world

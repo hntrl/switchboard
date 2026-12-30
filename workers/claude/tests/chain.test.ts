@@ -1,11 +1,10 @@
 /** The spec's chain: Codex fixes a failed check, and Claude reviews every fix. */
-import assert from "node:assert/strict";
-import { test } from "node:test";
-
 import * as codex from "@switchboard/codex";
 import { harness as codexHarness } from "@switchboard/codex/testing";
 import { serve } from "@switchboard/sdk";
 import { connect, events, until } from "@switchboard/sdk/testing";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 
 import * as claude from "../src/index.js";
 import { harness as claudeHarness } from "./harness.js";
@@ -34,7 +33,7 @@ test("a failed check is fixed by Codex, reviewed by Claude, and checked again", 
     await Promise.all(running);
   });
   const layer = await connect(t, "chain");
-  const [fixer, reviewer] = [await codexHarness(t), await claudeHarness(t)];
+  const [fixer, reviewer] = [await codexHarness(t, "chain"), await claudeHarness(t, "chain")];
   await layer.runStatement(
     `CREATE EVENT ci.check.failed VERSION 1 (repo TEXT, number INT, name TEXT);
      CREATE EVENT ci.check.passed VERSION 1 (repo TEXT, number INT, name TEXT);

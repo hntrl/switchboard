@@ -6,10 +6,10 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use switchboard_dialect::ast::Literal;
+use switchboard_dialect::ast::{BinaryOp, Expr, ExprKind, Literal, Select, Statement};
 use switchboard_dialect::catalog::{Catalog, EventType};
 use switchboard_dialect::types::{Const, Type};
-use switchboard_dialect::{event_name, ident, parse};
+use switchboard_dialect::{Diagnostic, bind, event_name, expression, ident, parse};
 use switchboard_store::{MAX_ROWS, Outcome, Store};
 use tokio::sync::watch;
 
@@ -147,8 +147,10 @@ struct Tail {
     event: String,
     /// The event type's columns at the start.
     columns: Vec<(String, Type)>,
-    /// The filter, as a condition.
+    /// The equality arguments, as conditions to add to a WHERE.
     filter: String,
+    /// The `_where` argument.
+    condition: Option<Expr>,
     position: i64,
 }
 
@@ -179,7 +181,13 @@ impl Tail {
         )
         .await?;
         let head = head.unwrap_or_default();
-        let filter = filter(event, params.arguments.unwrap_or_default())?;
+        let mut arguments = params.arguments.unwrap_or_default();
+        let condition = match arguments.shift_remove(schema::WHERE) {
+            None => None,
+            Some(Value::String(text)) => Some(expression(&text).map_err(invalid)?),
+            Some(_) => return Err(Error::invalid("`_where` has to be a string")),
+        };
+        let filter = filter(event, arguments)?;
         let columns = event.latest().columns.iter();
         let mut tail = Self {
             event: event.name.clone(),
@@ -187,8 +195,10 @@ impl Tail {
                 .map(|column| (column.name.clone(), column.ty))
                 .collect(),
             filter,
+            condition,
             position: head,
         };
+        bind::select(&catalog, &tail.select(event, 1)?).map_err(invalid)?;
         let Some(cursor) = params.cursor else {
             return Ok((tail, false));
         };
@@ -232,18 +242,14 @@ impl Tail {
         if !self.columns.iter().all(kept) {
             return Err(Error::changed(&self.event));
         }
-        let columns: String = columns
-            .iter()
-            .map(|column| format!(", {}", ident(&column.name)))
-            .collect();
-        let select = format!(
-            "SELECT _position, _occurred_at, _recorded_at{columns} FROM {} \
-             WHERE _position > {}{} ORDER BY _position LIMIT {max}",
-            event_name(&self.event),
-            self.position,
-            self.filter,
-        );
-        let rows = rows(store, &select).await?;
+        let select = self.select(event, max)?;
+        let rows = rows(store, select).await.map_err(|error| match error {
+            // The condition can fail on an event, such as with a cast.
+            switchboard_store::Error::Rejected(problem) if self.condition.is_some() => {
+                invalid(problem)
+            }
+            error => internal(error),
+        })?;
         let has_more = rows.len() as u64 == max;
         let events = rows.into_iter().map(|mut data| {
             let position = data
@@ -267,6 +273,30 @@ impl Tail {
             })
         });
         Ok((events.collect(), has_more))
+    }
+
+    /// The next events of `event`, at most `max`.
+    fn select(&self, event: &EventType, max: u64) -> Result<Select> {
+        let columns = event.latest().columns.iter();
+        let columns: String = columns
+            .map(|column| format!(", {}", ident(&column.name)))
+            .collect();
+        let mut select = parsed(&format!(
+            "SELECT _position, _occurred_at, _recorded_at{columns} FROM {} \
+             WHERE _position > {}{} ORDER BY _position LIMIT {max}",
+            event_name(&self.event),
+            self.position,
+            self.filter,
+        ))?;
+        // Joined as it was parsed, so it can't get out of its place, and errors point into it.
+        if let (Some(filter), Some(condition)) = (&mut select.filter, &self.condition) {
+            *filter = Expr::from(ExprKind::Binary {
+                op: BinaryOp::And,
+                left: filter.clone(),
+                right: condition.clone(),
+            });
+        }
+        Ok(select)
     }
 }
 
@@ -294,7 +324,7 @@ fn filter(event: &EventType, arguments: Map<String, Value>) -> Result<String> {
 }
 
 fn literal(value: Value, ty: Type) -> std::result::Result<Literal, String> {
-    let value = Const::from_json(value, ty)?;
+    let value = Const::from_json(value, ty).map_err(|problem| problem.to_string())?;
     Ok(match value.to_json() {
         Some(Value::Bool(value)) => Literal::Bool(value),
         Some(Value::String(text)) => Literal::String(text),
@@ -312,17 +342,27 @@ async fn catalog(store: &Store) -> Result<std::sync::Arc<Catalog>> {
 
 /// The position in the only row of `select`, if there is one.
 async fn first(store: &Store, select: &str) -> Result<Option<i64>> {
-    let rows = rows(store, select).await?;
+    let rows = rows(store, parsed(select)?).await.map_err(internal)?;
     Ok(rows.first().and_then(|row| row["_position"].as_i64()))
 }
 
-async fn rows(store: &Store, select: &str) -> Result<Vec<Map<String, Value>>> {
-    let statements = parse(select).map_err(internal)?;
+async fn rows(store: &Store, select: Select) -> switchboard_store::Result<Vec<Map<String, Value>>> {
     // A SELECT appends nothing, so it has no caller to record.
-    match store.execute("", &statements[0]).await.map_err(internal)? {
+    match store.execute("", &Statement::Select(select)).await? {
         Outcome::Rows { rows, .. } => Ok(rows),
         outcome => unreachable!("a SELECT returns rows, not {outcome:?}"),
     }
+}
+
+fn parsed(select: &str) -> Result<Select> {
+    match parse(select).map_err(internal)?.remove(0) {
+        Statement::Select(select) => Ok(select),
+        other => unreachable!("a SELECT, not {other}"),
+    }
+}
+
+fn invalid(problem: Diagnostic) -> Error {
+    Error::invalid(problem.to_string())
 }
 
 fn internal(error: impl std::fmt::Display) -> Error {
