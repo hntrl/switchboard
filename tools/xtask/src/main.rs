@@ -11,12 +11,12 @@ const USAGE: &str = "usage: cargo xtask <command>
   gate                  fmt, clippy, boundaries, deny, then every test suite
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files
-  sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents
+  sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents, map
   site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
 
-/// The suites that aren't Rust. `codex`, `pi` and `live-agents` build on `ts`, and `claude` on `ts`
-/// and `codex`.
+/// The suites that aren't Rust. `codex`, `pi`, `live-agents` and `map` build on `ts`, and `claude` on
+/// `ts` and `codex`.
 const SDKS: &[&str] = &[
     "ts",
     "python",
@@ -25,6 +25,7 @@ const SDKS: &[&str] = &[
     "claude",
     "pi",
     "live-agents",
+    "map",
 ];
 
 fn main() -> Result<()> {
@@ -109,6 +110,7 @@ fn sdks(names: &[&str]) -> Result<()> {
             "codex" => typescript(&root, "workers/codex", "@switchboard/codex")?,
             "claude" => typescript(&root, "workers/claude", "@switchboard/claude")?,
             "pi" => typescript(&root, "workers/pi", "@switchboard/pi")?,
+            "map" => typescript(&root, "crates/server/page", "@switchboard/map")?,
             "python" => python(&root, "sdks/python", "sdks/python/src")?,
             "langgraph" => python(&root, "workers/langgraph", "workers/langgraph/src")?,
             "live-agents" => {

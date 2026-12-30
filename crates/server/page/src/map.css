@@ -1,0 +1,380 @@
+:root {
+  --ink: #0f1830;
+  --soft: #4a5672;
+  --line: #ccd5e3;
+  --wash: #f6f8fc;
+  --paper: #e8edf4;
+  --blue: #0c47c9;
+  --orange: #eb5500;
+  --red: #c0152f;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  margin: 0;
+  color: var(--ink);
+  background: white;
+  font:
+    16px/1.5 "Atkinson Hyperlegible Next",
+    system-ui,
+    sans-serif;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 2rem;
+  padding: 0.875rem 1.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+h1 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.legend {
+  display: flex;
+  gap: 1.5rem;
+  color: var(--soft);
+  font-size: 0.9375rem;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.legend i {
+  width: 2rem;
+  border-top: 2.5px solid var(--blue);
+}
+
+.legend .writes {
+  border-top: 2px dashed #7d8bab;
+}
+
+.legend .reads {
+  border-top: 2.5px dotted #7d8bab;
+}
+
+/* The map */
+
+main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+#map {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+
+#map > svg {
+  flex: none;
+  margin: auto;
+}
+
+#empty {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  height: fit-content;
+  color: var(--soft);
+  font-size: 1.125rem;
+}
+
+.box,
+.arrow {
+  cursor: pointer;
+}
+
+.box rect {
+  fill: white;
+  stroke: #93a4c3;
+  stroke-width: 1.5;
+}
+
+.box text {
+  fill: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.box .detail {
+  fill: var(--soft);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.box.target rect {
+  fill: var(--ink);
+  stroke: var(--ink);
+}
+
+.box.target text {
+  fill: white;
+}
+
+.box.target .detail {
+  fill: #b9c6dc;
+}
+
+.box.projection rect {
+  fill: var(--paper);
+}
+
+.box.writer rect,
+.box.schedule rect {
+  fill: var(--wash);
+  stroke: var(--line);
+}
+
+.box.quiet rect {
+  stroke: var(--line);
+}
+
+.box.quiet text {
+  fill: var(--soft);
+}
+
+.box:hover rect,
+.box.selected rect {
+  stroke: var(--blue);
+  stroke-width: 3;
+}
+
+.box.changed rect {
+  stroke: var(--orange);
+  stroke-width: 4;
+}
+
+.arrow {
+  --color: #7d8bab;
+}
+
+.arrow.delivers {
+  --color: var(--blue);
+}
+
+.arrow .line {
+  fill: none;
+  stroke: var(--color);
+  stroke-width: 2;
+}
+
+.arrow .hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16;
+}
+
+.arrow.writes .line {
+  stroke-width: 1.5;
+  stroke-dasharray: 7 5;
+}
+
+.arrow.reads .line {
+  stroke-dasharray: 0.1 6;
+  stroke-linecap: round;
+  stroke-width: 2.5;
+}
+
+.arrow text {
+  fill: var(--color);
+  stroke: white;
+  stroke-width: 9;
+  paint-order: stroke;
+  font-size: 14px;
+}
+
+.arrow:hover .line,
+.arrow.selected .line {
+  stroke-width: 4;
+}
+
+.arrow.changed {
+  --color: var(--orange);
+}
+
+.arrow.changed .line {
+  stroke-width: 3.5;
+}
+
+.arrow:focus-visible,
+.box:focus-visible {
+  outline-offset: 4px;
+}
+
+/* What's selected */
+
+#panel {
+  position: relative;
+  flex: none;
+  width: min(28rem, 100%);
+  overflow: auto;
+  padding: 1.25rem 1.5rem 2rem;
+  border-left: 1px solid var(--line);
+}
+
+#close {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  width: 2.5rem;
+  height: 2.5rem;
+  color: var(--soft);
+  font-size: 1.5rem;
+}
+
+#panel h2 {
+  margin: 0 2.5rem 0.25rem 0;
+  font-size: 1.25rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+#panel h3 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1rem;
+}
+
+#panel p {
+  margin: 0.25rem 0;
+}
+
+pre {
+  overflow-x: auto;
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--wash);
+  font:
+    0.8125rem/1.6 "Commit Mono",
+    ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#panel li {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+/* The replay */
+
+footer {
+  padding: 0.75rem 1.5rem 1rem;
+  border-top: 1px solid var(--line);
+  background: var(--wash);
+}
+
+#stop {
+  overflow: hidden;
+  margin: 0 0 0.5rem;
+  color: var(--soft);
+  font-size: 1.125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#stop strong {
+  color: var(--ink);
+}
+
+.replay {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.replay button {
+  min-width: 2.5rem;
+  height: 2.5rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: white;
+}
+
+.replay button:hover {
+  border-color: var(--ink);
+}
+
+#live[aria-pressed="true"] {
+  border-color: var(--ink);
+  color: white;
+  background: var(--ink);
+}
+
+#position {
+  flex: 1;
+  min-width: 0;
+  height: 2.5rem;
+  margin: 0 0.5rem;
+  accent-color: var(--orange);
+}
+
+#problem {
+  margin: 0;
+  color: var(--red);
+}
+
+#problem:not(:empty) {
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 48rem) {
+  #panel {
+    position: absolute;
+    inset: 0;
+    border: 0;
+    background: white;
+  }
+}

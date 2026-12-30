@@ -1,0 +1,16 @@
+{
+  "name": "@switchboard/map",
+  "version": "0.1.0",
+  "description": "The page at /map, which the server carries as it is: nothing builds it",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "tsc && node --test 'tests/*.test.js'"
+  },
+  "devDependencies": {
+    "@switchboard/sdk": "workspace:*",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

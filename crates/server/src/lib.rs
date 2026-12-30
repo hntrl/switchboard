@@ -1,7 +1,8 @@
 //! The Switchboard service: the `run_statement` MCP tool, the read-only MCP Events surface, the
-//! worker protocol (JSON-RPC over HTTP) and live reads.
+//! worker protocol (JSON-RPC over HTTP), live reads and the map.
 
 mod live;
+mod map;
 mod mcp;
 pub mod sql;
 mod worker;
@@ -41,10 +42,10 @@ const TICK_EVERY: Duration = Duration::from_secs(1);
 const PROJECT_EVERY: Duration = Duration::from_secs(1);
 
 /// The service's routes. `/mcp` serves the `run_statement` tool and the read-only MCP Events
-/// surface, `/worker` the worker protocol, and `/live` live reads. They answer only requests whose
-/// `Host` is loopback or in `allowed_hosts`. `/live` also answers web pages, from
-/// `allowed_origins`. `/webhooks/mcp` takes signed deliveries from attached MCP servers.
-/// `stopping` ends the open streams and waiting workers' calls.
+/// surface, `/worker` the worker protocol, `/live` live reads, and `/map` a page that draws what's
+/// defined. They answer only requests whose `Host` is loopback or in `allowed_hosts`. `/live` also
+/// answers web pages, from `allowed_origins`. `/webhooks/mcp` takes signed deliveries from attached
+/// MCP servers. `stopping` ends the open streams and waiting workers' calls.
 pub fn router(
     listeners: Arc<Listeners>,
     allowed_hosts: Vec<String>,
@@ -59,7 +60,12 @@ pub fn router(
     let worker = worker::routes(listeners.clone(), stopping.clone());
     let live = live::routes(listeners.clone(), allowed_origins, stopping.clone());
     Router::new()
-        .merge(worker.merge(live).layer(known_host))
+        .merge(
+            worker
+                .merge(live)
+                .merge(map::routes(listeners.clone()))
+                .layer(known_host),
+        )
         .route_service(
             "/mcp",
             mcp::service(listeners.clone(), allowed_hosts, stopping),

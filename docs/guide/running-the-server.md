@@ -50,7 +50,7 @@ Ctrl-C or SIGTERM lets calls that are under way finish, for up to 5 seconds, the
 
 > There's no access control. Whoever can reach the server can read everything in the log, write to it, and start agents through any target.
 
-- Keep it on loopback or a private network, and never put `/mcp`, `/worker` or `/live` on the internet.
+- Keep it on loopback or a private network, and never put `/mcp`, `/worker`, `/live` or `/map` on the internet.
 - If other people need it, put a proxy that checks who they are in front.
 - `Switchboard-Caller` is a name that the client picks. Don't treat it as proof of who wrote something.
 - Don't insert secrets. Events can't be deleted.
@@ -64,6 +64,7 @@ The server answers only to a `Host` it knows. That stops web pages from reaching
 | `/mcp` | agents and people: the `run_statement` tool and MCP Events |
 | `/worker` | [workers](../workers/overview.md), which take and finish deliveries |
 | `/live` | web pages and other UIs, which [follow a query](projections.md#show-it-on-a-web-page) |
+| `/map` | people: [the map](ensemble-map.md) of what's defined |
 | `/webhooks/mcp` | attached MCP servers that deliver by webhook |
 
 Workers connect to the server, never the other way round, so a worker can run on a laptop or behind a firewall. The only connections the server makes to other machines are to the MCP servers you attach, and to Postgres if you pass `--database-url`.
@@ -78,7 +79,7 @@ cargo run -p switchboard-server -- --allow-origin http://localhost:5173
 
 > There's no login. Any page on an allowed origin can read everything in the log, for anyone who opens it. Use this on your own machine or a private network, not on the public internet.
 
-- An allowed origin can only read, through `/live`. It can't call `/mcp` or `/worker`.
+- An allowed origin can only read, through `/live`. It can't call `/mcp` or `/worker`, or read through `/map`.
 - An origin has to match exactly, and there are no wildcards. `http://localhost:5173` and `http://127.0.0.1:5173` are different ones.
 - If pages reach the server by a name other than `localhost`, pass that with `--allow-host` too.
 - A browser opens at most six connections to one server over HTTP/1.1, counted over all its tabs, and each query a page follows holds one. For more, put a proxy that speaks HTTP/2 in front.

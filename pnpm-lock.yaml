@@ -192,6 +192,18 @@ importers:
         specifier: ^1.100.0
         version: 1.100.0
 
+  crates/server/page:
+    devDependencies:
+      '@switchboard/sdk':
+        specifier: workspace:*
+        version: link:../../../sdks/ts
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.5
+      typescript:
+        specifier: ^5.9.0
+        version: 5.9.3
+
   examples/live-agents:
     dependencies:
       '@switchboard/sdk':

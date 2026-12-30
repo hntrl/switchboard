@@ -21,7 +21,8 @@ use tokio_util::sync::CancellationToken;
 /// kills it after 10 seconds.
 const DRAIN: Duration = Duration::from_secs(5);
 
-/// Serves Switchboard: MCP at `/mcp`, and workers at `/worker`. It runs its own Postgres.
+/// Serves Switchboard: MCP at `/mcp`, workers at `/worker`, and a map of what's defined at `/map`. It runs
+/// its own Postgres.
 #[derive(Parser)]
 #[command(name = "switchboard-server", version)]
 struct Args {
@@ -104,7 +105,9 @@ async fn serve(
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("couldn't listen on {}", args.listen))?;
-    println!("listening on http://{}/mcp", listener.local_addr()?);
+    let address = listener.local_addr()?;
+    println!("the map is at http://{address}/map");
+    println!("listening on http://{address}/mcp");
     let store = Arc::new(store);
     tokio::spawn(switchboard_server::expire_leases(store.clone()));
     tokio::spawn(switchboard_server::tick(store.clone()));
