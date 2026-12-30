@@ -16,6 +16,7 @@ use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use switchboard_dialect::{Diagnostic, SqlState};
 use switchboard_store::{Batch, Listener, Status};
 use tokio::sync::mpsc;
 
@@ -90,11 +91,10 @@ impl Listeners {
         listener: &mut Listener,
     ) -> Result<(), Trouble> {
         let Some(callback) = &self.receiver.callback else {
-            return Err(Trouble::Stop(
-                "the MCP server delivers this event only by webhook, and this service has no \
-                 public URL"
-                    .to_owned(),
-            ));
+            let problem = "the MCP server delivers this event only by webhook, and this service \
+                           has no public URL";
+            let problem = Diagnostic::new(problem, None);
+            return Err(Trouble::Stop(problem.code(SqlState::FEATURE_NOT_SUPPORTED)));
         };
         let mut secret = [0; 32];
         SystemRandom::new()

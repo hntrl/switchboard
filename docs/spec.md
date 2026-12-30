@@ -225,10 +225,10 @@ DETACH MCP SERVER pagerduty;                    -- stop listening; history stays
 
 - **It creates events.** There's one `EVENT` per listened type, `<server>.<event>`, with columns from that type's `payloadSchema`. Strings, integers, numbers, booleans and arrays of them get their own types, and anything else is `JSONB`. Every column is nullable. A field with no column is still in the stored payload, so `log` shows it in `data`.
 - **The server owns their definitions.** Only a refresh changes them. It adds a version where the `payloadSchema` changed and keeps each listener's cursor. To listen to something else, `DETACH` and attach again.
-- **`AUTO REFRESH ON` refreshes by itself.** It's off by default. The layer opens a `subscriptions/listen` stream and refreshes on `notifications/events/list_changed`, and it also reads `events/list` every 10 minutes, for servers that don't send it. A refresh that changes something is recorded with `mcp:<server>` as its caller, and one that doesn't isn't recorded. One that can't be made changes nothing, and `refresh_error` in `system.mcp_servers` says why until one succeeds.
+- **`AUTO REFRESH ON` refreshes by itself.** It's off by default. The layer opens a `subscriptions/listen` stream and refreshes on `notifications/events/list_changed`, and it also reads `events/list` every 10 minutes, for servers that don't send it. A refresh that changes something is recorded with `mcp:<server>` as its caller, and one that doesn't isn't recorded. One that can't be made changes nothing, and `refresh_error` in `system.mcp_servers` says why until one succeeds. The first of a run of failures is also a `system.error`.
 - **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe. `_appended_by` names the subscription, because an `eventId` is unique only within one.
-- **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped. A new listener starts from now. If the server says it skipped events, `last_gap` in `system.mcp_servers` says when.
-- **Failures don't lose events.** A listener that can't reach its server is `retrying`. One the server refuses for good is `stopped`, with the reason in `error` and its cursor where it was. A `REFRESH` or a restart tries again.
+- **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped. A new listener starts from now. If the server says it skipped events, that's a `system.error`, and `last_gap` in `system.mcp_servers` says when.
+- **Failures don't lose events.** A listener that can't reach its server is `retrying`. One the server refuses for good is `stopped`, with the reason in `error` and its cursor where it was. A `REFRESH` or a restart tries again. Both are a `system.error`: once when a server starts to fail, not for each retry or listener.
 - **An event that can't be stored is skipped.** One that doesn't fit its columns, for example, doesn't hold up the ones after it: the rest of its batch is stored, and the cursor moves past it in the same transaction. That transaction also inserts a `system.error` with the outcome `event_skipped` and the whole message as `payload`. One that the server sends again is there once. The server's token is replaced by `<hidden>`, in case the message quotes it. In `system.mcp_servers`, `last_skip`, `skipped_id` and `skip_reason` have the last one.
 - **Tokens stay out of the log.** A token is stored in a table of its own, by server and URL. No `system.*` event or view, printed statement, error or log line shows it, and `has_token` in `system.mcp_server.attached` and `altered` only says that there is one. `ALTER … TOKEN` replaces it and reconnects the server's listeners from their cursors, and `DETACH` deletes it.
 
@@ -615,16 +615,20 @@ CREATE EVENT system.error VERSION 1 (
 );
 ```
 
-**What fails on the way is recorded as `system.error`.** `kind` and `name` say what failed, `outcome` is what came of it, `code` says why, for queries to go by, and `error` is the message, for people. The other columns are the event it failed on, as far as they apply: `position` if it's in the log, or `event_id` (the sender's id) and `payload` (the whole message) if it isn't. A delivery that failed has the `positions` of its events, the `attempts` that failed so far, and whether that `parked` the key.
+**Every failure the layer meets by itself is one `system.error`.** `kind` and `name` say what failed, `outcome` is what came of it, `code` says why, for queries to go by, and `error` is the message, for people. The other columns are the event it failed on, as far as they apply: `position` if it's in the log, or `event_id` (the sender's id) and `payload` (the whole message) if it isn't. A delivery that failed has the `positions` of its events, the `attempts` that failed so far, and whether that `parked` the key.
 
 | `kind` | `outcome` | what happened |
 | --- | --- | --- |
 | `mcp_server` | `event_skipped` | the server sent an event that couldn't be stored |
+| `mcp_server` | `retrying` | the server can't be reached, or broke off. The layer goes on trying |
+| `mcp_server` | `stopped` | the server refused a listener for good, or the layer can't listen to it |
+| `mcp_server` | `events_missed` | the server says it skipped events, or no longer has the ones after the cursor |
+| `mcp_server` | `refresh_failed` | an automatic refresh couldn't be made |
 | `subscription` | `event_skipped` | the query failed on an event, or a `NOT NULL` option got NULL from it |
 | `subscription` | `delivery_failed` | an attempt failed: the worker said so, or its lease ran out |
 | `projection` | `stopped` | the query failed on an event |
 | `projection` | `retrying` | it couldn't be read forward for another reason. The layer goes on trying |
-| `service` | `retrying` | the layer couldn't do one of its own jobs, such as while Postgres was down. `name` is the job: `leases`, `cron` or `projections` |
+| `service` | `retrying` | the layer couldn't do one of its own jobs, such as while Postgres was down. `name` is the job: `leases`, `cron`, `projections` or `mcp_servers` |
 
 - **`code` is a SQLSTATE,** the one Postgres raised or would have: `22P02` for a cast of text that isn't a number, `23502` for NULL in a `NOT NULL`. An event from an MCP server that isn't in the protocol's shape is `08P01`. A failure that no standard code fits gets one of our own, starting with `SB`, a class the SQL standard leaves to implementations. A published code never changes its meaning. The reference lists them.
 - **There's one for each failure, not for each retry.** An outage is recorded when it starts, and again only if it fails in a new way or after it worked. Each attempt at a delivery is a failure of its own.

@@ -95,8 +95,8 @@ ORDER BY _position DESC
 LIMIT 20;
 ```
 
-What fails while Switchboard works by itself is a `system.error` event: deliveries, projections, MCP
-events it can't store and its own jobs. To see what went wrong, or
+Every failure Switchboard meets by itself is one `system.error` event: deliveries, projections, MCP
+servers and its own jobs. To see what went wrong, or
 to subscribe to it: `SELECT kind, name, outcome, code, error FROM system.error`. `code` is a Postgres
 SQLSTATE, such as `22P02` for a bad cast. `swb docs read reference/system-objects#error-codes` lists them.
 

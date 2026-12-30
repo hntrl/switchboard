@@ -110,7 +110,7 @@ SELECT name, workers_online, backlog FROM system.targets WHERE backlog > 0;
 
 A target with a backlog and no `workers_online` needs its worker started.
 
-What fails while Switchboard works by itself is also in the log, so you can see what happened while you weren't looking, or [subscribe to it](subscriptions.md#when-a-delivery-fails):
+Every failure that Switchboard meets is also in the log, so you can see what happened while you weren't looking, or [subscribe to it](subscriptions.md#when-a-delivery-fails):
 
 ```sql title="What went wrong lately?"
 SELECT _recorded_at, kind, name, outcome, code, error

@@ -134,11 +134,11 @@ LIMIT 20;
 
 `_appended_by` is whoever ran the statement, except for `system.cron.ticked` and `system.error`, which are by `switchboard`.
 
-There's no event for a delivery that worked, for a projection that recovered, or for a key that was resumed. The views have the current state.
+There's no event for a delivery that worked, for a server or projection that recovered, or for a key that was resumed. The views have the current state.
 
 ### system.error
 
-What failed while Switchboard was working by itself. An error in a statement you run isn't here: you get that back.
+Every failure that Switchboard meets while it works by itself. An error in a statement you run isn't here: you get that back.
 
 ```sql title="What went wrong lately?"
 SELECT _recorded_at, kind, name, outcome, code, error
@@ -150,6 +150,10 @@ LIMIT 20;
 | `kind` | `outcome` | what happened |
 | --- | --- | --- |
 | `mcp_server` | `event_skipped` | the server sent an event that [couldn't be stored](../guide/mcp-servers.md#check-that-its-listening) |
+| `mcp_server` | `retrying` | the server can't be reached, or broke off. Switchboard goes on trying, and carries on from the same place |
+| `mcp_server` | `stopped` | the server refused a listener for good, or Switchboard can't listen to it. `REFRESH` or a restart tries again |
+| `mcp_server` | `events_missed` | the server says that it skipped events, or no longer has the ones after the listener's place |
+| `mcp_server` | `refresh_failed` | an [automatic refresh](../guide/mcp-servers.md#keep-it-up-to-date) couldn't be made, and changed nothing |
 | `subscription` | `event_skipped` | the query [failed on an event](sql/subscriptions.md#events-the-query-fails-on), or a `NOT NULL` option got NULL from it |
 | `subscription` | `delivery_failed` | an [attempt failed](worker-protocol.md#failed-attempts): the worker said so, or its lease ran out |
 | `projection` | `stopped` | the query [failed on an event](sql/projections.md#when-one-stops) |
@@ -160,7 +164,7 @@ There's one for each failure, not for each retry: an outage is recorded when it 
 
 | column | |
 | --- | --- |
-| `name` | the server, subscription or projection. For a `service`, the job: `leases`, `cron` or `projections` |
+| `name` | the server, subscription or projection. For a `service`, the job: `leases`, `cron`, `projections` or `mcp_servers` |
 | `code` | why it failed, as a [SQLSTATE](#error-codes) |
 | `error` | the message |
 | `event` | the type of the event it failed on |
@@ -181,20 +185,28 @@ There's one for each failure, not for each retry: an outage is recorded when it 
 
 | code | condition | what it means here | what to do |
 | --- | --- | --- | --- |
-| `08001` | `sqlclient_unable_to_establish_sqlconnection` | Switchboard can't connect to Postgres | nothing, if it recovers |
-| `08006` | `connection_failure` | the connection to Postgres broke | nothing, if it recovers |
-| `08P01` | `protocol_violation` | an MCP server sent an event that isn't in the protocol's shape, such as one without an `eventId` | tell whoever runs the server. `payload` has what it sent |
+| `08001` | `sqlclient_unable_to_establish_sqlconnection` | Switchboard can't connect to an MCP server or to Postgres | check the server's `url`, and that it's up |
+| `08004` | `sqlserver_rejected_establishment_of_sqlconnection` | an MCP server answered with an error | see `error` for what it said |
+| `08006` | `connection_failure` | the connection to an MCP server or to Postgres broke, or went quiet for too long | nothing, if it recovers |
+| `08P01` | `protocol_violation` | an MCP server sent something that isn't in the protocol's shape, such as an event without an `eventId` | tell whoever runs the server. `payload` has the event, if it was one |
+| `0A000` | `feature_not_supported` | an MCP server doesn't support MCP Events or a way to deliver them, or it needs webhooks and there's [no public URL](../guide/running-the-server.md#receive-webhooks) | set `--public-url`, or detach it |
 | `22003` | `numeric_value_out_of_range` | a number doesn't fit its type | cast to a wider type, such as `BIGINT`, or fix it at the sender |
 | `22004` | `null_value_not_allowed` | an array has NULL in it | fix it at the sender |
 | `22007` | `invalid_datetime_format` | text that isn't a time or an interval | fix it at the sender, or filter it out in the query |
 | `22008` | `datetime_field_overflow` | a time that doesn't exist, such as the 32nd | as for `22007` |
 | `22012` | `division_by_zero` | the query or an `UPCAST` divided by zero | leave those events out: `WHERE n <> 0` |
+| `22023` | `invalid_parameter_value` | an MCP server refused the arguments in `LISTEN` | detach it, and attach it with others |
 | `22P02` | `invalid_text_representation` | a value of the wrong type: a cast that failed, or an event that doesn't fit its columns | fix it at the sender, or change the cast. If the MCP server's schema changed, `REFRESH` it |
 | `22P05` | `untranslatable_character` | JSON with `\u0000` in it, which Postgres can't store | remove it at the sender |
 | `23502` | `not_null_violation` | NULL in a column or option that's `NOT NULL` | give it a value: `coalesce(k, 'none')`, or a default for the option |
+| `28000` | `invalid_authorization_specification` | an MCP server refused the token, or needs one | [change it](sql/mcp-servers.md#alter-mcp-server) |
+| `2BP01` | `dependent_objects_still_exist` | a refresh would drop or change something that a subscription or projection reads | change that one first, and then `REFRESH` |
 | `38000` | `external_routine_exception` | a worker couldn't start a run. `error` is what it said | fix the target or the harness. If it `parked`, `RESUME KEY` then tries again |
+| `42000` | `syntax_error_or_access_rule_violation` | a refresh would define something that's not allowed | see `error` for which |
+| `42704` | `undefined_object` | an MCP server no longer has an event type | `REFRESH` it, or detach it |
 | `54000` | `program_limit_exceeded` | a value over one of Postgres's size limits, such as an id too long to index | send a shorter one |
 | `SB001` | `lease_expired` | a worker took events and neither accepted nor released them in time, so it probably died | check that the worker is running, and its logs |
+| `SB002` | `events_missed` | an MCP server has events that it won't send any more | look them up at the server, if they matter |
 
 Any other comes straight from Postgres, and means what its list says: `22` is bad data, `53` a lack of disk or memory, `54` a size limit and `57` a Postgres that's stopping or starting. The ones that start with `SB` are Switchboard's own, for what no Postgres code fits.
 
