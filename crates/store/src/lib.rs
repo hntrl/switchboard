@@ -1,10 +1,11 @@
 //! The Postgres log and everything stored beside it: the single writer and insert path, the
-//! catalog, subscription keys and leases, and projector state.
+//! catalog, subscription keys and leases, ticks, and projector state.
 //!
 //! [`Store::execute`] runs one statement. `events` owns the table and knows nothing about
 //! subscriptions, leases, targets or MCP; `cargo xtask boundaries` enforces that.
 
 mod catalog;
+mod cron;
 mod error;
 pub mod events;
 mod leases;

@@ -26,7 +26,7 @@ def main() -> None:
         help="serve only this target. Repeatable; every `langgraph` target by default",
     )
     parser.add_argument(
-        "--concurrency", type=int, default=10, help="deliveries at once per subscription (10)"
+        "--concurrency", type=int, default=100, help="runs at once per subscription (100)"
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Collection
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -11,8 +12,18 @@ from ._client import Lease, LeaseEnded, Refused, Switchboard
 
 logger = logging.getLogger("switchboard_sdk")
 
-RECHECK = 1.0
-"""Seconds between looks at the catalog, and before a failed call is tried again."""
+RETRY = 1.0
+"""Seconds before a failed call is tried again."""
+
+MAX_RETRY = 15.0
+"""The most seconds before the catalog's streams are opened again. It starts at `RETRY`."""
+
+CATALOG = [
+    f"system.{thing}.{change}"
+    for thing in ("subscription", "target")
+    for change in ("created", "altered", "dropped")
+]
+"""The events that change which subscriptions there are, or what they're delivered to."""
 
 WAIT = 5.0
 """How long a `take` waits. It's never cut short, because the layer may have leased a key to it
@@ -65,41 +76,50 @@ async def serve(
     """
     tunnels: dict[str, _Tunnel] = {}
     running: set[asyncio.Task[None]] = set()
-    seen = -1
-    try:
+    broken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    def ended(tunnel: asyncio.Task[None]) -> None:
+        running.discard(tunnel)
+        if not tunnel.cancelled() and (error := tunnel.exception()) and not broken.done():
+            broken.set_exception(error)
+
+    async def follow() -> None:
+        retry = RETRY
         while True:
             try:
-                # The change is read first, so one that lands in between is seen next time.
-                changed = await _last_change(layer, since=seen)
-                if changed is not None:
-                    served = await _subscriptions(layer, type, targets)
-                    seen = changed
-                    for name in tunnels.keys() - served.keys():
-                        tunnels.pop(name).closing = True
-                    for name, subscription in served.items():
-                        if name in tunnels:
-                            tunnels[name].subscription = subscription
-                            continue
-                        tunnels[name] = _Tunnel(layer, deliver, subscription, concurrency, lease)
-                        running.add(asyncio.create_task(tunnels[name].run()))
-            except httpx.HTTPError as error:
-                logger.warning("couldn't read the catalog: %r", error)
-            await asyncio.sleep(RECHECK)
-            for tunnel in [tunnel for tunnel in running if tunnel.done()]:
-                running.remove(tunnel)
-                tunnel.result()
+                # The streams are open before each read, so a change during one brings another.
+                async with aclosing(layer._changes(CATALOG)) as changes:
+                    async for _ in changes:
+                        served = await _subscriptions(layer, type, targets)
+                        retry = RETRY
+                        for name in tunnels.keys() - served.keys():
+                            tunnels.pop(name).closing = True
+                        for name, subscription in served.items():
+                            if name in tunnels:
+                                tunnels[name].subscription = subscription
+                                continue
+                            tunnels[name] = _Tunnel(
+                                layer, deliver, subscription, concurrency, lease
+                            )
+                            tunnel = asyncio.create_task(tunnels[name].run())
+                            running.add(tunnel)
+                            tunnel.add_done_callback(ended)
+            except (httpx.HTTPError, Refused, TimeoutError) as error:
+                logger.warning("couldn't follow the catalog: %r", error)
+            await asyncio.sleep(retry)
+            retry = min(retry * 2, MAX_RETRY)
+
+    following = asyncio.create_task(follow())
+    try:
+        done, _ = await asyncio.wait({following, broken}, return_when=asyncio.FIRST_COMPLETED)
+        for problem in done:
+            problem.result()
     finally:
+        following.cancel()
+        await asyncio.gather(following, return_exceptions=True)
         for open_tunnel in tunnels.values():
             open_tunnel.stop()
         await asyncio.gather(*running, return_exceptions=True)
-
-
-async def _last_change(layer: Switchboard, since: int) -> int | None:
-    rows = await layer.select(
-        "SELECT _position FROM system.subscription.*, system.target.* "
-        f"WHERE _position > {since} ORDER BY _position DESC LIMIT 1"
-    )
-    return rows[0]["_position"] if rows else None
 
 
 async def _subscriptions(
@@ -175,7 +195,7 @@ class _Tunnel:
                 )
             except (httpx.HTTPError, Refused) as error:
                 logger.warning("couldn't take from %s: %r", name, error)
-                await asyncio.sleep(RECHECK)
+                await asyncio.sleep(RETRY)
                 continue
             for lease in leases:
                 if self.closing:
@@ -252,7 +272,7 @@ class _Tunnel:
             try:
                 return await call()
             except httpx.HTTPError:
-                await asyncio.sleep(RECHECK)
+                await asyncio.sleep(RETRY)
 
     async def _give_back(self, lease: Lease) -> None:
         try:

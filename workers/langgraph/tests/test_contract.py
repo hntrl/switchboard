@@ -1,5 +1,6 @@
 """What the worker does with a deployment, one delivery at a time."""
 
+import asyncio
 from dataclasses import replace
 from typing import Any
 from uuid import uuid4
@@ -70,17 +71,24 @@ async def test_a_key_is_a_thread_and_a_delivery_is_a_run(
     assert (metadata["switchboard_subscription"], metadata["switchboard_key"]) == ("s", "42")
 
 
-async def test_it_acks_once_the_run_is_started(
+async def test_it_acks_once_the_run_is_started_and_stays_until_it_ends(
     url: str, thread: str, client: LangGraphClient
 ) -> None:
-    delivery = lease(thread, {"does": "wait"})
-    await Worker().deliver(subscription(url), delivery)
-    assert acks[-1] == delivery.id
-    [run] = await runs(client, thread)
-    assert run["status"] in ("pending", "running")
+    first = lease(thread, {"does": "wait"})
     # The next one queues behind it.
-    await Worker().deliver(subscription(url), lease(thread, {"n": 2}, first=2))
-    assert (await values(client, thread))["events"] == [{"does": "wait"}, {"n": 2}]
+    second = lease(thread, {"n": 2}, first=2)
+    async with asyncio.TaskGroup() as deliveries:
+        for delivery in (first, second):
+            delivering = deliveries.create_task(Worker().deliver(subscription(url), delivery))
+            while delivery.id not in acks:
+                await asyncio.sleep(0.01)
+            assert not delivering.done()
+        assert [run["status"] in ("pending", "running") for run in await runs(client, thread)] == [
+            True,
+            True,
+        ]
+    assert [run["status"] for run in await runs(client, thread)] == ["success", "success"]
+    assert (await client.threads.get(thread))["values"]["events"] == [{"does": "wait"}, {"n": 2}]
 
 
 @pytest.mark.parametrize("does", ["wait", "fail"])
@@ -159,10 +167,19 @@ async def test_an_outage_is_waited_out(
     await Worker().deliver(sub, lease(thread, {"n": 1}))
     assert len(await runs(client, thread)) == 1
 
+    # Also while a run goes on.
+    going = lease(thread, {"does": "wait"}, first=2)
+
+    async def ack() -> None:
+        failures.append(503)
+
+    await Worker().deliver(sub, replace(going, ack=ack))
+    assert [run["status"] for run in await runs(client, thread)] == ["success", "success"]
+
     monkeypatch.setattr(switchboard_langgraph, "PATIENCE", 0)
     failures += [503]
     with pytest.raises(InternalServerError):
-        await Worker().deliver(sub, lease(thread, {"n": 2}, first=2))
+        await Worker().deliver(sub, lease(thread, {"n": 3}, first=3))
 
 
 async def test_the_key_in_the_environment_is_sent(

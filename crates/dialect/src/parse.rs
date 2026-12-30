@@ -1050,11 +1050,14 @@ impl<'a, 'b> Grammar<'a, 'b> {
         Ok(SelectItem::Expr { expr, alias })
     }
 
-    /// `log`, `a.b`, `a.b@1` or `a.*`
+    /// `log`, `a.b`, `a.b@1`, `a.*` or `CRON('…')`
     fn source(&mut self) -> Result<Source> {
         if self.peek().token == Token::LParen {
             return Err(Diagnostic::new("a subquery isn't supported", self.at())
                 .hint("FROM takes `log`, events and prefixes such as `github.*`"));
+        }
+        if self.at_word("CRON") && self.parser.peek_nth_token(1).token == Token::LParen {
+            return self.cron().map(Source::Cron);
         }
         let mut name = self.event_segment()?;
         while self.eat(&Token::Period) {
@@ -1075,6 +1078,26 @@ impl<'a, 'b> Grammar<'a, 'b> {
             name,
             version: None,
         })
+    }
+
+    /// `CRON('schedule' [, 'time zone'])`
+    fn cron(&mut self) -> Result<Cron> {
+        self.expect_word("CRON")?;
+        self.expect(&Token::LParen, "`(`")?;
+        let schedule = self.text()?;
+        let time_zone = match self.eat(&Token::Comma) {
+            true => Some(self.text()?),
+            false => None,
+        };
+        self.expect(&Token::RParen, "`)`")?;
+        Cron::new(schedule, time_zone)
+    }
+
+    /// A string and where it starts.
+    fn text(&mut self) -> Result<Name> {
+        let at = self.at();
+        let value = self.string()?;
+        Ok(Name { value, at })
     }
 
     fn order_by(&mut self) -> Result<OrderBy> {

@@ -90,7 +90,7 @@ WHERE (data ->> 'number')::INT = 101;
 }
 ```
 
-`run-7731` is the `_id` your CI gave the failed check. An insert made during a delivery names the events that started it in `_in_response_to`. The Codex and Claude [workers](../workers/overview.md) set that up, so the agent doesn't have to.
+`run-7731` is the `_id` your CI gave the failed check. An insert made during a delivery names the events that started it in `_in_response_to`. The [workers](../workers/overview.md) set that up, so the agent doesn't have to.
 
 ## What you get
 

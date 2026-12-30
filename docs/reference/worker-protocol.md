@@ -98,8 +98,8 @@ If your worker starts an agent, give it [`run_statement`](run-statement.md) for 
 ## The life of a worker
 
 1. Run `CREATE TARGET TYPE IF NOT EXISTS …` with the tool.
-2. Read `system.targets` and `system.subscriptions` for the ones to serve.
-3. Look for new `system.subscription.*` and `system.target.*` events now and then, and read those views again when there are some.
+2. Open an [`events/stream`](mcp-events.md#eventsstream) for each event type that changes them: `created`, `altered` and `dropped`, of both `system.subscription` and `system.target`. Wait for each stream's `notifications/events/active`.
+3. Read `system.targets` and `system.subscriptions` for the ones to serve, and again whenever a stream brings an event. If a stream ends, or brings nothing for three heartbeats, open the streams again, waiting longer after each failure, and then read the views again.
 4. For each subscription, `take` in a loop. Start the work, and `ack` once it's accepted, or `release` with the error if it can't be.
 5. If the run uses the token, `extend` until it ends, then `release`.
 6. When stopping, `release` what you haven't acked, without an error.

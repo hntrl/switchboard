@@ -99,6 +99,7 @@ fn name(source: &Source) -> &str {
     match source {
         Source::Log => "log",
         Source::Event { name, .. } | Source::Prefix(name) => &name.value,
+        Source::Cron(_) => "cron",
     }
 }
 

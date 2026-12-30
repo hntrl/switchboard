@@ -99,7 +99,7 @@ CREATE SUBSCRIPTION announce_deploys AS
 INSERT INTO ops.deploy.finished (service, version) VALUES ('api', '1.4.0');
 ```
 
-The worker notices the subscription within about a second. You don't need to restart it.
+The server tells the worker about the subscription right away. You don't need to restart it.
 
 ## Get it right
 

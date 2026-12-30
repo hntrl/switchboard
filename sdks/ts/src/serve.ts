@@ -3,8 +3,16 @@ import { z } from "zod";
 import { type Lease, LeaseEnded, Refused, Row, type Switchboard } from "./client.js";
 import { sleep } from "./sleep.js";
 
-/** Seconds between looks at the catalog, and before a failed call is tried again. */
-const RECHECK = 1;
+/** Seconds before a failed call is tried again. */
+const RETRY = 1;
+
+/** The most seconds before the catalog's streams are opened again. It starts at `RETRY`. */
+const MAX_RETRY = 15;
+
+/** The events that change which subscriptions there are, or what they're delivered to. */
+const CATALOG = ["subscription", "target"].flatMap((thing) =>
+  ["created", "altered", "dropped"].map((change) => `system.${thing}.${change}`),
+);
 
 /**
  * How long a `take` waits. It's never cut short, because the layer may have leased a key to it
@@ -25,8 +33,6 @@ const Listed = z.object({
   name: z.string(),
   deliver_to: z.string(),
 });
-
-const Change = z.object({ _position: z.number() });
 
 export interface Delivery extends Lease {
   /**
@@ -71,14 +77,14 @@ export async function serve(
   const { signal } = options;
   const tunnels = new Map<string, Tunnel>();
   const running = new Set<Promise<void>>();
-  let seen = -1;
+  let retry = RETRY;
   while (!signal.aborted) {
     try {
-      // The change is read first, so one that lands in between is seen next time.
-      const changed = await lastChange(layer, seen);
-      if (changed !== undefined) {
+      // The streams are open before each read, so a change during one brings another.
+      for await (const _ of layer.changes(CATALOG, signal)) {
         const served = await subscriptions(layer, options);
-        seen = changed;
+        retry = RETRY;
+        if (signal.aborted) break;
         for (const [name, tunnel] of tunnels) {
           if (served.has(name)) continue;
           tunnel.closing = true;
@@ -97,19 +103,12 @@ export async function serve(
         }
       }
     } catch (error) {
-      console.warn("couldn't read the catalog:", error);
+      console.warn("couldn't follow the catalog:", error);
     }
-    await sleep(RECHECK, signal);
+    await sleep(retry, signal);
+    retry = Math.min(retry * 2, MAX_RETRY);
   }
   await Promise.all(running);
-}
-
-async function lastChange(layer: Switchboard, since: number): Promise<number | undefined> {
-  const [last] = await layer.select(
-    `SELECT _position FROM system.subscription.*, system.target.*
-     WHERE _position > ${since} ORDER BY _position DESC LIMIT 1`,
-  );
-  return last && Change.parse(last)._position;
 }
 
 async function subscriptions(
@@ -180,7 +179,7 @@ class Tunnel {
         });
       } catch (error) {
         console.warn(`couldn't take from ${name}:`, error);
-        await sleep(RECHECK, signal);
+        await sleep(RETRY, signal);
         continue;
       }
       for (const lease of leases) {
@@ -306,7 +305,7 @@ async function insist(
       return await call();
     } catch (error) {
       if (error instanceof Refused) throw error;
-      await sleep(RECHECK, lost);
+      await sleep(RETRY, lost);
     }
   }
 }
