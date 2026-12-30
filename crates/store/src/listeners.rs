@@ -212,8 +212,8 @@ impl Store {
     }
 
     /// Appends what `listener` read and moves its cursor, together. It passes over events it
-    /// already appended, and ones that can't be stored, and records the last of those. Returns whether the listener is still wanted; if not, nothing
-    /// was stored.
+    /// already appended, and ones that can't be stored, and records the last of those. Returns
+    /// whether the listener is still wanted; if not, nothing was stored.
     pub async fn receive(&self, listener: &Listener, batch: Batch) -> Result<bool> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;

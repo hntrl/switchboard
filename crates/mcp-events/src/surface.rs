@@ -243,7 +243,13 @@ impl Tail {
             return Err(Error::changed(&self.event));
         }
         let select = self.select(event, max)?;
-        let rows = rows(store, select).await?;
+        let rows = rows(store, select).await.map_err(|error| match error {
+            // The condition can fail on an event, such as with a cast.
+            switchboard_store::Error::Rejected(problem) if self.condition.is_some() => {
+                invalid(problem)
+            }
+            error => internal(error),
+        })?;
         let has_more = rows.len() as u64 == max;
         let events = rows.into_iter().map(|mut data| {
             let position = data
@@ -336,19 +342,13 @@ async fn catalog(store: &Store) -> Result<std::sync::Arc<Catalog>> {
 
 /// The position in the only row of `select`, if there is one.
 async fn first(store: &Store, select: &str) -> Result<Option<i64>> {
-    let rows = rows(store, parsed(select)?).await?;
+    let rows = rows(store, parsed(select)?).await.map_err(internal)?;
     Ok(rows.first().and_then(|row| row["_position"].as_i64()))
 }
 
-async fn rows(store: &Store, select: Select) -> Result<Vec<Map<String, Value>>> {
+async fn rows(store: &Store, select: Select) -> switchboard_store::Result<Vec<Map<String, Value>>> {
     // A SELECT appends nothing, so it has no caller to record.
-    let outcome = store.execute("", &Statement::Select(select)).await;
-    let outcome = outcome.map_err(|error| match error {
-        // Only a condition can fail on an event, such as with a cast.
-        switchboard_store::Error::Rejected(problem) => invalid(problem),
-        error => internal(error),
-    })?;
-    match outcome {
+    match store.execute("", &Statement::Select(select)).await? {
         Outcome::Rows { rows, .. } => Ok(rows),
         outcome => unreachable!("a SELECT returns rows, not {outcome:?}"),
     }
