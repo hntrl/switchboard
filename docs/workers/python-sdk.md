@@ -36,7 +36,7 @@ The URL is `http://127.0.0.1:7922` by default. `worker` is the name in `leased_b
 await serve(layer, deliver, type="webhook")
 ```
 
-It delivers every subscription to targets of that type until it's cancelled. Then it gives back the keys it hasn't acked, and waits for the deliveries it has. It picks up new, changed and dropped subscriptions as it goes.
+It delivers every subscription to targets of that type until it's cancelled. Then it gives back the keys it hasn't acked, and waits for the deliveries it has. It picks up new, changed and dropped subscriptions as it goes, from [event streams](../reference/mcp-events.md#eventsstream) that it keeps open. If they drop, it opens them again and catches up.
 
 | argument | |
 | --- | --- |
