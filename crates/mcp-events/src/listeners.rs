@@ -10,10 +10,10 @@ use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde_json::Value;
 use switchboard_dialect::Diagnostic;
-use switchboard_dialect::ast::Statement;
+use switchboard_dialect::ast::{Name, Statement};
 use switchboard_dialect::catalog::{McpServer, Offer};
 use switchboard_dialect::types::{Const, Type};
-use switchboard_store::{Arrival, Batch, Error, Listener, Outcome, Status, Store};
+use switchboard_store::{Arrival, Batch, Error, Failure, Listener, Offers, Outcome, Status, Store};
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinSet};
 
@@ -124,25 +124,50 @@ impl Listeners {
         &self.store
     }
 
-    /// Runs one statement as `caller`. ATTACH and REFRESH ask the MCP server what it offers;
-    /// everything else needs only the log.
-    pub async fn execute(&self, caller: &str, statement: &Statement) -> Result<Outcome, Error> {
-        let outcome = match statement {
-            Statement::AttachMcpServer { server: name, .. }
-            | Statement::RefreshMcpServer { server: name } => {
-                let server = self.store.catalog().await?.attaching(statement)?;
-                let refused = |problem: String| Error::Rejected(Diagnostic::new(problem, name.at));
-                check_url(&server.url).map_err(refused)?;
-                let offered = self.client(&server).list().await;
-                let offered = offered.map_err(|fault| refused(fault.to_string()))?;
-                let offers: Vec<Offer> = offered.into_iter().map(offer).collect();
-                self.store.attach(caller, statement, &offers).await?
-            }
-            Statement::DetachMcpServer { .. } => self.store.execute(caller, statement).await?,
-            _ => return self.store.execute(caller, statement).await,
-        };
-        self.changed.send_replace(());
-        Ok(outcome)
+    /// Runs `statements` as `caller`, all of them or none. The MCP servers that an ATTACH or a
+    /// REFRESH names are asked what they offer first, so that nothing waits for them.
+    pub async fn run_call(
+        &self,
+        caller: &str,
+        statements: &[Statement],
+    ) -> Result<Vec<Outcome>, Failure> {
+        let mut offers = Offers::new();
+        for (n, statement) in statements.iter().enumerate() {
+            let (Statement::AttachMcpServer { server, .. }
+            | Statement::RefreshMcpServer { server }) = statement
+            else {
+                continue;
+            };
+            let is_same = |earlier| mcp_server(earlier).is_some_and(|name| name == server);
+            let offered = if statements[..n].iter().any(is_same) {
+                let problem = format!("an earlier statement in this call changes `{server}`");
+                Err(Error::Rejected(
+                    Diagnostic::new(problem, server.at)
+                        .hint("send this one by itself, in the next call"),
+                ))
+            } else {
+                self.offers(statement, server).await
+            };
+            offers.insert(
+                n,
+                offered.map_err(|error| Failure::at(statements, n, error))?,
+            );
+        }
+        let outcomes = self.store.run(caller, statements, &offers).await?;
+        if statements.iter().any(|one| mcp_server(one).is_some()) {
+            self.changed.send_replace(());
+        }
+        Ok(outcomes)
+    }
+
+    /// What the server `name` of `statement`, an ATTACH or a REFRESH, offers.
+    async fn offers(&self, statement: &Statement, name: &Name) -> Result<Vec<Offer>, Error> {
+        let server = self.store.catalog().await?.attaching(statement)?;
+        let refused = |problem: String| Error::Rejected(Diagnostic::new(problem, name.at));
+        check_url(&server.url).map_err(refused)?;
+        let offered = self.client(&server).list().await;
+        let offered = offered.map_err(|fault| refused(fault.to_string()))?;
+        Ok(offered.into_iter().map(offer).collect())
     }
 
     /// Runs the listeners of every attached server, and never returns. Dropping it stops
@@ -342,6 +367,16 @@ impl Listeners {
                 listener.event()
             );
         }
+    }
+}
+
+/// The MCP server that `statement` changes.
+fn mcp_server(statement: &Statement) -> Option<&Name> {
+    match statement {
+        Statement::AttachMcpServer { server, .. }
+        | Statement::RefreshMcpServer { server }
+        | Statement::DetachMcpServer { server } => Some(server),
+        _ => None,
     }
 }
 

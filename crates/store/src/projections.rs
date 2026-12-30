@@ -76,10 +76,12 @@ impl Build {
 
 impl Store {
     /// Runs a statement about a projection or an aggregate.
-    pub(crate) async fn project_as(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+    pub(crate) async fn project_as(
+        &self,
+        writer: &mut Writer<'_>,
+        statement: &Statement,
+    ) -> Result<Outcome> {
+        let folded = self.folded(&writer.tx).await?;
         let change = folded.catalog.change(statement)?;
         let (event, data) = catalog::projection_event(&change)?;
         let position = writer
@@ -104,10 +106,9 @@ impl Store {
                 writer.tx.batch_execute(&sql).await?;
                 ("aggregate", aggregate.name.clone())
             }
-            _ => unreachable!("Store::execute sends only these"),
+            _ => unreachable!("Store::apply sends only these"),
         };
-        replan(&writer, &folded.catalog, [&change], position).await?;
-        self.commit(writer).await?;
+        replan(writer, &folded.catalog, [&change], position).await?;
         Ok(Outcome::Defined {
             resource,
             name,
@@ -205,6 +206,18 @@ impl Store {
         }
     }
 
+    /// [`Self::wait_for`], for a call that writes: what it adds is committed only once it ends.
+    pub(crate) async fn wait_before_writing(
+        &self,
+        select: &ast::Select,
+        position: i64,
+    ) -> Result<()> {
+        if self.head().await? < position {
+            return Err(too_soon(position));
+        }
+        self.wait_for(select, position).await
+    }
+
     async fn head(&self) -> Result<i64> {
         let sql = "SELECT coalesce(max(position), 0) FROM events";
         Ok(self.connection().await?.query_one(sql, &[]).await?.get(0))
@@ -229,6 +242,40 @@ impl Store {
         let is_live: bool = client.query_one(sql, &[&name, &position]).await?.get(0);
         Ok(at >= position && is_live)
     }
+}
+
+fn too_soon(position: i64) -> Error {
+    Error::Rejected(
+        Diagnostic::new(
+            format!(
+                "a call that writes can't wait for {position}: what it adds isn't committed until \
+                 it ends"
+            ),
+            None,
+        )
+        .hint("send this SELECT by itself, in the next call"),
+    )
+}
+
+/// Keeps the projections that `select` reads where they are until `tx` ends. It's for a
+/// transaction that writes, whose statements don't share a snapshot.
+pub(crate) async fn hold(tx: &Transaction<'_>, select: &ast::Select) -> Result<()> {
+    if select.as_of.is_some() {
+        return Ok(());
+    }
+    let names: Vec<&str> = projections(select).collect();
+    let sql = "SELECT position, is_live FROM projection_builds WHERE projection = ANY($1) \
+               ORDER BY id FOR SHARE";
+    for row in tx.query(sql, &[&names]).await? {
+        let (at, is_live): (i64, bool) = (row.get(0), row.get(1));
+        // The call waited for the others before it started, but one it created has read nothing.
+        if let Some(position) = select.min_position.filter(|_| is_live)
+            && at < position.cast_signed()
+        {
+            return Err(too_soon(position.cast_signed()));
+        }
+    }
+    Ok(())
 }
 
 fn stopped(name: &str, error: &str) -> Error {

@@ -102,25 +102,23 @@ impl Status {
 
 impl Store {
     /// Runs `statement`, an ATTACH or a REFRESH, given the event types its server offers.
-    pub async fn attach(
+    pub(crate) async fn attach(
         &self,
-        caller: &str,
+        writer: &mut Writer<'_>,
         statement: &Statement,
         offers: &[Offer],
     ) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+        let folded = self.folded(&writer.tx).await?;
         let attachment = folded.catalog.attach(statement, offers)?;
         let changes = attachment.events.iter().map(|s| folded.catalog.check(s));
         let changes = changes.collect::<Result<Vec<_>, _>>()?;
         folded.catalog.keeps_dependents(&changes)?;
         for (statement, change) in attachment.events.iter().zip(&changes) {
-            define(&mut writer, &folded, statement, change).await?;
+            define(writer, &folded, statement, change).await?;
         }
         let server = attachment.server;
-        let position = record(&mut writer, statement, &Change::Attached(server.clone())).await?;
-        replan(&writer, &folded.catalog, &changes, position).await?;
+        let position = record(writer, statement, &Change::Attached(server.clone())).await?;
+        replan(writer, &folded.catalog, &changes, position).await?;
         let events = names(&server);
         writer
             .tx
@@ -142,7 +140,6 @@ impl Store {
                 )
                 .await?;
         }
-        self.commit(writer).await?;
         Ok(Outcome::McpServer {
             server: server.name.clone(),
             events,
@@ -150,15 +147,17 @@ impl Store {
         })
     }
 
-    pub(crate) async fn detach(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+    pub(crate) async fn detach(
+        &self,
+        writer: &mut Writer<'_>,
+        statement: &Statement,
+    ) -> Result<Outcome> {
+        let folded = self.folded(&writer.tx).await?;
         let change = folded.catalog.change(statement)?;
         let Change::Detached(server) = &change else {
             unreachable!("the statement is a DETACH");
         };
-        let position = record(&mut writer, statement, &change).await?;
+        let position = record(writer, statement, &change).await?;
         writer
             .tx
             .execute(
@@ -166,7 +165,6 @@ impl Store {
                 &[&server.name],
             )
             .await?;
-        self.commit(writer).await?;
         Ok(Outcome::McpServer {
             server: server.name.clone(),
             events: names(server),
@@ -185,7 +183,7 @@ impl Store {
             )
             .await?;
         // Read second, so it has every server the rows name unless one was just detached.
-        let folded = self.catalog.current(&tx).await?;
+        let folded = self.folded(&tx).await?;
         let listeners = rows.into_iter().filter_map(|row| {
             let name: String = row.get(0);
             let server = folded.catalog.server(&name.as_str().into()).ok()?;
@@ -212,11 +210,11 @@ impl Store {
             return Ok(wanted);
         }
         let caller = listener.caller();
-        let mut writer = Writer::begin(tx, &caller).await?;
+        let mut writer = self.begin(tx, &caller).await?;
         if !advance(&writer.tx, listener, &batch).await? {
             return Ok(false);
         }
-        let folded = self.catalog.current(&writer.tx).await?;
+        let folded = self.folded(&writer.tx).await?;
         let name = listener.event();
         let version = folded.catalog.event(&name.as_str().into())?.latest();
         let mut appended = false;

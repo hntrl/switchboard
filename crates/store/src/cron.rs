@@ -35,7 +35,7 @@ impl Store {
         if !is_due {
             return Ok(());
         }
-        let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
+        let mut writer = self.begin(client.transaction().await?, LAYER).await?;
         self.append_due(&mut writer, now).await?;
         self.commit(writer).await
     }
@@ -67,7 +67,7 @@ impl Store {
     /// The last time of each live subscription's schedule, in order, unless it was before the
     /// subscription had that schedule or its tick is in the log.
     async fn due(&self, tx: &Transaction<'_>, now: Timestamp) -> Result<Vec<Tick>> {
-        let catalog = self.catalog.current(tx).await?.catalog.clone();
+        let catalog = self.folded(tx).await?.catalog.clone();
         let crons = catalog
             .subscriptions()
             .filter_map(|s| match s.query.from.as_slice() {

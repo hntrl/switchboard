@@ -89,7 +89,7 @@ impl Store {
                 return Ok(leases);
             }
             tx.rollback().await?;
-            let writer = Writer::begin(client.transaction().await?, LAYER).await?;
+            let writer = self.begin(client.transaction().await?, LAYER).await?;
             self.skip_failing(writer, subscription, &failing).await?;
         }
     }
@@ -105,8 +105,8 @@ impl Store {
         duration: Duration,
     ) -> Result<(Vec<Lease>, Vec<String>)> {
         // Read once its row is held, so an ALTER can't come between it and the queue.
-        let definition = subscriptions::subscription(&self.catalog, tx, subscription).await?;
-        let folded = self.catalog.current(tx).await?;
+        let definition = subscriptions::subscription(self, tx, subscription).await?;
+        let folded = self.folded(tx).await?;
         let bound = definition.bind(&folded.catalog)?;
         saw(tx, worker, &definition.deliver_to).await?;
         let quiet = definition.coalesce_after.map(f64::from);
@@ -177,7 +177,7 @@ impl Store {
     ) -> Result<()> {
         // They may have been queued in the transaction that met them, which is undone.
         self.route_all(&mut writer, subscription).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+        let folded = self.folded(&writer.tx).await?;
         let definition = folded.catalog.subscription(&subscription.into())?;
         let bound = definition.bind(&folded.catalog)?;
         for key in keys {
@@ -233,7 +233,7 @@ impl Store {
             Some(target) => target,
             None => {
                 let name = row.get(0);
-                let definition = subscriptions::subscription(&self.catalog, &tx, name).await?;
+                let definition = subscriptions::subscription(self, &tx, name).await?;
                 definition.deliver_to.clone()
             }
         };
@@ -267,7 +267,7 @@ impl Store {
         };
         let (subscription, key, through): (String, String, i64) =
             (row.get(0), row.get(1), row.get(2));
-        let definition = subscriptions::subscription(&self.catalog, &tx, &subscription).await?;
+        let definition = subscriptions::subscription(self, &tx, &subscription).await?;
         let sql = format!(
             "INSERT INTO runs \
              (lease, token, worker, target, subscription, key, options, events, ends_at) \
@@ -303,7 +303,7 @@ impl Store {
             )
             .await?;
         let until = if let Some(row) = row {
-            let definition = subscriptions::subscription(&self.catalog, &tx, row.get(1)).await?;
+            let definition = subscriptions::subscription(self, &tx, row.get(1)).await?;
             saw(&tx, row.get(2), &definition.deliver_to).await?;
             row.get(0)
         } else {
@@ -354,8 +354,8 @@ impl Store {
         if !row.get::<_, bool>(0) {
             return Ok(());
         }
-        let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+        let mut writer = self.begin(client.transaction().await?, LAYER).await?;
+        let folded = self.folded(&writer.tx).await?;
         let sql = format!(
             "UPDATE subscription_keys AS held SET lease = NULL, attempts = attempts + 1 \
              FROM (SELECT subscription, key FROM subscription_keys WHERE {EXPIRED} \
