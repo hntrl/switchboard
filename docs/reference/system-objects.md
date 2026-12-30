@@ -101,9 +101,9 @@ One row for each key of each subscription.
 | column | |
 | --- | --- |
 | `name`, `version`, `query` | its definition |
-| `status` | `running`, `rebuilding` or `stopped` |
-| `position`, `lag` | how far it has read, and how many positions are left. While it's rebuilding, `position` is that of the rows you get |
-| `error` | why it stopped |
+| `status` | `running`, `rebuilding` or `stopped`. One that's [rebuilding](sql/projections.md#while-one-is-rebuilding) can't be read yet |
+| `position`, `lag` | how far it has read, and how many positions are left |
+| `error` | why it stopped: the event its query failed on, or the projection it reads that did |
 
 ## Events
 
@@ -156,8 +156,8 @@ LIMIT 20;
 | `mcp_server` | `refresh_failed` | an [automatic refresh](../guide/mcp-servers.md#keep-it-up-to-date) couldn't be made, and changed nothing |
 | `subscription` | `event_skipped` | the query [failed on an event](sql/subscriptions.md#events-the-query-fails-on), or a `NOT NULL` option got NULL from it |
 | `subscription` | `delivery_failed` | an [attempt failed](worker-protocol.md#failed-attempts): the worker said so, or its lease ran out |
-| `projection` | `stopped` | the query [failed on an event](sql/projections.md#when-one-stops) |
-| `projection` | `retrying` | it couldn't be brought up to date for another reason, such as a full disk. Switchboard goes on trying |
+| `projection` | `stopped` | the query [failed on an event](sql/projections.md#when-one-stops). The projections that read it stop too, without one of their own |
+| `projection` | `retrying` | it couldn't be brought up to date for another reason, such as a full disk. Switchboard goes on trying. Projections that read each other move on together, so one stands for all of them |
 | `service` | `retrying` | Switchboard couldn't do one of its own jobs, such as while Postgres was down. It's written once that's over |
 
 There's one for each failure, not for each retry: an outage is recorded when it starts, and again only if the error changes or it fails after it had worked. Each attempt at a delivery has its own.

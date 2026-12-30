@@ -18,7 +18,7 @@ const TYPES: [&str; 9] = [
     "TEXT[]",
 ];
 const ORDERED: usize = 7;
-const PROJECTIONS: [&str; 3] = ["p0", "p1", "p2"];
+const PROJECTIONS: [&str; 4] = ["p0", "p1", "p2", "p3"];
 const OUTPUTS: [&str; 6] = ["o0", "o1", "o2", "o3", "o4", "o5"];
 const SESSIONS: [&str; 3] = ["1 MINUTE", "12 HOURS", "60 DAYS"];
 
@@ -76,6 +76,11 @@ impl Generator {
 
     pub fn caller(&mut self) -> &'static str {
         self.pick(&["ann", "bob"])
+    }
+
+    /// Whether the projector hasn't got to the last events when the next statement runs.
+    pub fn is_late(&mut self) -> bool {
+        self.chance(50)
     }
 
     /// The last statement ran.

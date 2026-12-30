@@ -47,7 +47,7 @@ impl Store {
 
 impl Live {
     /// The rows, at once the first time and then when they've changed. `store` is the one
-    /// that made this.
+    /// that made this. Nothing comes while a projection it reads is rebuilding.
     pub async fn next(&mut self, store: &Store) -> Result<&Outcome> {
         loop {
             if self.last.is_some() {
@@ -58,7 +58,10 @@ impl Live {
                     self.appended.changed().await
                 };
             }
-            let found = store.select(&self.select).await?;
+            let found = match store.select(&self.select).await {
+                Err(Error::Rebuilding(_)) if self.last.is_some() => continue,
+                found => found?,
+            };
             if self.last.as_ref() != Some(&found) {
                 return Ok(self.last.insert(found));
             }

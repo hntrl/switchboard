@@ -102,6 +102,29 @@ async fn a_projection_that_stops_is_recorded_once_for_each_build() {
 }
 
 #[tokio::test]
+async fn a_projection_that_stops_its_readers_is_one_failure() {
+    let log = fresh_log("swb_failures_readers").await.expect("a log");
+    run(
+        &log,
+        &format!(
+            "{JOBS} CREATE PROJECTION jobs AS SELECT name, minutes::INT AS n FROM job.done;
+             CREATE PROJECTION long AS SELECT name FROM jobs WHERE n > 5;
+             CREATE PROJECTION names AS SELECT name FROM long"
+        ),
+    )
+    .await;
+    catch_up(log.store()).await;
+    // One that's created now keeps a copy of `jobs`, which stops at the same event.
+    let late = "CREATE PROJECTION late AS SELECT n FROM jobs";
+    run(&log, late).await;
+    catch_up(log.store()).await;
+    let status = "SELECT name FROM system.projections WHERE status = 'stopped'";
+    assert_eq!(run(&log, status).await.len(), 4);
+    let only = json!([["jobs", "stopped", 3]]);
+    assert_eq!(failures(&log, "name, outcome, position").await, only);
+}
+
+#[tokio::test]
 async fn a_projection_that_postgres_fails_on_is_recorded_once_and_holds_up_no_other() {
     let database = "swb_failures_stuck";
     let log = fresh_log(database).await.expect("a log");
@@ -109,7 +132,8 @@ async fn a_projection_that_postgres_fails_on_is_recorded_once_and_holds_up_no_ot
         &log,
         &format!(
             "{JOBS} CREATE PROJECTION a AS SELECT name FROM job.done;
-             CREATE PROJECTION b AS SELECT count(*) AS n FROM job.done"
+             CREATE PROJECTION b AS SELECT count(*) AS n FROM job.done;
+             CREATE PROJECTION reads_a AS SELECT name FROM a"
         ),
     )
     .await;
@@ -117,9 +141,14 @@ async fn a_projection_that_postgres_fails_on_is_recorded_once_and_holds_up_no_ot
     admin
         .batch_execute(
             "CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS
-               $$ BEGIN RAISE EXCEPTION 'the disk is on fire' USING ERRCODE = '58030'; END $$;
-             CREATE TRIGGER fail BEFORE UPDATE ON projection_builds FOR EACH ROW
-               WHEN (new.projection = 'a') EXECUTE FUNCTION fail()",
+               $$ BEGIN
+                 IF EXISTS (SELECT FROM projection_builds WHERE team = new.id AND projection = 'a')
+                 THEN RAISE EXCEPTION 'the disk is on fire' USING ERRCODE = '58030';
+                 END IF;
+                 RETURN new;
+               END $$;
+             CREATE TRIGGER fail BEFORE UPDATE ON projection_teams FOR EACH ROW
+               EXECUTE FUNCTION fail()",
         )
         .await
         .expect("breaks");
@@ -142,11 +171,12 @@ async fn a_projection_that_postgres_fails_on_is_recorded_once_and_holds_up_no_ot
     assert_eq!(counted[0]["n"], 2);
 
     admin
-        .batch_execute("DROP TRIGGER fail ON projection_builds")
+        .batch_execute("DROP TRIGGER fail ON projection_teams")
         .await
         .expect("mends");
     catch_up(log.store()).await;
     assert_eq!(run(&log, "SELECT name FROM a").await.len(), 2);
+    assert_eq!(run(&log, "SELECT name FROM reads_a").await.len(), 2);
     assert_eq!(failures(&log, columns).await, stuck);
 }
 

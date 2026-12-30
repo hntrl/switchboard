@@ -96,7 +96,7 @@ CREATE PROJECTION open_prs AS
   WHERE p.last_event = 'code.pr.opened';
 ```
 
-Each query takes one step, with at most one join and no subqueries. For more, build a projection on a projection.
+Each query takes one step, with at most one join and no subqueries. For more, build a projection on a projection. `open_prs` reads the rows that `prs` keeps, and the two are updated together, so they always agree.
 
 ## Split a conversation into sessions
 
@@ -134,12 +134,14 @@ An aggregate can't be changed or dropped, so give a new version a new name.
 
 ## Change it, or fix it
 
-`ALTER PROJECTION` builds the new result from the start of the log. Reads get the old one until the new one has caught up.
+`ALTER PROJECTION` builds the new result from the start of the log. Until that's done the projection is `rebuilding`, and reading it is an error that says how far it is. The same goes for a new one, and for any that read the one you changed. Add `WITH (MIN_POSITION = n)` to wait up to 30 seconds for it instead, with the `_position` that the `ALTER` returned.
 
 ```sql title="How far along is each one?"
 SELECT name, status, position, lag, error FROM system.projections;
 ```
 
 A projection that's `stopped` met an event its query fails on, such as a cast of text that isn't a number, or one its type's `UPCAST` fails on. It stays there until you `ALTER` it to a query that handles that event. It never skips one, because then it couldn't be rebuilt to the same result. The log has a [`system.error`](../reference/system-objects.md#systemerror) with the event's `position`, which you can subscribe to.
+
+The projections that read a stopped one stop with it, and their `error` says which one to fix. The ones it reads carry on.
 
 [The reference](../reference/sql/projections.md) has every limit on what a projection can contain.

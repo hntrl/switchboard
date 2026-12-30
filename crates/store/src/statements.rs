@@ -110,8 +110,8 @@ impl Store {
                 .start()
                 .await?;
             let catalog = self.catalog.current(&tx).await?;
-            let (serving, mut reads) = reads(&tx, &catalog.catalog, select).await?;
-            let bound = bind::select(serving.as_ref().unwrap_or(&catalog.catalog), select)?;
+            let bound = bind::select(&catalog.catalog, select)?;
+            let mut reads = reads(&tx, select).await?;
             if explains {
                 reads = reads.explained();
             }

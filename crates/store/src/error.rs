@@ -7,6 +7,8 @@ use switchboard_dialect::{Diagnostic, SqlState};
 pub enum Error {
     /// The caller's statement can't run. The diagnostic says what to change.
     Rejected(Diagnostic),
+    /// The statement reads a projection that has yet to catch up. It can run once that has.
+    Rebuilding(Diagnostic),
     /// The worker's lease ran out, or was acked or released.
     LeaseEnded,
     /// Postgres failed, or couldn't be reached.
@@ -24,7 +26,7 @@ impl Error {
     /// Why it failed.
     pub fn code(&self) -> SqlState {
         match self {
-            Self::Rejected(diagnostic) => diagnostic.code.clone(),
+            Self::Rejected(diagnostic) | Self::Rebuilding(diagnostic) => diagnostic.code.clone(),
             Self::LeaseEnded => SqlState::LEASE_EXPIRED,
             Self::Database(error) | Self::Pool(PoolError::Backend(error)) => {
                 match error.as_db_error() {
@@ -80,7 +82,7 @@ impl From<PoolError> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Rejected(diagnostic) => diagnostic.fmt(f),
+            Self::Rejected(diagnostic) | Self::Rebuilding(diagnostic) => diagnostic.fmt(f),
             Self::LeaseEnded => f.write_str("this lease has ended"),
             Self::Database(error) => match error.as_db_error() {
                 Some(db) => write!(f, "Postgres: {}", db.message()),

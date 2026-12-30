@@ -269,7 +269,8 @@ test("the demo fixes the shop without a key, and commits once you say so", async
   const layer = new Switchboard(url);
   const ada = new Board(layer, "ada");
   const tasks = async () => (await ada.view()).tasks;
-  await until(async () => (await layer.select("SHOW PROJECTIONS")).length > 6);
+  const running = "SELECT name FROM system.projections WHERE status = 'running'";
+  await until(async () => (await layer.select(running)).length > 6);
   // As soon as there's a channel to write in.
   const asked = await until(async () => {
     const [found] = (await ada.view()).channels;

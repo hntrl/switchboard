@@ -107,4 +107,4 @@ Each row also has `_sources`, the positions of the events behind it, so you can 
 
 ## Change the rule
 
-If you decide that subscriptions and contracts should add up after all, change the projection with `ALTER PROJECTION`. It's worked out again from the whole log, and every agent that reads it gets the new number. [Projections](projections.md) has the rest.
+If you decide that subscriptions and contracts should add up after all, change the projection with `ALTER PROJECTION`. It's worked out again from the whole log. Reads are refused until that's done, so no agent gets the old number, and then every one gets the new one. [Projections](projections.md) has the rest.

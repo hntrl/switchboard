@@ -45,9 +45,22 @@ ALTER PROJECTION prs AS
   GROUP BY repo, number;
 ```
 
-The new result is built from the start of the log. Until it has caught up, `status` is `rebuilding` and reads get the old rows and columns.
+The new result is built from the start of the log. [Until it has caught up](#while-one-is-rebuilding), it can't be read.
 
-When something a projection reads changes in a way that could change its rows, it's rebuilt too.
+When something a projection reads changes in a way that could change its rows, it's rebuilt too. That includes another projection.
+
+## While one is rebuilding
+
+After `CREATE` or `ALTER`, a projection's `status` is `rebuilding` until it has read the log up to that statement. For a long log that can take a while. In the meantime:
+
+| | |
+| --- | --- |
+| `SELECT` | an error that names the projection and says how far it is |
+| [`WITH (MIN_POSITION = n)`](select.md#with-min_position--n) | waits for it, up to 30 seconds |
+| [`AS OF POSITION n`](select.md#as-of-position) | works, because it reads the log and not the rows kept |
+| [a live read](../../workers/typescript-sdk.md#live) | gets nothing new, and then the new rows |
+
+`system.projections` has its `position` and `lag`.
 
 ## DROP PROJECTION
 
@@ -87,4 +100,6 @@ An aggregate can't be altered or dropped, so give a changed one a new name.
 
 ## When one stops
 
-If the query fails on an event, or the event [can't be upcast](events.md#events-that-cant-be-upcast), the projection stops there. `system.projections` has `status` and `error`, and [`system.error`](../system-objects.md#systemerror) has its position. `ALTER` it to a query that handles the event. There's no way to skip one.
+If the query fails on an event, or the event [can't be upcast](events.md#events-that-cant-be-upcast), the projection stops there. `system.projections` has `status` and `error`, and [`system.error`](../system-objects.md#systemerror) has its position. You can still read its rows up to that event, unless it stopped while it was rebuilding. `ALTER` it to a query that handles the event. There's no way to skip one.
+
+Projections that read a stopped one stop at the same position. Their `error` names it, such as ``it reads `prs`, which stopped at the event 12``. Altering that one rebuilds them too. The projections that a stopped one reads aren't affected. `system.error` has only the one that failed.

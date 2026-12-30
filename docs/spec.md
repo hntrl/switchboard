@@ -522,6 +522,9 @@ CREATE PROJECTION slack_sessions AS
   WINDOW SESSION (30 MINUTES)
   GROUP BY channel, thread_ts;
 
+```
+
+```sql
 SELECT * FROM pr_state WHERE number = 9945;                          -- now
 SELECT * FROM pr_state AS OF POSITION 1849302 WHERE number = 9945;    -- as it was then
 SELECT * FROM pr_state WITH (MIN_POSITION = 1850000);                 -- wait until caught up
@@ -541,11 +544,13 @@ CREATE AGGREGATE pr_lifecycle(e github.*) (
 ```
 
 - **One position per projection, not per group.** Every row reflects the same `_position`, so `AS OF POSITION` is a consistent snapshot, and joins between projections line up. A `SELECT` over projections that are at different positions reads everything as of the first of them.
-- **Changing one is a rebuild.** `ALTER PROJECTION … AS SELECT` bumps the version. A new projector rebuilds from `0` alongside the old one and swaps in once it has caught up (blue/green). Until then, reads get the old rows and columns. A change to the events or projections it reads rebuilds it too, if that could change its rows.
-- **Failure.** A fold that errors, or an event that can't be upcast, stops the projection at that position, with `status` and `error` shown in `system.projections`, and a `system.error` in the log. The fix is `ALTER PROJECTION` with a query that handles the bad data. There is no skip, because a projection that skipped an event couldn't be rebuilt to the same result.
+- **One that reads another shares its rows.** They move on together, in one transaction, so they're always at one position. Projections with nothing in common move on their own. A new projection over one that's already there reads the log from the start with a copy of it, and drops the copy once it has caught up.
+- **Changing one is a rebuild.** `ALTER PROJECTION … AS SELECT` bumps the version. Its old rows go, and it's built again from `0`. A change to the events or projections it reads rebuilds it too, if that could change its rows.
+- **It isn't read while it's rebuilding.** That lasts until it has read up to the statement that defined or changed it, and the first build is no different. A `SELECT` on it is an error that names the projection and says how far it is. One with `MIN_POSITION` waits instead, and `AS OF POSITION` still works, because it reads the log.
+- **Failure.** A fold that errors, or an event that can't be upcast, stops the projection at that position, with `status` and `error` shown in `system.projections`, and a `system.error` in the log. Its rows up to there can still be read, unless it was rebuilding. The projections that read it stop at the same position, with an `error` that names it, and the ones it reads go on. That's one failure, so only the one that failed is in `system.error`. The fix is `ALTER PROJECTION` with a query that handles the bad data. There is no skip, because a projection that skipped an event couldn't be rebuilt to the same result.
 - **Perfect memory.** Every row has a `_sources` column holding the positions it was folded from, so `SELECT * FROM log WHERE _position = ANY(row._sources)` returns the exact raw events. `AS OF POSITION` shows what could have been known at any earlier point.
 - **`AS OF POSITION` rereads the log.** It works the rows out from the events up to `n`, by today's definitions, so it's slower than reading the rows kept. A position the log hasn't got to is an error.
-- **`MIN_POSITION` waits.** The read waits until the projections in it have read up to `n`, so a writer sees its own events. After 30 seconds, or if one has stopped, it's an error.
+- **`MIN_POSITION` waits.** The read waits until the projections in it have read up to `n` and aren't rebuilding, so a writer sees its own events. After 30 seconds, or if one has stopped, it's an error.
 - **LLM summaries are events, not projections.** They aren't deterministic. An agent inserts its summary as an event, and projections can join over it.
 
 ### Groups, windows and joins
@@ -576,9 +581,9 @@ These work in any `SELECT`, over events or projections. A projection adds a few 
 - **One `SELECT`, nothing else.** Any other statement is refused, and so is a second one. It can read events, `log` and projections, with everything a `SELECT` can do. It can't read a `system.*` view, because leases and workers change those without an event.
 - **The answer is a stream of server-sent events.** Each one's data is a whole result, `{"rows": […], "truncated": false}`, with the same limit of 1000 rows. The first comes at once.
 - **It sends a result only when it differs from the last one.** The query runs again when the log moves, or, if it reads projections, once they have. Several changes in a row can come as one result.
-- **It reads what any `SELECT` reads.** While a projection is rebuilding, that's the old rows, and then the new ones once they've swapped in.
+- **It reads what any `SELECT` reads.** While a projection is rebuilding, nothing comes, and then its new rows do. A live read that starts then gets status 503.
 - **There's no cursor.** A client that connects again gets the rows as they are then. The stream ends when the service stops, or when the query can't be run any more, such as after `DROP PROJECTION`.
-- **A query that can't run is status 400, with the reason as text.** Status 503 means the layer couldn't read its database, so try again.
+- **A query that can't run is status 400, with the reason as text.** Status 503 means a projection is rebuilding or the layer couldn't read its database, so try again.
 - **A web page needs an allowed origin.** The service's configuration lists them, and the list is empty by default. A request whose `Origin` isn't on it is refused with status 403. A request without an `Origin` is answered: it isn't from a page, or it's one whose answer the browser keeps from the page.
 
 An allowed origin gets live reads only, never `run_statement` or the worker protocol. There's no login: any page on that origin can read everything in the log.
@@ -627,7 +632,7 @@ CREATE EVENT system.error VERSION 1 (
 | `subscription` | `event_skipped` | the query failed on an event, or a `NOT NULL` option got NULL from it |
 | `subscription` | `delivery_failed` | an attempt failed: the worker said so, or its lease ran out |
 | `projection` | `stopped` | the query failed on an event |
-| `projection` | `retrying` | it couldn't be read forward for another reason. The layer goes on trying |
+| `projection` | `retrying` | it couldn't be read forward for another reason. The layer goes on trying. Projections that share rows move on together, so one stands for all of them |
 | `service` | `retrying` | the layer couldn't do one of its own jobs, such as while Postgres was down. `name` is the job: `leases`, `cron`, `projections` or `mcp_servers` |
 
 - **`code` is a SQLSTATE,** the one Postgres raised or would have: `22P02` for a cast of text that isn't a number, `23502` for NULL in a `NOT NULL`. An event from an MCP server that isn't in the protocol's shape is `08P01`. A failure that no standard code fits gets one of our own, starting with `SB`, a class the SQL standard leaves to implementations. A published code never changes its meaning. The reference lists them.
@@ -641,7 +646,7 @@ CREATE EVENT system.error VERSION 1 (
 | view | one row per | adds |
 | --- | --- | --- |
 | `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `origin` and `origin_key`, and `system.targets` has `workers_online` and `backlog` |
-| `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. While it's rebuilding, `position` is that of the rows it's read from |
+| `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. It's `rebuilding` until it has read up to the statement that last changed it |
 | `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap, last_skip, skipped_id, skip_reason, refresh_error` |
 | `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, retry_at, status` (`idle`, `leased`, `parked`) |
 
@@ -661,7 +666,7 @@ The layer holds no harness credentials and never calls a harness: workers dial i
 | --- | --- |
 | ksqlDB | push vs pull queries, persistent queries as resources, `PARTITION BY`, ordered aggregates, session windows, stream–table joins. The dialect only, since ksqlDB itself is Kafka-bound and source-available |
 | Postgres | the base dialect, `CREATE AGGREGATE`, foreign data wrappers as the model for target types and targets, and the v0 store |
-| Event sourcing (EventStoreDB, Marten) | upcasters, projectors with checkpoints, blue/green rebuilds |
+| Event sourcing (EventStoreDB, Marten) | upcasters, projectors with checkpoints, rebuilds from the log |
 | SQS, Redis Streams, JetStream | take / ack leases, redelivery on expiry, attempt limits |
 | Erlang/OTP | a key as a mailbox, spawn on first message, let-it-crash, supervisors as subscriptions on `system.error` |
 | GitHub Actions runners | stable identities served by machines that come and go |
