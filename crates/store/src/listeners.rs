@@ -7,12 +7,13 @@ use deadpool_postgres::ClientWrapper;
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 use switchboard_dialect::ast::{Secret, Statement};
-use switchboard_dialect::bind;
 use switchboard_dialect::catalog::{Change, McpServer, Offer};
+use switchboard_dialect::{SqlState, bind};
 
 use crate::Store;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::events::{NewEvent, Writer};
+use crate::failures::{self, Failure};
 use crate::projections::replan;
 use crate::statements::{Outcome, define, record};
 
@@ -26,6 +27,9 @@ CREATE TABLE IF NOT EXISTS mcp_listeners (
   cursor text,
   last_append timestamptz,
   last_gap timestamptz,
+  last_skip timestamptz,
+  skipped_id text,
+  skip_reason text,
   status text NOT NULL,
   error text,
   refresh_error text
@@ -78,12 +82,26 @@ pub struct Arrival {
     pub id: String,
     pub occurred_at: Option<Timestamp>,
     pub data: Map<String, Value>,
+    /// The whole message it came in.
+    pub message: Value,
+}
+
+/// An event that couldn't be stored.
+#[derive(Debug, Clone)]
+pub struct Skipped {
+    /// The server's id for it, if it has one.
+    pub id: Option<String>,
+    pub code: SqlState,
+    pub reason: String,
+    /// The whole message it came in.
+    pub message: Value,
 }
 
 /// What a listener read in one go.
 #[derive(Debug, Clone, Default)]
 pub struct Batch {
-    pub events: Vec<Arrival>,
+    /// An `Err` couldn't be read.
+    pub events: Vec<Result<Arrival, Box<Skipped>>>,
     /// Where to resume after `events`. The inner `None` is an event type with no replay.
     pub cursor: Option<Option<String>>,
     /// The server skipped events before these.
@@ -200,10 +218,9 @@ impl Store {
 
     /// The token to send `server`, if it has one.
     pub async fn token(&self, server: &McpServer) -> Result<Option<Secret>> {
-        let sql = "SELECT token FROM mcp_tokens WHERE server = $1 AND url = $2";
-        let client = self.connection().await?;
-        let row = client.query_opt(sql, &[&server.name, &server.url]).await?;
-        Ok(row.map(|row| Secret::new(row.get::<_, String>(0))))
+        let mut client = self.connection().await?;
+        let tx = client.transaction().await?;
+        token(&tx, server).await
     }
 
     pub(crate) async fn detach(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
@@ -257,9 +274,9 @@ impl Store {
         Ok(listeners.collect())
     }
 
-    /// Appends what `listener` read and moves its cursor, together. Events it already
-    /// appended are skipped. Returns whether the listener is still wanted; if not, nothing
-    /// was stored.
+    /// Appends what `listener` read and moves its cursor, together. It passes over events it
+    /// already appended, and ones that can't be stored, and records each of those. Returns
+    /// whether the listener is still wanted; if not, nothing was stored.
     pub async fn receive(&self, listener: &Listener, batch: Batch) -> Result<bool> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
@@ -278,20 +295,50 @@ impl Store {
         let name = listener.event();
         let version = folded.catalog.event(&name.as_str().into())?.latest();
         let mut appended = false;
+        let mut last_skipped = None;
         for arrival in batch.events {
+            let arrival = match arrival {
+                Ok(arrival) => arrival,
+                Err(unreadable) => {
+                    last_skipped = Some(record_skip(&mut writer, listener, *unreadable).await?);
+                    continue;
+                }
+            };
             if writer.existing(&arrival.id).await?.is_some() {
                 continue;
             }
-            let event = NewEvent {
-                event: &name,
-                version: version.number,
-                id: Some(&arrival.id),
-                data: bind::payload(version, arrival.data)?,
-                occurred_at: arrival.occurred_at,
-                in_response_to: &[],
+            let stored = match bind::payload(version, arrival.data) {
+                Ok(data) => {
+                    let event = NewEvent {
+                        event: &name,
+                        version: version.number,
+                        id: Some(&arrival.id),
+                        data,
+                        occurred_at: arrival.occurred_at,
+                        in_response_to: &[],
+                    };
+                    writer.try_append_as(&caller, event).await
+                }
+                Err(problem) => Err(problem.into()),
             };
-            writer.append(event).await?;
-            appended = true;
+            match stored {
+                Ok(_) => appended = true,
+                Err(Error::Rejected(problem)) => {
+                    let skipped = Skipped {
+                        id: Some(arrival.id),
+                        code: problem.code,
+                        reason: problem.message,
+                        message: arrival.message,
+                    };
+                    last_skipped = Some(record_skip(&mut writer, listener, skipped).await?);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(Skipped { id, reason, .. }) = last_skipped {
+            let sql = "UPDATE mcp_listeners SET last_skip = clock_timestamp(), skipped_id = $2, \
+                       skip_reason = $3 WHERE event = $1";
+            writer.tx.execute(sql, &[&name, &id, &reason]).await?;
         }
         if appended {
             let sql = "UPDATE mcp_listeners SET last_append = clock_timestamp() WHERE event = $1";
@@ -342,6 +389,15 @@ impl Store {
     }
 }
 
+async fn token(
+    tx: &deadpool_postgres::Transaction<'_>,
+    server: &McpServer,
+) -> Result<Option<Secret>> {
+    let sql = "SELECT token FROM mcp_tokens WHERE server = $1 AND url = $2";
+    let row = tx.query_opt(sql, &[&server.name, &server.url]).await?;
+    Ok(row.map(|row| Secret::new(row.get::<_, String>(0))))
+}
+
 async fn keep_token(
     tx: &deadpool_postgres::Transaction<'_>,
     server: &McpServer,
@@ -353,6 +409,68 @@ async fn keep_token(
     tx.execute(sql, &[&server.name, &server.url, &token])
         .await?;
     Ok(())
+}
+
+/// Appends that `listener` skipped an event, unless that's in the log already, because the
+/// server sent it again. Returns `skipped` as it can be shown: without the server's token, which
+/// it could have quoted, and without NUL, which Postgres text can't hold.
+async fn record_skip(
+    writer: &mut Writer<'_>,
+    listener: &Listener,
+    mut skipped: Skipped,
+) -> Result<Skipped> {
+    skipped.reason = skipped.reason.replace('\0', "");
+    if let Some(token) = token(&writer.tx, &listener.server).await? {
+        skipped.id = skipped.id.map(|id| token.hide_in(&id));
+        skipped.reason = token.hide_in(&skipped.reason);
+        replace_text(&mut skipped.message, token.reveal(), &token.to_string());
+    }
+    let caller = listener.caller();
+    // Hashed, as an id can be too long for an index, which is one reason to be here.
+    let key = match &skipped.id {
+        Some(id) => format!("{caller} {id}"),
+        None => format!("{caller} {}", skipped.message),
+    };
+    let sql = "SELECT encode(sha256(convert_to($1, 'UTF8')), 'hex')";
+    let id: String = writer.tx.query_one(sql, &[&key]).await?.get(0);
+    let failure = Failure {
+        event: Some(&listener.event()),
+        event_id: skipped.id.as_deref(),
+        payload: Some(&skipped.message),
+        ..Failure::new(
+            "mcp_server",
+            &listener.server.name,
+            "event_skipped",
+            &skipped.code,
+            &skipped.reason,
+        )
+    };
+    failures::record(writer, Some(&id), failure).await?;
+    Ok(skipped)
+}
+
+/// Replaces `from` in every string and key of `value`.
+pub fn replace_text(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) if text.contains(from) => *text = text.replace(from, to),
+        Value::Array(items) => {
+            for item in items {
+                replace_text(item, from, to);
+            }
+        }
+        Value::Object(fields) => {
+            if fields.keys().any(|name| name.contains(from)) {
+                let fixed = std::mem::take(fields).into_iter();
+                *fields = fixed
+                    .map(|(name, value)| (name.replace(from, to), value))
+                    .collect();
+            }
+            for value in fields.values_mut() {
+                replace_text(value, from, to);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Moves the cursor to the end of `batch`. False if `listener` was replaced or detached.

@@ -122,11 +122,12 @@ CREATE SUBSCRIPTION supervise AS
 
 ### When the query fails on an event
 
-A query can fail on an event too, such as `body::INT` on text that isn't a number. So can an event type's `UPCAST` that it needs. That's not a failed delivery: the event is skipped, and the others still go out. The same goes for an event with NULL in a column that a `NOT NULL` option needs. `system.query.failed` says which, and why:
+A query can fail on an event too, such as `body::INT` on text that isn't a number. So can an event type's `UPCAST` that it needs. That's not a failed delivery: the event is skipped, and the others still go out. The same goes for an event with NULL in a column that a `NOT NULL` option needs. [`system.error`](../reference/system-objects.md#systemerror) says which, and why:
 
 ```sql title="What was skipped?"
-SELECT subscription, position, error
-FROM system.query.failed
+SELECT name, position, code, error
+FROM system.error
+WHERE kind = 'subscription'
 ORDER BY _position DESC
 LIMIT 10;
 ```

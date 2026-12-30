@@ -59,6 +59,7 @@ One row for each event type of each attached server.
 | `cursor` | where the listener is in the server's events |
 | `last_append` | when it last added an event |
 | `last_gap` | when the server last said that it skipped some |
+| `last_skip`, `skipped_id`, `skip_reason` | the last event that couldn't be stored: when, its id at the server, and why. [`system.error`](#systemerror) has them all |
 | `refresh_error` | why the last automatic refresh of the server failed, if it did |
 
 ### system.target_types
@@ -128,12 +129,61 @@ LIMIT 20;
 | `system.mcp_server.detached` | `name` |
 | `system.cron.ticked` | `schedule`, `time_zone`, `scheduled_at` |
 | `system.key.parked` | `subscription`, `key`, `positions`, `error`, `attempts` |
-| `system.query.failed` | `subscription`, `position`, `event`, `key`, `error` |
-
-`system.query.failed` means that a subscription skipped the event at `position`, of the type `event`, because its query [failed on it](sql/subscriptions.md#events-the-query-fails-on), or it had NULL for a `NOT NULL` option. `key` is NULL if the `WHERE` or `PARTITION BY` failed. If it fails on a `system.query.failed` event itself, that's skipped without another.
+| `system.error` | `kind`, `name`, `outcome`, `code`, `error`, `position`, `event`, `event_id`, `key`, `payload` |
 
 `system.cron.ticked` is a time that the schedule of [`FROM CRON(…)`](sql/subscriptions.md#cron) came up. There's one for each schedule, time zone and time, and only while a subscription uses the schedule. `scheduled_at` and `_occurred_at` are that time, and `_recorded_at` is when it was written.
 
-`_appended_by` is whoever ran the statement, except for `system.cron.ticked`, `system.key.parked` and `system.query.failed`, which are by `switchboard`.
+`_appended_by` is whoever ran the statement, except for `system.cron.ticked`, `system.key.parked` and `system.error`, which are by `switchboard`.
 
 There's no event for a delivery that worked, or for a key that was resumed. `system.keys` has the current state.
+
+### system.error
+
+What failed while Switchboard was working by itself. An error in a statement you run isn't here: you get that back.
+
+```sql title="What went wrong lately?"
+SELECT _recorded_at, kind, name, outcome, code, error
+FROM system.error
+ORDER BY _position DESC
+LIMIT 20;
+```
+
+| `kind` | `outcome` | what happened |
+| --- | --- | --- |
+| `mcp_server` | `event_skipped` | the server sent an event that [couldn't be stored](../guide/mcp-servers.md#check-that-its-listening) |
+| `subscription` | `event_skipped` | the query [failed on an event](sql/subscriptions.md#events-the-query-fails-on), or a `NOT NULL` option got NULL from it |
+
+| column | |
+| --- | --- |
+| `name` | the server or subscription |
+| `code` | why it failed, as a [SQLSTATE](#error-codes) |
+| `error` | the message |
+| `event` | the type of the event it failed on |
+| `position` | where that event is, if it's in the log |
+| `key` | its key, unless the `WHERE` or `PARTITION BY` failed |
+| `event_id`, `payload` | the sender's id for it and the whole message, if it isn't in the log |
+
+`payload` is NULL if it can't be stored either, and `error` says so. If the server quotes its own token, that's replaced by `<hidden>`.
+
+#### Error codes
+
+`code` is a [Postgres error code](https://www.postgresql.org/docs/current/errcodes-appendix.html). Go by this rather than `error`, whose wording can change: a code never changes what it means.
+
+| code | condition | what it means here | what to do |
+| --- | --- | --- | --- |
+| `08P01` | `protocol_violation` | an MCP server sent an event that isn't in the protocol's shape, such as one without an `eventId` | tell whoever runs the server. `payload` has what it sent |
+| `22003` | `numeric_value_out_of_range` | a number doesn't fit its type | cast to a wider type, such as `BIGINT`, or fix it at the sender |
+| `22004` | `null_value_not_allowed` | an array has NULL in it | fix it at the sender |
+| `22007` | `invalid_datetime_format` | text that isn't a time or an interval | fix it at the sender, or filter it out in the query |
+| `22008` | `datetime_field_overflow` | a time that doesn't exist, such as the 32nd | as for `22007` |
+| `22012` | `division_by_zero` | the query or an `UPCAST` divided by zero | leave those events out: `WHERE n <> 0` |
+| `22P02` | `invalid_text_representation` | a value of the wrong type: a cast that failed, or an event that doesn't fit its columns | fix it at the sender, or change the cast. If the MCP server's schema changed, `REFRESH` it |
+| `22P05` | `untranslatable_character` | JSON with `\u0000` in it, which Postgres can't store | remove it at the sender |
+| `23502` | `not_null_violation` | NULL in a column or option that's `NOT NULL` | give it a value: `coalesce(k, 'none')`, or a default for the option |
+| `54000` | `program_limit_exceeded` | a value over one of Postgres's size limits, such as an id too long to index | send a shorter one |
+
+Any other that starts with `22` (bad data) or `54` (a size limit) comes straight from Postgres, and means what its list says. A failure that no Postgres code fits will get one that starts with `SB`. There are none yet.
+
+Errors you get back from a statement don't have these codes. A worker or an MCP client gets a [JSON-RPC code](worker-protocol.md#errors).
+
+You can subscribe to these like any event. If your query fails on one, it's skipped without another, so that can't go on for ever.

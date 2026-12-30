@@ -1,7 +1,7 @@
 use std::fmt;
 
 use deadpool_postgres::PoolError;
-use switchboard_dialect::Diagnostic;
+use switchboard_dialect::{Diagnostic, SqlState};
 
 #[derive(Debug)]
 pub enum Error {
@@ -31,13 +31,19 @@ impl From<Diagnostic> for Error {
 impl From<tokio_postgres::Error> for Error {
     /// SQLSTATE class 22 is a value the statement can't handle, such as text that isn't a
     /// number in a cast, or a division by zero. Class 54 is one of Postgres's size limits,
-    /// such as text too long for a `UNIQUE` index.
+    /// such as text too long for a `UNIQUE` index. 23502 is an upcast's NULL in a `NOT NULL`
+    /// column.
     fn from(error: tokio_postgres::Error) -> Self {
         match error.as_db_error() {
-            Some(db) if matches!(&db.code().code()[..2], "22" | "54") => {
-                Self::rejected(db.message())
+            Some(db) => {
+                let code = db.code().code();
+                if !code.starts_with("22") && !code.starts_with("54") && code != "23502" {
+                    return Self::Database(error);
+                }
+                let code = SqlState::from_postgres(code);
+                Self::Rejected(Diagnostic::new(db.message(), None).code(code))
             }
-            _ => Self::Database(error),
+            None => Self::Database(error),
         }
     }
 }

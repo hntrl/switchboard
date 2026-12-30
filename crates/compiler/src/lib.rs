@@ -42,15 +42,15 @@ CREATE OR REPLACE FUNCTION upcast_works(
 BEGIN
   EXECUTE format('SELECT %I FROM (%s) AS e WHERE e._position = $1', name, upcast) USING at;
   RETURN TRUE;
-EXCEPTION WHEN data_exception OR program_limit_exceeded THEN
-  RAISE data_exception USING MESSAGE = format(
+EXCEPTION WHEN data_exception OR program_limit_exceeded OR not_null_violation THEN
+  RAISE USING ERRCODE = SQLSTATE, MESSAGE = format(
     '`%s` version %s can''t be upcast to version %s at the event %s: %s',
     event, version, latest, at, SQLERRM);
 END $$;
 CREATE OR REPLACE FUNCTION upcast_is_null(at bigint, name text)
 RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 BEGIN
-  RAISE null_value_not_allowed USING MESSAGE = format('`%s` is NOT NULL, and would be NULL', name);
+  RAISE not_null_violation USING MESSAGE = format('`%s` is NOT NULL, and would be NULL', name);
 END $$;
 ";
 

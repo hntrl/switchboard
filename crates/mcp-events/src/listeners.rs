@@ -9,16 +9,18 @@ use reqwest::Url;
 use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde_json::Value;
-use switchboard_dialect::Diagnostic;
 use switchboard_dialect::ast::{Secret, Statement};
 use switchboard_dialect::catalog::{McpServer, Offer};
 use switchboard_dialect::types::{Const, Type};
-use switchboard_store::{Arrival, Batch, Error, Listener, Outcome, Status, Store};
+use switchboard_dialect::{Diagnostic, SqlState};
+use switchboard_store::{
+    Arrival, Batch, Error, Listener, Outcome, Skipped, Status, Store, replace_text,
+};
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::client::{
-    Client, Descriptor, Fault, Messages, Occurrence, Subscription, answer, present,
+    Client, Descriptor, Fault, Messages, Occurrence, Position, Subscription, answer,
 };
 use crate::rpc;
 use crate::schema;
@@ -92,12 +94,7 @@ impl From<Fault> for Trouble {
 
 impl From<Error> for Trouble {
     fn from(error: Error) -> Self {
-        match error {
-            Error::Rejected(problem) => {
-                Self::Stop(format!("an event can't be stored: {}", problem.message))
-            }
-            error => Self::Retry(error.to_string()),
-        }
+        Self::Retry(error.to_string())
     }
 }
 
@@ -389,8 +386,8 @@ impl Listeners {
                         silence = Duration::from_millis(heartbeat_ms.max(1000)) * 3;
                         self.report(listener, Status::Listening, None).await;
                     }
-                    Pushed::Event(event) => {
-                        batch.cursor = event.cursor.clone().or(batch.cursor);
+                    Pushed::Event { cursor, event } => {
+                        batch.cursor = cursor.or(batch.cursor);
                         batch.events.push(arrival(event));
                     }
                     Pushed::Heartbeat { cursor } => batch.cursor = cursor.or(batch.cursor),
@@ -462,7 +459,10 @@ enum Pushed {
         truncated: bool,
         heartbeat_ms: u64,
     },
-    Event(Occurrence),
+    Event {
+        cursor: Option<Option<String>>,
+        event: Value,
+    },
     Heartbeat {
         cursor: Option<Option<String>>,
     },
@@ -472,11 +472,6 @@ enum Pushed {
 
 impl Pushed {
     fn read(mut message: Value) -> Result<Self, Fault> {
-        #[derive(Deserialize)]
-        struct Position {
-            #[serde(default, deserialize_with = "present")]
-            cursor: Option<Option<String>>,
-        }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Active {
@@ -498,7 +493,11 @@ impl Pushed {
                 }
             }
             Some("notifications/events/event") => {
-                Self::Event(serde_json::from_value(params).map_err(malformed)?)
+                let position = Position::deserialize(&params).map_err(malformed)?;
+                Self::Event {
+                    cursor: position.cursor,
+                    event: params,
+                }
             }
             Some("notifications/events/heartbeat") => {
                 let position = Position::deserialize(&params).map_err(malformed)?;
@@ -532,41 +531,32 @@ pub(crate) fn terminated(error: &Value) -> Trouble {
     }
 }
 
-pub(crate) fn arrival(event: Occurrence) -> Arrival {
+/// `event`, an [`Occurrence`], or why it can't be read.
+pub(crate) fn arrival(mut message: Value) -> Result<Arrival, Box<Skipped>> {
+    // Postgres can't store NUL, and whoever writes a pull request's title could send one.
+    replace_text(&mut message, "\0", "\u{fffd}");
+    let event = match Occurrence::deserialize(&message) {
+        Ok(event) => event,
+        Err(error) => {
+            return Err(Box::new(Skipped {
+                id: message["eventId"].as_str().map(str::to_owned),
+                code: SqlState::PROTOCOL_VIOLATION,
+                reason: format!("it's malformed: {error}"),
+                message,
+            }));
+        }
+    };
     // A timestamp that can't be read is no reason to lose the event.
     let occurred_at = match Const::from_text(&event.timestamp, Type::Timestamptz) {
         Ok(Const::Timestamptz(at)) => Some(at),
         _ => None,
     };
-    let mut data = Value::Object(event.data);
-    replace_nul(&mut data);
-    let Value::Object(data) = data else {
-        unreachable!("it was an object");
-    };
-    Arrival {
-        id: event.event_id.replace('\0', "\u{fffd}"),
+    Ok(Arrival {
+        id: event.event_id,
         occurred_at,
-        data,
-    }
-}
-
-/// Postgres can't store NUL, and whoever writes a pull request's title could send one. It
-/// becomes U+FFFD, so that it doesn't stop the listener.
-fn replace_nul(value: &mut Value) {
-    match value {
-        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{fffd}"),
-        Value::Array(items) => items.iter_mut().for_each(replace_nul),
-        Value::Object(fields) => {
-            if fields.keys().any(|name| name.contains('\0')) {
-                let fixed = std::mem::take(fields).into_iter();
-                *fields = fixed
-                    .map(|(name, value)| (name.replace('\0', "\u{fffd}"), value))
-                    .collect();
-            }
-            fields.values_mut().for_each(replace_nul);
-        }
-        _ => {}
-    }
+        data: event.data,
+        message,
+    })
 }
 
 fn offer(event: Descriptor) -> Offer {

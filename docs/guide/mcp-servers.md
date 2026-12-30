@@ -38,9 +38,19 @@ WHERE server = 'pagerduty';
 | `starting` | it hasn't connected yet |
 | `listening` | events are added as they arrive |
 | `retrying` | the server can't be reached. It keeps trying, up to a minute apart |
-| `stopped` | the server refused, or sent an event that doesn't fit its columns. `error` says which |
+| `stopped` | the server refused. `error` says why |
 
 A listener remembers where it was, so a restart or an outage doesn't lose or repeat events. If the server itself says it skipped some, `last_gap` has the time.
+
+An event that can't be stored, such as one that doesn't match the server's own schema, is skipped, and listening goes on. Each one is recorded, with the message the server sent:
+
+```sql title="What was skipped, and why?"
+SELECT event, event_id, code, error, payload
+FROM system.error
+WHERE kind = 'mcp_server' AND name = 'pagerduty';
+```
+
+You can [subscribe](subscriptions.md) to these too, to hear about them.
 
 A `stopped` listener tries again when you `REFRESH` the server or restart Switchboard.
 
@@ -89,4 +99,4 @@ The events it already added stay in the log.
 
 ## Watch Switchboard from another client
 
-It works the other way too. Switchboard is an MCP Events server itself, so a client that supports them can list its event types, poll them or stream them [from `/mcp`](../reference/mcp-events.md). That's read-only, and there are no retries. For work that has to get done, use a [subscription](subscriptions.md).
+It works the other way too. Switchboard is an MCP Events server itself, so a client that supports them can list its event types, poll them or stream them [from `/mcp`](../reference/mcp-events.md). They can filter with a condition in the dialect. That's read-only, and there are no retries. For work that has to get done, use a [subscription](subscriptions.md).

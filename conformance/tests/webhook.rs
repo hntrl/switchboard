@@ -130,7 +130,9 @@ async fn deliveries_are_checked_and_stored() {
     );
     let service = Service { log, router };
     service
-        .rows(&format!("ATTACH MCP SERVER up URL 'http://{address}/mcp'"))
+        .rows(&format!(
+            "ATTACH MCP SERVER up URL 'http://{address}/mcp' TOKEN 'k3y'"
+        ))
         .await;
     tokio::spawn(service.log.clone().run());
     service.status("listening").await;
@@ -174,14 +176,43 @@ async fn deliveries_are_checked_and_stored() {
     assert_eq!(row["cursor"], "c5");
     assert!(!row["last_gap"].is_null());
 
-    // An event that breaks the server's own schema isn't acknowledged, and stops the listener.
-    let answer = service.deliver(&key, event("e2", json!("two"), "c6")).await;
-    assert_eq!(answer.0, StatusCode::SERVICE_UNAVAILABLE);
-    let row = service.status("stopped").await;
-    assert_eq!(row["cursor"], "c5");
-    let error = row["error"].as_str().expect("an error");
-    assert!(
-        error.starts_with("an event can't be stored: `n` is BIGINT"),
-        "{error}"
+    // An event that breaks the server's own schema is passed over, and so is one with no id.
+    let mut bad = event("e2", json!("two"), "c6");
+    bad["data"]["echo"] = "Bearer k3y".into();
+    for _ in 0..2 {
+        let answer = service.deliver(&key, bad.clone()).await;
+        assert_eq!(answer.0, StatusCode::OK);
+    }
+    let row = service.status("listening").await;
+    assert_eq!(
+        (&row["cursor"], &row["skipped_id"]),
+        (&json!("c6"), &json!("e2"))
     );
+    let reason = row["skip_reason"].as_str().expect("a reason");
+    assert!(reason.starts_with("`n` is BIGINT"), "{reason}");
+    let mut nameless = event("", json!(3), "c7");
+    nameless["eventId"].take();
+    assert_eq!(service.deliver(&key, nameless).await.0, StatusCode::OK);
+    let row = service.status("listening").await;
+    assert_eq!(
+        (&row["cursor"], &row["skipped_id"]),
+        (&json!("c7"), &Value::Null)
+    );
+    let skips = "SELECT event_id, payload FROM system.error ORDER BY _position";
+    let skips = service.rows(skips).await;
+    assert_eq!(skips.len(), 2);
+    assert_eq!(skips[0]["event_id"], "e2");
+    bad["data"]["note"] = "a\u{fffd}b".into();
+    bad["data"]["echo"] = "Bearer <hidden>".into();
+    assert_eq!(skips[0]["payload"], bad);
+    assert_eq!(
+        (&skips[1]["event_id"], &skips[1]["payload"]["data"]["n"]),
+        (&Value::Null, &json!(3))
+    );
+    assert_eq!(
+        service.deliver(&key, event("e3", json!(3), "c8")).await.0,
+        StatusCode::OK
+    );
+    let stored = service.rows("SELECT n FROM up.pr.opened ORDER BY n").await;
+    assert_eq!(json!(stored), json!([{ "n": 1 }, { "n": 3 }]));
 }

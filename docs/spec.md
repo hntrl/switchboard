@@ -228,12 +228,13 @@ DETACH MCP SERVER pagerduty;                    -- stop listening; history stays
 - **`AUTO REFRESH ON` refreshes by itself.** It's off by default. The layer opens a `subscriptions/listen` stream and refreshes on `notifications/events/list_changed`, and it also reads `events/list` every 10 minutes, for servers that don't send it. A refresh that changes something is recorded with `mcp:<server>` as its caller, and one that doesn't isn't recorded. One that can't be made changes nothing, and `refresh_error` in `system.mcp_servers` says why until one succeeds.
 - **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe. `_appended_by` names the subscription, because an `eventId` is unique only within one.
 - **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped. A new listener starts from now. If the server says it skipped events, `last_gap` in `system.mcp_servers` says when.
-- **Failures don't lose events.** A listener that can't reach its server is `retrying`. One the server refuses for good, or that gets an event that doesn't fit its columns, is `stopped`, with the reason in `error` and its cursor where it was. A `REFRESH` or a restart tries again.
+- **Failures don't lose events.** A listener that can't reach its server is `retrying`. One the server refuses for good is `stopped`, with the reason in `error` and its cursor where it was. A `REFRESH` or a restart tries again.
+- **An event that can't be stored is skipped.** One that doesn't fit its columns, for example, doesn't hold up the ones after it: the rest of its batch is stored, and the cursor moves past it in the same transaction. That transaction also inserts a `system.error` with the outcome `event_skipped` and the whole message as `payload`. One that the server sends again is there once. The server's token is replaced by `<hidden>`, in case the message quotes it. In `system.mcp_servers`, `last_skip`, `skipped_id` and `skip_reason` have the last one.
 - **Tokens stay out of the log.** A token is stored in a table of its own, by server and URL. No `system.*` event or view, printed statement, error or log line shows it, and `has_token` in `system.mcp_server.attached` and `altered` only says that there is one. `ALTER … TOKEN` replaces it and reconnects the server's listeners from their cursors, and `DETACH` deletes it.
 
 These listeners are the only outbound connections the layer makes. Producers that aren't MCP servers just `INSERT`.
 
-**The read-only MCP Events surface.** The layer is also an MCP Events server for clients that only want to watch. `events/list` lists every `EVENT`, with its columns as `payloadSchema`. `events/poll` is `SELECT … WHERE _position > cursor`, with the arguments as the filter: each names a column and the value it has to equal. The `eventId` is the position, because `_id` is unique only within a writer. `events/stream` is the same query as a live tail, and ends if the event type is dropped or loses a column. Webhook delivery isn't offered, and SEP-3415 makes every mode optional. A client that needs keys, leases or retries should use a subscription.
+**The read-only MCP Events surface.** The layer is also an MCP Events server for clients that only want to watch. `events/list` lists every `EVENT`, with its columns as `payloadSchema`. `events/poll` is `SELECT … WHERE _position > cursor`, with the arguments as the filter: each names a column and the value it has to equal, and `_where` is a condition in the dialect (`{"_where": "n > 1 AND tag LIKE 'a%'"}`), parsed and bound like any other. A bad one is an invalid-params error with the usual message. The `eventId` is the position, because `_id` is unique only within a writer. `events/stream` is the same query as a live tail, and ends if the event type is dropped or loses a column. Webhook delivery isn't offered, and SEP-3415 makes every mode optional. A client that needs keys, leases or retries should use a subscription.
 
 ## Subscriptions
 
@@ -383,11 +384,11 @@ SKIP EVENT call_notes '42' AT 1849302;    -- move past the poison event, then re
 
 A key keeps queueing events while it's parked. `SKIP EVENT` takes any event that's waiting out of the queue, unless the key is leased, and `RESUME KEY` needs a key that's parked.
 
-**A query that fails on an event skips it.** The `WHERE`, `PARTITION BY` or `SELECT` can fail on a value, such as a cast of text that isn't a number, and so can an `UPCAST` they need. Trying again wouldn't help, so `RETRY AFTER` and `MAX ATTEMPTS` don't apply: the layer inserts `system.query.failed` and moves past that event, in one transaction. Everything else still goes out, including the rest of a coalesced batch, and it isn't a failed attempt.
+**A query that fails on an event skips it.** The `WHERE`, `PARTITION BY` or `SELECT` can fail on a value, such as a cast of text that isn't a number, and so can an `UPCAST` they need. Trying again wouldn't help, so `RETRY AFTER` and `MAX ATTEMPTS` don't apply: the layer inserts a `system.error` with the outcome `event_skipped` and moves past that event, in one transaction. Everything else still goes out, including the rest of a coalesced batch, and it isn't a failed attempt.
 
 - **A NULL that an option can't take** is treated the same way: when a `NOT NULL` option without a default gets its value from a column, and that's NULL in the event.
 - **It's recorded once** for each subscription and event. `key` is NULL if the `WHERE` or `PARTITION BY` failed, because the event has no key yet.
-- **A failure can't cause another.** When a query fails on a `system.query.failed` event, that event is skipped and nothing is inserted.
+- **A failure can't cause another.** When a query fails on a `system.error` event, that event is skipped and nothing is inserted.
 - **An `ALTER` applies the new query to events that are waiting.** One that it fails on is skipped the same way.
 
 Whether a key is parked right now is state, shown in `system.keys`. There is no "resumed" event.
@@ -610,18 +611,33 @@ CREATE EVENT system.key.parked VERSION 1 (
   subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL, error TEXT, attempts INT
 );
 
--- a subscription's query failed on the event at `position`, or a NOT NULL option got NULL from it,
--- so it was skipped
-CREATE EVENT system.query.failed VERSION 1 (
-  subscription TEXT NOT NULL, position BIGINT NOT NULL, event TEXT NOT NULL, key TEXT, error TEXT NOT NULL
+-- something failed while the layer was working by itself
+CREATE EVENT system.error VERSION 1 (
+  kind TEXT NOT NULL, name TEXT NOT NULL, outcome TEXT NOT NULL,
+  code TEXT NOT NULL, error TEXT NOT NULL,
+  position BIGINT, event TEXT, event_id TEXT, key TEXT, payload JSONB
 );
 ```
+
+**What fails on the way is recorded as `system.error`.** `kind` and `name` say what failed, `outcome` is what came of it, `code` says why, for queries to go by, and `error` is the message, for people. The other columns are the event it failed on, as far as they apply: `position` if it's in the log, or `event_id` (the sender's id) and `payload` (the whole message) if it isn't.
+
+| `kind` | `outcome` | what happened |
+| --- | --- | --- |
+| `mcp_server` | `event_skipped` | the server sent an event that couldn't be stored |
+| `subscription` | `event_skipped` | the query failed on an event, or a `NOT NULL` option got NULL from it |
+
+- **`code` is a SQLSTATE,** the one Postgres raised or would have: `22P02` for a cast of text that isn't a number, `23502` for NULL in a `NOT NULL`. An event from an MCP server that isn't in the protocol's shape is `08P01`. A failure that no standard code fits gets one of our own, starting with `SB`, a class the SQL standard leaves to implementations. A published code never changes its meaning. The reference lists them.
+- **It's in the transaction of what it describes,** such as the skip, so neither is there without the other.
+- **Recording never stops anything.** A payload that can't be stored is NULL, and `error` says so.
+- **A failure on a `system.error` isn't recorded,** because that could go on for ever.
+- **It holds no credentials.** A token that a server quotes is replaced by `<hidden>`.
+- **A statement that's refused isn't one.** Whoever ran it gets the error.
 
 | view | one row per | adds |
 | --- | --- | --- |
 | `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `origin` and `origin_key`, and `system.targets` has `workers_online` and `backlog` |
 | `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. While it's rebuilding, `position` is that of the rows it's read from |
-| `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap, refresh_error` |
+| `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap, last_skip, skipped_id, skip_reason, refresh_error` |
 | `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, retry_at, status` (`idle`, `leased`, `parked`) |
 
 `position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `retry_at` is when that's tried again, and NULL if the key isn't waiting to. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.
