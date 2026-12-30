@@ -11,7 +11,7 @@ use switchboard_dialect::bind;
 use switchboard_dialect::catalog::{Change, McpServer, Offer};
 
 use crate::Store;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::events::{NewEvent, Writer};
 use crate::projections::replan;
 use crate::statements::{Outcome, define, record};
@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS mcp_listeners (
   cursor text,
   last_append timestamptz,
   last_gap timestamptz,
+  last_skip timestamptz,
+  skipped_id text,
+  skip_reason text,
   status text NOT NULL,
   error text
 );
@@ -72,10 +75,19 @@ pub struct Arrival {
     pub data: Map<String, Value>,
 }
 
+/// An event that couldn't be stored.
+#[derive(Debug, Clone)]
+pub struct Skipped {
+    /// The server's id for it, if it has one.
+    pub id: Option<String>,
+    pub reason: String,
+}
+
 /// What a listener read in one go.
 #[derive(Debug, Clone, Default)]
 pub struct Batch {
-    pub events: Vec<Arrival>,
+    /// An `Err` couldn't be read.
+    pub events: Vec<Result<Arrival, Skipped>>,
     /// Where to resume after `events`. The inner `None` is an event type with no replay.
     pub cursor: Option<Option<String>>,
     /// The server skipped events before these.
@@ -199,8 +211,8 @@ impl Store {
         Ok(listeners.collect())
     }
 
-    /// Appends what `listener` read and moves its cursor, together. Events it already
-    /// appended are skipped. Returns whether the listener is still wanted; if not, nothing
+    /// Appends what `listener` read and moves its cursor, together. It passes over events it
+    /// already appended, and ones that can't be stored, and records the last of those. Returns whether the listener is still wanted; if not, nothing
     /// was stored.
     pub async fn receive(&self, listener: &Listener, batch: Batch) -> Result<bool> {
         let mut client = self.connection().await?;
@@ -220,20 +232,49 @@ impl Store {
         let name = listener.event();
         let version = folded.catalog.event(&name.as_str().into())?.latest();
         let mut appended = false;
+        let mut skipped = None;
         for arrival in batch.events {
+            let arrival = match arrival {
+                Ok(arrival) => arrival,
+                Err(unreadable) => {
+                    skipped = Some(unreadable);
+                    continue;
+                }
+            };
             if writer.existing(&arrival.id).await?.is_some() {
                 continue;
             }
-            let event = NewEvent {
-                event: &name,
-                version: version.number,
-                id: Some(&arrival.id),
-                data: bind::payload(version, arrival.data)?,
-                occurred_at: arrival.occurred_at,
-                in_response_to: &[],
+            let stored = match bind::payload(version, arrival.data) {
+                Ok(data) => {
+                    let event = NewEvent {
+                        event: &name,
+                        version: version.number,
+                        id: Some(&arrival.id),
+                        data,
+                        occurred_at: arrival.occurred_at,
+                        in_response_to: &[],
+                    };
+                    writer.try_append(event).await
+                }
+                Err(problem) => Err(problem.into()),
             };
-            writer.append(event).await?;
-            appended = true;
+            match stored {
+                Ok(_) => appended = true,
+                Err(Error::Rejected(problem)) => {
+                    skipped = Some(Skipped {
+                        id: Some(arrival.id),
+                        reason: problem.message,
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(Skipped { id, reason }) = skipped {
+            let sql = "UPDATE mcp_listeners SET last_skip = clock_timestamp(), skipped_id = $2, \
+                       skip_reason = $3 WHERE event = $1";
+            // Postgres text can't hold NUL, and the reason quotes the event.
+            let reason = reason.replace('\0', "");
+            writer.tx.execute(sql, &[&name, &id, &reason]).await?;
         }
         if appended {
             let sql = "UPDATE mcp_listeners SET last_append = clock_timestamp() WHERE event = $1";

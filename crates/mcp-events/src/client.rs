@@ -75,9 +75,15 @@ pub struct Descriptor {
 #[serde(rename_all = "camelCase")]
 pub struct Occurrence {
     pub event_id: String,
+    #[serde(default)]
     pub timestamp: String,
     #[serde(default)]
     pub data: Map<String, Value>,
+}
+
+/// Where a message leaves its subscription.
+#[derive(Debug, Deserialize)]
+pub struct Position {
     /// Absent, or null when the type has no replay.
     #[serde(default, deserialize_with = "present")]
     pub cursor: Option<Option<String>>,
@@ -86,7 +92,8 @@ pub struct Occurrence {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
-    pub events: Vec<Occurrence>,
+    /// Each is an [`Occurrence`], if it can be read.
+    pub events: Vec<Value>,
     pub cursor: Option<String>,
     #[serde(default)]
     pub truncated: bool,
@@ -108,7 +115,7 @@ pub struct Grant {
 }
 
 /// Tells a null field from an absent one.
-pub fn present<'de, D: serde::Deserializer<'de>>(
+fn present<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<String>>, D::Error> {
     Option::deserialize(deserializer).map(Some)

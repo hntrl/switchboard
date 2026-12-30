@@ -124,6 +124,7 @@ DETACH MCP SERVER pagerduty;
 - Quote names that aren't lower case or have a hyphen: `LISTEN "clock-tick" ("everyNth" = 5)`.
 - `REFRESH` picks up new types and columns. `DETACH` keeps the history.
 - To change what it listens to, detach it and attach it again.
+- An event that can't be stored is skipped: `skipped_id` and `skip_reason` have the last one.
 
 ## Subscribe
 

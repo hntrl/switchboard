@@ -1,6 +1,7 @@
 //! One Switchboard attached to another, over HTTP: the listeners against the read-only
 //! surface.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,7 @@ use serde_json::{Map, Value, json};
 use switchboard_conformance::{fresh_log, serve};
 use switchboard_mcp_events::Listeners;
 use switchboard_server::sql;
-use switchboard_store::Outcome;
+use switchboard_store::{Arrival, Batch, Outcome, Skipped};
 
 async fn log(database: &str) -> Arc<Listeners> {
     fresh_log(database).await.expect("a fresh log")
@@ -129,4 +130,67 @@ async fn a_refresh_adds_versions_and_keeps_its_place() {
     run(&upstream, "INSERT INTO a.b (n) VALUES (4)").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(run(&log, numbers).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_batch_is_stored_without_the_events_that_cant_be() {
+    let upstream = log("swb_skip_upstream").await;
+    run(&upstream, "CREATE EVENT a.b VERSION 1 (n INT)").await;
+    let (url, _server) = serve(upstream, 0, Vec::new()).await;
+    let log = log("swb_skip_log").await;
+    run(
+        &log,
+        &format!("ATTACH MCP SERVER up URL '{url}' LISTEN a.b"),
+    )
+    .await;
+    let listener = log.store().listeners().await.expect("listeners").remove(0);
+
+    let arrival = |id: &str, n: Value| {
+        let data = json!({ "n": n }).as_object().expect("an object").clone();
+        Ok(Arrival {
+            id: id.to_owned(),
+            occurred_at: None,
+            data,
+        })
+    };
+    // An index can't hold an id this long, which only Postgres knows.
+    let hash = |n: u32| {
+        let mut hasher = DefaultHasher::new();
+        n.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    };
+    let long: String = (0..1000).map(hash).collect();
+    let unreadable = Skipped {
+        id: None,
+        reason: "it's malformed".to_owned(),
+    };
+    let batch = Batch {
+        events: vec![
+            arrival("1", json!(1)),
+            Err(unreadable),
+            arrival("2", json!("two")),
+            arrival(&long, json!(3)),
+            arrival("4", json!(4)),
+        ],
+        cursor: Some(Some("c4".to_owned())),
+        gap: false,
+    };
+    let stored = log.store().receive(&listener, batch).await;
+    assert!(stored.expect("stored"));
+    eventually(
+        &log,
+        "SELECT n FROM up.a.b ORDER BY _position",
+        &[json!(1), json!(4)],
+    )
+    .await;
+    let row = run(&log, "SELECT * FROM system.mcp_servers")
+        .await
+        .remove(0);
+    assert_eq!(
+        (&row["cursor"], &row["skipped_id"]),
+        (&json!("c4"), &json!(long))
+    );
+    let reason = row["skip_reason"].as_str().expect("a reason");
+    assert!(reason.starts_with("index row"), "{reason}");
+    assert!(!row["last_skip"].is_null());
 }

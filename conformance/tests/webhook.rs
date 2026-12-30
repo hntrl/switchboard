@@ -174,14 +174,28 @@ async fn deliveries_are_checked_and_stored() {
     assert_eq!(row["cursor"], "c5");
     assert!(!row["last_gap"].is_null());
 
-    // An event that breaks the server's own schema isn't acknowledged, and stops the listener.
+    // An event that breaks the server's own schema is passed over, and so is one with no id.
     let answer = service.deliver(&key, event("e2", json!("two"), "c6")).await;
-    assert_eq!(answer.0, StatusCode::SERVICE_UNAVAILABLE);
-    let row = service.status("stopped").await;
-    assert_eq!(row["cursor"], "c5");
-    let error = row["error"].as_str().expect("an error");
-    assert!(
-        error.starts_with("an event can't be stored: `n` is BIGINT"),
-        "{error}"
+    assert_eq!(answer.0, StatusCode::OK);
+    let row = service.status("listening").await;
+    assert_eq!(
+        (&row["cursor"], &row["skipped_id"]),
+        (&json!("c6"), &json!("e2"))
     );
+    let reason = row["skip_reason"].as_str().expect("a reason");
+    assert!(reason.starts_with("`n` is BIGINT"), "{reason}");
+    let mut nameless = event("", json!(3), "c7");
+    nameless["eventId"].take();
+    assert_eq!(service.deliver(&key, nameless).await.0, StatusCode::OK);
+    let row = service.status("listening").await;
+    assert_eq!(
+        (&row["cursor"], &row["skipped_id"]),
+        (&json!("c7"), &Value::Null)
+    );
+    assert_eq!(
+        service.deliver(&key, event("e3", json!(3), "c8")).await.0,
+        StatusCode::OK
+    );
+    let stored = service.rows("SELECT n FROM up.pr.opened ORDER BY n").await;
+    assert_eq!(json!(stored), json!([{ "n": 1 }, { "n": 3 }]));
 }

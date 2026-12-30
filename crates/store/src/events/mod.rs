@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 const TABLE: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -139,6 +139,20 @@ impl<'a> Writer<'a> {
             position,
             duplicate: false,
         })
+    }
+
+    /// [`Self::append`], undone by itself if Postgres refuses the event, so the transaction
+    /// goes on.
+    pub async fn try_append(&mut self, event: NewEvent<'_>) -> Result<Appended> {
+        self.tx.batch_execute("SAVEPOINT append").await?;
+        let appended = self.append(event).await;
+        let end = match &appended {
+            Ok(_) => "RELEASE SAVEPOINT append",
+            Err(Error::Rejected(_)) => "ROLLBACK TO SAVEPOINT append; RELEASE SAVEPOINT append",
+            Err(_) => return appended,
+        };
+        self.tx.batch_execute(end).await?;
+        appended
     }
 
     /// Commits, and returns the log's last position.
