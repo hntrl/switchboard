@@ -1,0 +1,6 @@
+{
+  "name": "sample-shop",
+  "description": "A small project with bugs in it, for the board's agents to fix",
+  "private": true,
+  "type": "module"
+}

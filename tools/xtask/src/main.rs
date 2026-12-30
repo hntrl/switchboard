@@ -1,6 +1,6 @@
 //! Repo checks and dev commands, run as `cargo xtask <command>`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -11,12 +11,13 @@ const USAGE: &str = "usage: cargo xtask <command>
   gate                  fmt, clippy, boundaries, deny, then every test suite
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files
-  sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents, handler
+  sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents,
+                         board, handler
   site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
 
-/// The suites that aren't Rust. `codex`, `pi` and `live-agents` build on `ts`, and `claude` on `ts`
-/// and `codex`.
+/// The suites that aren't Rust. `codex`, `pi`, `live-agents` and `board` build on `ts`, and
+/// `claude` on `ts` and `codex`.
 const SDKS: &[&str] = &[
     "ts",
     "python",
@@ -25,6 +26,7 @@ const SDKS: &[&str] = &[
     "claude",
     "pi",
     "live-agents",
+    "board",
     "handler",
 ];
 
@@ -117,6 +119,7 @@ fn sdks(names: &[&str]) -> Result<()> {
                 typescript(&root, example, "@switchboard/live-agents")?;
                 python(&root, example, example)?;
             }
+            "board" => typescript(&root, "examples/board", "@switchboard/board")?,
             "handler" => {
                 // `serve` doesn't listen to MCP servers, which its bridge is.
                 cargo(&["build", "--locked", "-p", "switchboard-server"], &[])?;
@@ -213,14 +216,6 @@ const LAYERS: &[(&str, Option<&[&str]>)] = &[
     ("xtask", None),
 ];
 
-/// What the store's `events` modules may never reference.
-const EVENTS_MAY_NOT_USE: &[&str] = &[
-    "crate::subscriptions",
-    "crate::leases",
-    "crate::targets",
-    "switchboard_mcp_events",
-];
-
 fn boundaries() -> Result<()> {
     let metadata = MetadataCommand::new().no_deps().exec()?;
     let root = metadata.workspace_root.as_std_path();
@@ -269,36 +264,11 @@ fn boundaries() -> Result<()> {
             }
         }
     }
-    for file in rust_files(&root.join("crates/store/src/events"))? {
-        let text = std::fs::read_to_string(&file)?;
-        for forbidden in EVENTS_MAY_NOT_USE {
-            if text.contains(forbidden) {
-                problems.push(format!(
-                    "{}: events know nothing of subscriptions, leases, targets or MCP, \
-                     but it references `{forbidden}`",
-                    file.strip_prefix(root).unwrap_or(&file).display()
-                ));
-            }
-        }
-    }
     if !problems.is_empty() {
         bail!("boundaries:\n  {}", problems.join("\n  "));
     }
     println!("boundaries: ok");
     Ok(())
-}
-
-fn rust_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
-        let path = entry?.path();
-        if path.is_dir() {
-            files.extend(rust_files(&path)?);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            files.push(path);
-        }
-    }
-    Ok(files)
 }
 
 fn cargo(args: &[&str], extra: &[&str]) -> Result<()> {

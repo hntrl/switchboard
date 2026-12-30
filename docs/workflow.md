@@ -4,7 +4,7 @@ Status: normative
 
 ## Setup
 
-- Rust: rustup reads rust-toolchain.toml (1.101.0, edition 2024). Nothing to install by hand.
+- Rust: rustup reads rust-toolchain.toml, which follows the stable channel. CI uses the stable its runner comes with, which can be a release behind, so `rust-version` in Cargo.toml has to allow that one.
 - `cargo install --locked cargo-deny`, or use a prebuilt binary.
 - `cargo install cargo-insta`, for reviewing snapshots.
 - [uv](https://docs.astral.sh/uv/), for the Python packages. It installs everything else they need, Python included.
@@ -44,7 +44,7 @@ Statements go through the `run_statement` tool's own path. Each named `connectio
 ## SDKs and workers
 
 ```sh
-cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex`, `claude`, `pi`, `live-agents` or `handler` runs one
+cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex`, `claude`, `pi`, `live-agents`, `board` or `handler` runs one
 ```
 
 Each test gets a server on its own fresh log. The TypeScript SDK's suite also opens a page in Chrome, or in the browser that `CHROME` names, and leaves that out if there's none. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each TypeScript package is checked with oxfmt and oxlint: `pnpm exec oxlint --fix sdks workers examples` and then `pnpm exec oxfmt sdks workers examples` fix what they can, imports included. The LangGraph worker's suite runs against a stand-in for a deployment, and the Codex and Claude ones replay transcripts recorded from the real binaries. After changing one of these workers, run its suite against the real harness, as workers/*/AGENTS.md says. For Codex and Claude, that also records the transcripts again.
@@ -59,17 +59,13 @@ cargo xtask site                              # what the gate runs: format, lint
 
 sites/www publishes docs/spec.md and the pages in docs/guide, docs/reference, docs/workers and docs/cli. A new page is a Markdown file with a `title` and a `description`, plus a line in sites/www/src/lib/navigation.ts. Link to other files by relative path, so links work on GitHub too: the build points them at pages, or at GitHub for files that aren't published. The homepage's examples are listed in sites/www/src/data/examples.ts, which names SQL blocks in docs/ by their title. In a component, `siteUrl` in sites/www/src/lib/links.ts adds the path the site is served under. Each push to main deploys it to https://hntrl.github.io/switchboard/.
 
-A page's `sql` blocks run in order on a fresh log, with the workers' target types already there. A fence can have a title (`sql title="…"`), and `sql error` marks a statement that must not parse.
+Every `sql` block in docs/spec.md, skills/switchboard/SKILL.md and the site's pages must parse, which the dialect's drift test checks. A page's `sql` blocks run in order on a fresh log, with the workers' target types already there. A fence can have a title (`sql title="…"`), and `sql error` marks a statement that must not parse.
 
 `swb docs` bundles the same pages, and skills/switchboard/SKILL.md ends with a list of them. After adding, renaming or removing a page, write that list again:
 
 ```sh
 UPDATE_SKILL=1 cargo test -p switchboard-cli
 ```
-
-## Drift ratchet
-
-The drift test parses every `sql` code block in docs/spec.md, skills/switchboard/SKILL.md and the site's pages with the dialect. Blocks of the spec and the skill that it can't parse yet are listed in crates/dialect/tests/drift.pending, one per line as `<file>#<n> | <first line of the block>`. The test fails on a non-pending block that fails, a pending block that now parses, or a stale entry. Landing a statement means deleting its entries.
 
 ## Finish gate
 
@@ -81,13 +77,13 @@ In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo 
 
 ## Randomized suites
 
-**Differential.** Generated logs and queries run on the store and on the reference interpreter (reference/), which must agree. A failure prints the statements and `SWITCHBOARD_SEED=<n>`; replay it with `cargo xtask repro <n>`. After changing the compiler, the store or the binder, run more than the gate does:
+**Differential.** Generated logs and queries run on the store and on the reference interpreter (reference/), which must agree. The gate runs the same 20 seeds each time, and `SWITCHBOARD_CASES=<n>` runs that many new ones instead. A failure prints the statements and `SWITCHBOARD_SEED=<n>`; replay it with `cargo xtask repro <n>`. After changing the compiler, the store or the binder, run new ones:
 
 ```sh
 SWITCHBOARD_CASES=500 cargo test -p switchboard-conformance --test differential -- --nocapture
 ```
 
-**Lease faults.** Workers that die, stall, and ack late consume a subscription while the server crashes and leases run out. The checker then reads the log and what was delivered: each key in order, one holder at a time, nothing lost. It takes the same variables, and `cargo xtask repro` replays it. Run more cases after changing leases or the worker protocol:
+**Lease faults.** Workers that die, stall, and ack late consume a subscription while the server crashes and leases run out. The checker then reads the log and what was delivered: each key in order, one holder at a time, nothing lost. The gate runs three fixed seeds, which fix the faults but not how the tasks interleave. It takes the same variables, and `cargo xtask repro` replays it. Run new seeds after changing leases or the worker protocol:
 
 ```sh
 SWITCHBOARD_CASES=30 cargo test -p switchboard-conformance --test leases -- --nocapture
