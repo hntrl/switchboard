@@ -12,7 +12,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use ring::hmac;
 use serde_json::{Map, Value, json};
-use switchboard_conformance::{DATABASE_URL, fresh_store};
+use switchboard_conformance::fresh_store;
 use switchboard_mcp_events::{Config, Listeners};
 use switchboard_server::sql;
 use switchboard_store::Outcome;
@@ -116,14 +116,18 @@ async fn deliveries_are_checked_and_stored() {
     let address = socket.local_addr().expect("an address");
     tokio::spawn(axum::serve(socket, app).into_future());
 
-    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
-    let store = fresh_store(&url, "swb_webhook").await.expect("a fresh log");
+    let store = fresh_store("swb_webhook").await.expect("a fresh log");
     let config = Config {
         public_url: Some("https://switchboard.example/".to_owned()),
         ..Config::default()
     };
     let log = Arc::new(Listeners::new(Arc::new(store), config));
-    let router = switchboard_server::router(log.clone(), Vec::new(), CancellationToken::new());
+    let router = switchboard_server::router(
+        log.clone(),
+        Vec::new(),
+        Vec::new(),
+        CancellationToken::new(),
+    );
     let service = Service { log, router };
     service
         .rows(&format!("ATTACH MCP SERVER up URL 'http://{address}/mcp'"))

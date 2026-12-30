@@ -63,5 +63,66 @@ SELECT repo, number FROM github.* GROUP BY repo
 statement error function
 SELECT pg_sleep(1) AS s FROM log
 
+statement error isn't supported
+SELECT now() AS t FROM log
+
+statement error isn't supported
+SELECT _id FROM log WHERE _position IN (SELECT 1)
+
+statement error isn't supported
+SELECT count(*) OVER () AS n FROM log
+
 statement error there's no statement
 ;
+
+# A comma is a union, whatever's in WHERE.
+statement error JOIN github.check.failed AS f ON o.repo = f.repo
+SELECT o.repo FROM github.issue.opened o, github.check.failed f WHERE o.repo = f.repo
+
+query TI
+SELECT e.repo, _position FROM github.issue.opened, github.check.failed AS e WHERE e.repo = 'a'
+----
+a 3
+a 5
+
+# DISTINCT keeps each row where it first came.
+query T
+SELECT DISTINCT repo FROM github.*
+----
+a
+b
+
+query I
+SELECT DISTINCT number FROM github.* ORDER BY number DESC LIMIT 1 OFFSET 1
+----
+1
+
+query I
+SELECT _position FROM github.* OFFSET 2
+----
+5
+
+query I
+SELECT _position FROM github.* OFFSET 9
+----
+
+query I
+SELECT DISTINCT count(*) AS n FROM github.* GROUP BY _event ORDER BY n
+----
+1
+2
+
+query TI
+SELECT repo, count(*) AS n FROM github.* GROUP BY repo HAVING count(*) > 1
+----
+a 2
+
+query I
+SELECT count(*) AS n FROM github.* HAVING count(*) > 5
+----
+
+statement error only what's selected
+SELECT DISTINCT repo FROM github.* ORDER BY _position
+
+statement error can't compare
+SELECT DISTINCT data FROM github.*

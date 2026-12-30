@@ -41,8 +41,7 @@ export async function model(t: TestContext, turns: Turn[]): Promise<string> {
     // It asks again by itself when it's refused.
     const isNew = !isDeepStrictEqual(turns.at(-1)?.prompts, prompts);
     if (isAgent && !answered && isNew) turns.push({ prompts });
-    const next = isAgent && !answered ? act(prompts) : "end";
-    if (next === "hang") return;
+    const next = isAgent && !answered ? await act(prompts) : "end";
     if (next === "fail") {
       const error = { type: "invalid_request_error", message: "the model refused" };
       response.writeHead(400, { "content-type": "application/json" });

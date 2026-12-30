@@ -173,6 +173,8 @@ fn to_json(lease: Lease) -> Value {
         "lease": lease.id,
         "token": lease.token,
         "key": lease.key,
+        "origin": lease.origin,
+        "options": lease.options,
         "attempt": lease.attempt,
         "leased_until": lease.leased_until.to_string(),
         "positions": lease.positions,

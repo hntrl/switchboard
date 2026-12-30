@@ -1,15 +1,14 @@
 //! Every task can be done, and doing nothing useful doesn't pass.
 
-use switchboard_evals::{TASKS, answer, database_url, grade};
+use switchboard_evals::{TASKS, answer, grade};
 
 #[tokio::test]
 async fn solutions_pass_and_nothing_else_does() {
-    let url = database_url().expect("a database");
     for task in TASKS {
-        if let Err(problem) = grade(&url, task, task.solution).await {
+        if let Err(problem) = grade(task, task.solution).await {
             panic!("{}: {problem}", task.name);
         }
-        let idle = grade(&url, task, "SELECT _position FROM log LIMIT 0").await;
+        let idle = grade(task, "SELECT _position FROM log LIMIT 0").await;
         assert!(idle.is_err(), "{} passes without doing it", task.name);
     }
 }

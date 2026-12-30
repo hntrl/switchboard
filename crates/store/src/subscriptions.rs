@@ -3,27 +3,40 @@
 //! Each subscription reads the log once, in order, and queues the events that match under
 //! their key. Whoever does so holds its `subscriptions` row. To avoid deadlocks, a
 //! transaction takes the writer's lock first, then that row, then rows of keys.
+//!
+//! An event that the query fails on is skipped, and recorded in the same transaction. That
+//! takes the writer's lock, so whoever meets one without it starts over with it.
+
+use std::collections::HashMap;
 
 use deadpool_postgres::{ClientWrapper, Transaction};
+use serde_json::{Value, json};
 use switchboard_compiler as compiler;
 use switchboard_dialect::ast::{self, Source, Statement};
-use switchboard_dialect::bound::View;
+use switchboard_dialect::bound::{self, View};
 use switchboard_dialect::catalog::{Change, Subscription};
 use switchboard_dialect::{Diagnostic, event_name};
 
-use crate::Store;
 use crate::catalog::{self, Cache};
 use crate::error::{Error, Result};
 use crate::events::{NewEvent, Writer};
 use crate::statements::Outcome;
+use crate::{LAYER, Store};
+
+/// What's appended when a subscription's query fails on an event.
+const FAILED: &str = "system.query.failed";
+
+/// How many events are read in one transaction once the query has failed on one of them.
+const BATCH: i64 = 100;
 
 /// `subscriptions.position` is the last event that was read. A key's `next` is the first of
-/// its `subscription_events`, and its `position` is the last event it got past.
+/// its `subscription_events`, and its `position` is the last event it got past. After a failed
+/// attempt it isn't leased before `retry_at`. `runs` has the
+/// deliveries that were acked and are still going.
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS subscriptions (
   name text PRIMARY KEY,
-  position bigint NOT NULL,
-  error text
+  position bigint NOT NULL
 );
 CREATE TABLE IF NOT EXISTS subscription_keys (
   subscription text NOT NULL,
@@ -32,10 +45,12 @@ CREATE TABLE IF NOT EXISTS subscription_keys (
   next bigint,
   last_event timestamptz NOT NULL,
   attempts int NOT NULL DEFAULT 0,
+  retry_at timestamptz,
   parked boolean NOT NULL DEFAULT FALSE,
   error text,
   lease text UNIQUE,
   token text UNIQUE,
+  options jsonb,
   leased_by text,
   leased_until timestamptz,
   leased_through bigint,
@@ -48,6 +63,17 @@ CREATE TABLE IF NOT EXISTS subscription_events (
   key text NOT NULL,
   position bigint NOT NULL,
   PRIMARY KEY (subscription, key, position)
+);
+CREATE TABLE IF NOT EXISTS runs (
+  lease text PRIMARY KEY,
+  token text NOT NULL UNIQUE,
+  worker text NOT NULL,
+  target text NOT NULL,
+  subscription text NOT NULL,
+  key text NOT NULL,
+  options jsonb NOT NULL,
+  events text[] NOT NULL,
+  ends_at timestamptz NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workers (
   target text NOT NULL,
@@ -84,7 +110,7 @@ impl Store {
         let altered = match (&change, current) {
             (Change::Subscribed(new), Ok(old)) if new.query != old.query => {
                 // Events up to here are the old query's to match.
-                self.route(&writer.tx, &old.name).await?;
+                self.route_all(&mut writer, &old.name).await?;
                 Some(new)
             }
             _ => None,
@@ -108,12 +134,7 @@ impl Store {
             .await?;
         match (&change, altered) {
             (Change::Subscribed(new), Some(_)) => {
-                requeue(
-                    &writer.tx,
-                    &compiler::reroute(&new.bind(&folded.catalog)?),
-                    &name,
-                )
-                .await?;
+                requeue(&mut writer, &new.bind(&folded.catalog)?, &name).await?;
             }
             (Change::Subscribed(new), None) => {
                 let from = new.from_position.map(|n| n.saturating_sub(1).cast_signed());
@@ -154,12 +175,13 @@ impl Store {
             _ => unreachable!("Store::execute sends only these"),
         };
         let mut client = self.connection().await?;
-        let tx = client.transaction().await?;
+        let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
         let name = &subscription.value;
         let printed = event_name(name);
-        let folded = self.catalog.current(&tx).await?;
+        let folded = self.catalog.current(&writer.tx).await?;
         folded.catalog.subscription(subscription)?;
-        let problem = self.route(&tx, name).await?;
+        self.route_all(&mut writer, name).await?;
+        let tx = &writer.tx;
         let refused = |message: String| Error::Rejected(Diagnostic::new(message, None));
         let row = tx
             .query_opt(
@@ -169,15 +191,10 @@ impl Store {
             )
             .await?;
         let Some(row) = row else {
-            return Err(problem.map_or_else(
-                || {
-                    Error::Rejected(
-                        Diagnostic::new(format!("`{printed}` has no key '{key}'"), None).hint(
-                            format!("SELECT key FROM system.keys WHERE subscription = '{name}'"),
-                        ),
-                    )
-                },
-                Error::rejected,
+            return Err(Error::Rejected(
+                Diagnostic::new(format!("`{printed}` has no key '{key}'"), None).hint(format!(
+                    "SELECT key FROM system.keys WHERE subscription = '{name}'"
+                )),
             ));
         };
         let (parked, leased): (bool, bool) = (row.get(0), row.get(1));
@@ -201,8 +218,8 @@ impl Store {
         }
         let next = tx
             .query_one(
-                "UPDATE subscription_keys SET parked = FALSE, attempts = 0, error = NULL, \
-                 position = CASE WHEN next = $3 THEN next ELSE position END, \
+                "UPDATE subscription_keys SET parked = FALSE, attempts = 0, retry_at = NULL, \
+                 error = NULL, position = CASE WHEN next = $3 THEN next ELSE position END, \
                  next = (SELECT min(position) FROM subscription_events \
                  WHERE subscription = $1 AND key = $2) \
                  WHERE subscription = $1 AND key = $2 RETURNING next",
@@ -210,7 +227,7 @@ impl Store {
             )
             .await?
             .get(0);
-        tx.commit().await?;
+        self.commit(writer).await?;
         // A parked key that's free again is work for whoever is waiting.
         self.wake();
         Ok(Outcome::Key {
@@ -234,43 +251,164 @@ impl Store {
         let mut client = self.connection().await?;
         for subscription in catalog.subscriptions() {
             let tx = client.transaction().await?;
-            self.route(&tx, &subscription.name).await?;
+            let is_read = self.route(&tx, &subscription.name).await?;
             tx.commit().await?;
+            if !is_read {
+                self.route_past(&mut client, &subscription.name).await?;
+            }
         }
         Ok(())
     }
 
     /// Queues the events that the subscription `name` hasn't read yet, and holds its row until
-    /// `tx` ends. An event its query fails on stops it there; the reason comes back, and it's
-    /// kept for `system.subscriptions`.
-    pub(crate) async fn route(&self, tx: &Transaction<'_>, name: &str) -> Result<Option<String>> {
-        let sql = "SELECT position FROM subscriptions WHERE name = $1 FOR UPDATE";
-        let Some(row) = tx.query_opt(sql, &[&name]).await? else {
+    /// `tx` ends. False if its query fails on one of them, and then nothing is queued:
+    /// [`Self::route_past`] gets past it.
+    pub(crate) async fn route(&self, tx: &Transaction<'_>, name: &str) -> Result<bool> {
+        let Some(read) = hold(tx, name).await? else {
             // Dropped just now.
-            return Ok(None);
+            return Ok(true);
         };
-        let read: i64 = row.get(0);
         let sql = "SELECT coalesce(max(position), 0) FROM events";
         let head: i64 = tx.query_one(sql, &[]).await?.get(0);
         if head <= read {
-            return Ok(None);
+            return Ok(true);
         }
-        let subscription = subscription(&self.catalog, tx, name).await?;
-        let folded = self.catalog.current(tx).await?;
-        let sql = compiler::route(&subscription.bind(&folded.catalog)?);
-        let problem = attempt(tx, &[sql], &[&name, &read, &head]).await?;
-        match &problem {
-            None => {
-                let sql = "UPDATE subscriptions SET position = $2, error = NULL WHERE name = $1";
-                tx.execute(sql, &[&name, &head]).await?;
-            }
-            Some(_) => {
-                let sql = "UPDATE subscriptions SET error = $2 WHERE name = $1";
-                tx.execute(sql, &[&name, &problem]).await?;
-            }
+        let query = self.query(tx, name).await?;
+        let sql = compiler::route(&query);
+        if attempt(tx, &[sql], &[&name, &read, &head]).await?.is_some() {
+            return Ok(false);
         }
-        Ok(problem)
+        has_read(tx, name, head).await?;
+        Ok(true)
     }
+
+    /// [`Self::route`], skipping the events that the query fails on, in as many transactions as
+    /// that takes.
+    pub(crate) async fn route_past(&self, client: &mut ClientWrapper, name: &str) -> Result<()> {
+        loop {
+            let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
+            let has_more = self.route_batch(&mut writer, name).await?;
+            self.commit(writer).await?;
+            if !has_more {
+                return Ok(());
+            }
+        }
+    }
+
+    /// [`Self::route_past`], in the transaction of `writer`.
+    pub(crate) async fn route_all(&self, writer: &mut Writer<'_>, name: &str) -> Result<()> {
+        if !self.route(&writer.tx, name).await? {
+            while self.route_batch(writer, name).await? {}
+        }
+        Ok(())
+    }
+
+    /// Queues up to a batch of events, skips the ones that the query fails on, and says whether
+    /// there are more to read.
+    async fn route_batch(&self, writer: &mut Writer<'_>, name: &str) -> Result<bool> {
+        let Some(read) = hold(&writer.tx, name).await? else {
+            return Ok(false);
+        };
+        let to = writer.head().min(read + BATCH);
+        if to <= read {
+            return Ok(false);
+        }
+        let query = self.query(&writer.tx, name).await?;
+        let sql = compiler::route(&query);
+        for (position, error) in run_past(&writer.tx, &query, sql, name, (read, to)).await? {
+            record_failure(writer, name, None, position, &error).await?;
+        }
+        has_read(&writer.tx, name, to).await?;
+        // Including what was just recorded.
+        Ok(to < writer.head())
+    }
+
+    /// The query of the subscription `name`, as it is now.
+    async fn query(&self, tx: &Transaction<'_>, name: &str) -> Result<bound::Subscription> {
+        let subscription = subscription(&self.catalog, tx, name).await?;
+        Ok(subscription.bind(&self.catalog.current(tx).await?.catalog)?)
+    }
+}
+
+/// Holds the row of the subscription `name` until `tx` ends, and returns the last position it
+/// read. `None` if it's gone.
+async fn hold(tx: &Transaction<'_>, name: &str) -> Result<Option<i64>> {
+    let sql = "SELECT position FROM subscriptions WHERE name = $1 FOR UPDATE";
+    Ok(tx.query_opt(sql, &[&name]).await?.map(|row| row.get(0)))
+}
+
+async fn has_read(tx: &Transaction<'_>, name: &str, position: i64) -> Result<()> {
+    let sql = "UPDATE subscriptions SET position = $2 WHERE name = $1";
+    tx.execute(sql, &[&name, &position]).await?;
+    Ok(())
+}
+
+/// Runs `sql`, which queues events for the subscription `name`, on the ones after `range.0` up
+/// to `range.1`, except those it fails on. Returns their positions, in order, each with why.
+async fn run_past(
+    tx: &Transaction<'_>,
+    query: &bound::Subscription,
+    sql: String,
+    name: &str,
+    range: (i64, i64),
+) -> Result<Vec<(i64, String)>> {
+    let statement = [sql];
+    let mut failures = Vec::new();
+    let mut ranges = vec![range];
+    while let Some((after, to)) = ranges.pop() {
+        let problem = attempt(tx, &statement, &[&name, &after, &to]).await?;
+        let Some(problem) = problem else { continue };
+        if to - after > 1 {
+            let middle = after + (to - after) / 2;
+            ranges.extend([(middle, to), (after, middle)]);
+            continue;
+        }
+        // One such as `1 / 0` fails without reading anything.
+        let sql = compiler::reads_event(query);
+        if tx.query_opt(&sql, &[&to]).await?.is_some() {
+            failures.push((to, problem));
+        }
+    }
+    Ok(failures)
+}
+
+/// Records that the query of the subscription `name` fails on the event at `position`, which
+/// is skipped.
+pub(crate) async fn record_failure(
+    writer: &mut Writer<'_>,
+    name: &str,
+    key: Option<&str>,
+    position: i64,
+    error: &str,
+) -> Result<()> {
+    let sql = "SELECT event FROM events WHERE position = $1";
+    let event: String = writer.tx.query_one(sql, &[&position]).await?.get(0);
+    // A query over these can fail on this one too, and would never get to the end.
+    if event == FAILED {
+        return Ok(());
+    }
+    let data = json!({
+        "subscription": name,
+        "position": position,
+        "event": event,
+        "error": error,
+    });
+    let Value::Object(mut data) = data else {
+        unreachable!("built as an object above");
+    };
+    if let Some(key) = key {
+        data.insert("key".to_owned(), key.into());
+    }
+    let event = NewEvent {
+        event: FAILED,
+        version: 1,
+        id: None,
+        data,
+        occurred_at: None,
+        in_response_to: &[],
+    };
+    writer.append_as(LAYER, event).await?;
+    Ok(())
 }
 
 pub(crate) async fn subscription(
@@ -294,7 +432,8 @@ pub(crate) async fn attempt(
         match tx.execute(&prepared, params).await.map_err(Error::from) {
             Ok(_) => {}
             Err(Error::Rejected(problem)) => {
-                tx.batch_execute("ROLLBACK TO SAVEPOINT attempt").await?;
+                tx.batch_execute("ROLLBACK TO SAVEPOINT attempt; RELEASE SAVEPOINT attempt")
+                    .await?;
                 return Ok(Some(problem.message));
             }
             Err(error) => return Err(error),
@@ -304,8 +443,10 @@ pub(crate) async fn attempt(
     Ok(None)
 }
 
-/// Matches again, by a new query, the events that keys haven't got past.
-async fn requeue(tx: &Transaction<'_>, reroute: &str, name: &str) -> Result<()> {
+/// Matches again, by a new `query`, the events that keys haven't got past. The ones it fails on
+/// are skipped.
+async fn requeue(writer: &mut Writer<'_>, query: &bound::Subscription, name: &str) -> Result<()> {
+    let tx = &writer.tx;
     let sql = "SELECT next FROM subscription_keys WHERE subscription = $1 FOR UPDATE";
     let keys = tx.query(sql, &[&name]).await?;
     let first = keys
@@ -315,15 +456,19 @@ async fn requeue(tx: &Transaction<'_>, reroute: &str, name: &str) -> Result<()> 
     let Some(first) = first else {
         return Ok(());
     };
-    let sql = "DELETE FROM subscription_events WHERE subscription = $1";
-    tx.execute(sql, &[&name]).await?;
+    let sql = "DELETE FROM subscription_events WHERE subscription = $1 RETURNING position, key";
+    let waiting = tx.query(sql, &[&name]).await?;
+    let waiting: HashMap<i64, String> =
+        waiting.iter().map(|row| (row.get(0), row.get(1))).collect();
     let sql = "SELECT position FROM subscriptions WHERE name = $1";
     let read: i64 = tx.query_one(sql, &[&name]).await?.get(0);
-    tx.execute(reroute, &[&name, &(first - 1), &read]).await?;
+    let sql = compiler::reroute(query);
+    let failures = run_past(tx, query, sql, name, (first - 1, read)).await?;
     // A key that no longer stops at the same event starts over.
     tx.execute(
         "UPDATE subscription_keys AS held \
-         SET next = first.position, attempts = 0, parked = FALSE, error = NULL \
+         SET next = first.position, attempts = 0, retry_at = NULL, parked = FALSE, \
+         error = NULL \
          FROM (SELECT key, (SELECT min(position) FROM subscription_events AS waiting \
          WHERE waiting.subscription = $1 AND waiting.key = keys.key) AS position \
          FROM subscription_keys AS keys WHERE subscription = $1) AS first \
@@ -332,5 +477,11 @@ async fn requeue(tx: &Transaction<'_>, reroute: &str, name: &str) -> Result<()> 
         &[&name],
     )
     .await?;
+    for (position, error) in failures {
+        // Any other was done with before.
+        if let Some(key) = waiting.get(&position) {
+            record_failure(writer, name, Some(key), position, &error).await?;
+        }
+    }
     Ok(())
 }

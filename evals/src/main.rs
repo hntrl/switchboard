@@ -5,7 +5,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
-use switchboard_evals::{TASKS, answer, database_url, grade, prompt};
+use switchboard_evals::{TASKS, answer, grade, prompt};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -13,12 +13,11 @@ async fn main() -> Result<()> {
     let Some((program, args)) = command.split_first() else {
         bail!("usage: cargo run -p switchboard-evals -- <command that reads a prompt on stdin>");
     };
-    let url = database_url()?;
     let mut passed = 0;
     for task in TASKS {
         let reply = ask(program, args, &prompt(task))?;
         let sql = answer(&reply);
-        match grade(&url, task, sql).await {
+        match grade(task, sql).await {
             Ok(()) => {
                 passed += 1;
                 println!("pass {}", task.name);

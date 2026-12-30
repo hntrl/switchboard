@@ -5,7 +5,7 @@ mod generate;
 
 use generate::Generator;
 use serde_json::{Map, Value};
-use switchboard_conformance::{DATABASE_URL, fresh_store};
+use switchboard_conformance::fresh_store;
 use switchboard_dialect::ast::{DeliverTo, Run, Statement};
 use switchboard_dialect::parse;
 use switchboard_reference::{self as reference, GENERATED, Log, json_equal};
@@ -18,7 +18,6 @@ const STATEMENTS: usize = 80;
 
 #[tokio::test]
 async fn the_store_agrees_with_the_reference() {
-    let url = std::env::var(DATABASE_URL).expect("SWITCHBOARD_DATABASE_URL: cargo xtask db");
     let number = |name| {
         std::env::var(name)
             .ok()
@@ -33,7 +32,7 @@ async fn the_store_agrees_with_the_reference() {
     };
     let mut tally = Tally::default();
     for seed in seeds {
-        let store = fresh_store(&url, "swb_differential").await.expect("a log");
+        let store = fresh_store("swb_differential").await.expect("a log");
         if let Err(problem) = case(&store, seed, &mut tally).await {
             panic!("{SEED}={seed}\n{problem}");
         }
@@ -71,6 +70,7 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
             *run = Some(Run {
                 subscription: "s0".to_owned(),
                 key: "a".to_owned(),
+                options: Map::new(),
             });
         }
         let expected = log.execute(caller, &statement[0]);

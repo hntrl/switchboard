@@ -18,7 +18,7 @@ Nothing runs unless all of the text parses. After that, each statement takes eff
 | header | what it does |
 | --- | --- |
 | `Switchboard-Caller` | the name recorded in `_appended_by`. It's `anonymous` without one. It's a name, not a credential |
-| `Switchboard-Token` | a lease's token, which a worker mounts for the run it starts. Inserts then name the delivered events in `_in_response_to`, `_appended_by` is the run's target, and `DELIVER TO CURRENT` works. Once the lease has ended, the call is refused |
+| `Switchboard-Token` | a lease's token, which a worker mounts for the run it starts. Inserts then name the delivered events in `_in_response_to`, `_appended_by` is the run's target, and `DELIVER TO CURRENT` works. Once the run has ended, the call is refused |
 
 The server answers only when the request's `Host` is loopback or one it was started with (`--allow-host`).
 

@@ -82,6 +82,16 @@ impl Scope {
         if let Some(qualifier) = qualifier
             && !self.columns.iter().any(is_from)
         {
+            if qualifier.value.contains('.') {
+                return Err(Diagnostic::new(
+                    format!(
+                        "`{}.{name}` has too many parts for a column",
+                        qualifier.value
+                    ),
+                    qualifier.at,
+                )
+                .hint("write the column alone, or `alias.column`"));
+            }
             return Err(Diagnostic::new(
                 format!("`{qualifier}` isn't an alias here"),
                 qualifier.at,
@@ -127,7 +137,7 @@ impl Scope {
                     format!("the aggregate `{}()` can't go here", name.value),
                     at,
                 )
-                .hint("aggregates go in SELECT and ORDER BY, and not inside each other"));
+                .hint("aggregates go in SELECT, HAVING and ORDER BY, and not inside each other"));
             }
             ast::ExprKind::Aggregate { name, .. } => return Err(no_function(&name.value, at)),
             ast::ExprKind::Column { qualifier, name } => self.column(qualifier.as_ref(), name)?,
@@ -168,6 +178,48 @@ impl Scope {
                     ExprKind::In {
                         expr,
                         list: items,
+                        negated: *negated,
+                    },
+                    Type::Boolean,
+                )
+            }
+            ast::ExprKind::Between {
+                expr,
+                low,
+                high,
+                negated,
+            } => {
+                let low = self.binary(BinaryOp::GtEq, expr, low, at)?;
+                let high = self.binary(BinaryOp::LtEq, expr, high, at)?;
+                let (op, left, right) = (BinaryOp::And, low, high);
+                let within = Expr::new(ExprKind::Binary { op, left, right }, Type::Boolean);
+                match negated {
+                    true => Expr::new(ExprKind::Not(within), Type::Boolean),
+                    false => within,
+                }
+            }
+            ast::ExprKind::Like {
+                expr,
+                pattern,
+                ignores_case,
+                negated,
+            } => {
+                let of = coerce(self.expr(expr)?, Type::Text, expr.at)?;
+                let bound = coerce(self.expr(pattern)?, Type::Text, pattern.at)?;
+                if let ExprKind::Const(Const::Text(text)) = &*bound.kind
+                    && text.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
+                {
+                    return Err(Diagnostic::new(
+                        "a pattern can't end with a backslash: it escapes what comes next",
+                        pattern.at,
+                    )
+                    .hint("write `\\\\` to match a backslash"));
+                }
+                Expr::new(
+                    ExprKind::Like {
+                        expr: of,
+                        pattern: bound,
+                        ignores_case: *ignores_case,
                         negated: *negated,
                     },
                     Type::Boolean,
@@ -218,19 +270,37 @@ impl Scope {
                     Type::Jsonb,
                 )
             }
-            ast::ExprKind::Call {
-                function: Function::Coalesce,
-                args,
-            } => {
-                let args = args
-                    .iter()
-                    .map(|arg| Ok((self.expr(arg)?, arg.at)))
-                    .collect::<Result<_>>()?;
+            ast::ExprKind::Call { function, args } => self.call(*function, args, at)?,
+        })
+    }
+
+    fn call(&self, function: Function, args: &[ast::Expr], at: Option<Location>) -> Result<Expr> {
+        let args = args.iter().map(|arg| Ok((self.expr(arg)?, arg.at)));
+        let args = args.collect::<Result<Vec<_>>>()?;
+        let of = |args: Vec<(Expr, _)>, types: &[Type]| -> Result<Vec<Expr>> {
+            let args = args.into_iter().zip(types);
+            args.map(|((arg, at), ty)| coerce(arg, *ty, at)).collect()
+        };
+        use Type::{Double, Int, Text};
+        let (args, ty) = match function {
+            Function::Coalesce | Function::Nullif | Function::Greatest | Function::Least => {
                 let args = unify(args)?;
                 let ty = args[0].ty;
-                Expr::new(ExprKind::Coalesce(args), ty)
+                match function {
+                    Function::Coalesce => {}
+                    Function::Nullif => comparable(ty, BinaryOp::Eq, at)?,
+                    _ => comparable(ty, BinaryOp::Gt, at)?,
+                }
+                (args, ty)
             }
-        })
+            // As in Postgres, a whole number becomes a double here too.
+            Function::Round => (of(args, &[Double])?, Double),
+            Function::Lower | Function::Upper | Function::Trim => (of(args, &[Text])?, Text),
+            Function::Length => (of(args, &[Text])?, Int),
+            Function::Substring => (of(args, &[Text, Int, Int])?, Text),
+            Function::JsonbSet | Function::ToJsonb => unreachable!("bound in expr()"),
+        };
+        Ok(Expr::new(ExprKind::Call { function, args }, ty))
     }
 
     fn binary(
@@ -268,6 +338,19 @@ impl Scope {
                 }
                 let ty = left.ty;
                 new(left, right, ty)
+            }
+            Concat => {
+                let sides = [(self.expr(left)?, left.at), (self.expr(right)?, right.at)];
+                if sides.iter().all(|(side, _)| side.ty != Type::Text) {
+                    let got = format!("`||` joins text, got {}", sides[0].0.ty);
+                    return Err(Diagnostic::new(got, at));
+                }
+                // As in Postgres, a number or a boolean beside text is written out.
+                let [left, right] = sides.map(|(side, at)| match side.ty {
+                    Type::Int | Type::BigInt | Type::Boolean => cast(side, Type::Text, at),
+                    _ => coerce(side, Type::Text, at),
+                });
+                new(left?, right?, Type::Text)
             }
             JsonGet | JsonGetText => {
                 let value = self.expr(left)?;
@@ -539,12 +622,13 @@ pub fn select(catalog: &Catalog, select: &ast::Select) -> Result<Select> {
     Ok(bound)
 }
 
-/// Binds a subscription's query, with the columns of its key. As in ORDER BY, a name is an
-/// output first, then a column.
+/// Binds a subscription's query, with the columns of its key and of its options. As in ORDER BY,
+/// a name is an output first, then a column.
 pub fn subscription(
     catalog: &Catalog,
     query: &ast::Select,
     partition_by: &[ast::Name],
+    options: &[(&ast::OptionDef, ast::Name)],
 ) -> Result<Subscription> {
     let (query, scope) = scoped(catalog, query)?;
     let what = match &query.relation {
@@ -561,11 +645,12 @@ pub fn subscription(
             None,
         ));
     }
+    let column = |name: &ast::Name| match query.outputs.iter().find(|o| o.name == name.value) {
+        Some(output) => Ok(output.expr.clone()),
+        None => scope.column(None, name),
+    };
     let key = partition_by.iter().map(|name| {
-        let expr = match query.outputs.iter().find(|o| o.name == name.value) {
-            Some(output) => output.expr.clone(),
-            None => scope.column(None, name)?,
-        };
+        let expr = column(name)?;
         if !expr.ty.is_ordered() {
             return Err(Diagnostic::new(
                 format!("PARTITION BY can't use `{name}`: it's {}", expr.ty),
@@ -575,7 +660,18 @@ pub fn subscription(
         Ok(expr)
     });
     let key = key.collect::<Result<_>>()?;
-    Ok(Subscription { query, key })
+    let options = options.iter().map(|(def, name)| {
+        let expr = column(name)?;
+        let problem = format!("`{}` is {}, and `{name}` is {}", def.name, def.ty, expr.ty);
+        let expr = coerce(expr, def.ty, name.at).map_err(|_| Diagnostic::new(problem, name.at))?;
+        Ok((def.name.value.clone(), expr))
+    });
+    let options = options.collect::<Result<_>>()?;
+    Ok(Subscription {
+        query,
+        key,
+        options,
+    })
 }
 
 /// Binds a projection's query, without an order.
@@ -669,15 +765,19 @@ fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
     let folds = |item: &SelectItem| matches!(item, SelectItem::Expr { expr, .. } if !expr.aggregates().is_empty());
     let is_grouped = !select.group_by.is_empty()
         || select.session.is_some()
+        || select.having.is_some()
         || select.items.iter().any(folds)
         || ordered.clone().any(|expr| !expr.aggregates().is_empty());
+    if let Relation::View { view, .. } = &relation
+        && (is_grouped || select.distinct)
+    {
+        let problem = match is_grouped {
+            true => format!("`{}` can't be grouped", view.name()),
+            false => format!("`{}` can't be read with DISTINCT", view.name()),
+        };
+        return Err(Diagnostic::new(problem, None));
+    }
     if is_grouped {
-        if let Relation::View { view, .. } = &relation {
-            return Err(Diagnostic::new(
-                format!("`{}` can't be grouped", view.name()),
-                None,
-            ));
-        }
         if select.session.is_some() && !relation.is_events() {
             return Err(Diagnostic::new(
                 "WINDOW SESSION goes by when events happened, so it reads events",
@@ -698,7 +798,9 @@ fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
             })),
         };
     }
-    let outputs = outputs(&scope, &select.items)?;
+    let mut outputs = outputs(&scope, &select.items)?;
+    let having = select.having.as_ref();
+    let having = having.map(|having| scope.condition(having)).transpose()?;
     let mut order_by = select
         .order_by
         .iter()
@@ -711,7 +813,10 @@ fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
                 ));
             }
             Ok(OrderBy {
-                expr,
+                expr: match select.distinct {
+                    true => distinct_key(&outputs, &expr, order.expr.at)?,
+                    false => expr,
+                },
                 descending: order.descending,
                 nulls_first: order.nulls_first.unwrap_or(order.descending),
             })
@@ -725,6 +830,10 @@ fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
             aggregates: group.aggregates.take(),
             session: select.session,
         }));
+        filter = having;
+    }
+    if select.distinct {
+        (relation, outputs) = distinct(relation, filter.take(), outputs)?;
     }
     let key = relation.key().into_iter();
     order_by.extend(key.map(|(name, ty)| OrderBy {
@@ -738,8 +847,48 @@ fn scoped(catalog: &Catalog, select: &ast::Select) -> Result<(Select, Scope)> {
         filter,
         order_by,
         limit: select.limit,
+        offset: select.offset.unwrap_or(0),
     };
     Ok((select, scope))
+}
+
+/// The rows of `relation` grouped by all that's selected from them, so each comes once, in the
+/// place of its first.
+fn distinct(
+    relation: Relation,
+    filter: Option<Expr>,
+    outputs: Vec<Output>,
+) -> Result<(Relation, Vec<Output>)> {
+    if let Some(Output { name, expr }) = outputs.iter().find(|o| !o.expr.ty.is_ordered()) {
+        let problem = format!("DISTINCT can't compare `{}`: it's {}", ident(name), expr.ty);
+        return Err(Diagnostic::new(problem, None).hint("leave it out, or select a part of it"));
+    }
+    let (names, keys): (Vec<String>, Vec<Expr>) =
+        outputs.into_iter().map(|o| (o.name, o.expr)).unzip();
+    let outputs = names.into_iter().zip(&keys).enumerate();
+    let outputs = outputs.map(|(n, (name, key))| Output {
+        name,
+        expr: Expr::column(format!("k{n}"), key.ty),
+    });
+    let outputs = outputs.collect();
+    let fold = Fold {
+        relation,
+        filter,
+        keys,
+        aggregates: Vec::new(),
+        session: None,
+    };
+    Ok((Relation::Fold(Box::new(fold)), outputs))
+}
+
+/// The column of [`distinct`]'s groups that `expr` is.
+fn distinct_key(outputs: &[Output], expr: &Expr, at: Option<Location>) -> Result<Expr> {
+    let n = outputs.iter().position(|output| output.expr == *expr);
+    let n = n.ok_or_else(|| {
+        Diagnostic::new("with DISTINCT, ORDER BY takes only what's selected", at)
+            .hint("rows that are the same can differ in anything else")
+    })?;
+    Ok(Expr::column(format!("k{n}"), expr.ty))
 }
 
 /// As in Postgres, a bare name in GROUP BY is a column first, then an output.

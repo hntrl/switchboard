@@ -1,4 +1,5 @@
 target/
+/.postgres/
 node_modules/
 .venv/
 .langgraph_api/

@@ -14,10 +14,21 @@ const SERVER = fileURLToPath(new URL("../../../../target/debug/serve", import.me
 
 /** A connection to a server on a fresh log. `cargo xtask sdks` builds it. */
 export async function connect(t: TestContext, database: string): Promise<Switchboard> {
-  const server = spawn(SERVER, [`swb_ts_${database}`], { stdio: ["pipe", "pipe", "inherit"] });
+  return new Switchboard(await start(t, database));
+}
+
+/** Starts a server on a fresh log, for web pages from `origins` too, and returns its URL. */
+export async function start(
+  t: TestContext,
+  database: string,
+  origins: string[] = [],
+): Promise<string> {
+  const server = spawn(SERVER, [`swb_ts_${database}`, ...origins], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
   t.after(() => server.stdin.end());
   const [url] = (await once(createInterface(server.stdout), "line")) as [string];
-  return new Switchboard(url);
+  return url;
 }
 
 type Truthy<T> = Exclude<T, false | null | undefined>;
@@ -57,19 +68,20 @@ export async function callTool(
   return z.object({ result: ToolAnswer }).parse(await response.json()).result;
 }
 
-/** What a scripted agent does in a turn: runs a statement, fails, never answers, or just ends. */
-export type Act = { sql: string } | "fail" | "hang" | "end";
+/** What a scripted agent does in a turn: runs a statement, fails, or just ends. */
+export type Act = { sql: string } | "fail" | "end";
 
 /**
  * Reads the act from a session's prompts, of which the last one is this turn's. A prompt says
- * `sql: <statement>`, `fail once` or `hang` on a line of its own.
+ * `sql: <statement>` or `fail once` on a line of its own, and `slowly` to take a while.
  */
-export function act(prompts: string[]): Act {
+export async function act(prompts: string[]): Promise<Act> {
   const prompt = prompts.at(-1) ?? "";
+  if (/^slowly$/m.test(prompt)) await sleep(2000);
   const sql = /^sql: (.*)$/m.exec(prompt)?.[1];
   if (sql) return { sql };
   if (/^fail once$/m.test(prompt) && prompts.length === 1) return "fail";
-  return /^hang$/m.test(prompt) ? "hang" : "end";
+  return "end";
 }
 
 /** A turn a harness was asked for: every prompt of its session so far, this one last. */

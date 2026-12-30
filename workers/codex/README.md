@@ -1,6 +1,6 @@
 # switchboard-codex
 
-Runs Codex on Switchboard events. Each key of a subscription is a thread, and each delivery is a turn.
+Runs Codex on Switchboard events. Each key of a subscription is a thread by default, and each delivery is a turn.
 
 ```sh
 pnpm --filter "@switchboard/codex..." install    # not on npm

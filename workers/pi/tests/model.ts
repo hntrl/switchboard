@@ -33,8 +33,7 @@ export async function model(t: TestContext, turns: PiTurn[]): Promise<string> {
       const names = tools.map((tool) => tool.function.name);
       turns.push({ prompts, system: texts("system", "developer").join("\n"), tools: names, model });
     }
-    const next = answered ? "end" : act(prompts);
-    if (next === "hang") return;
+    const next = answered ? "end" : await act(prompts);
     if (next === "fail") {
       response.writeHead(400, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message: "the model refused" } }));

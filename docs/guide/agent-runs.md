@@ -34,9 +34,9 @@ VALUES ('run-7731', 'acme/app', 101, 'unit tests');
 
 ## The run has the tool
 
-Codex, Claude and Pi runs get `run_statement`, mounted with a token that belongs to the delivery. The agent uses it like anyone else would, and the token adds two things: its inserts say what they're in response to, and it can subscribe its own session to more events.
+Codex, Claude and Pi runs get `run_statement`, mounted with a token that belongs to the run. The agent uses it like anyone else would, and the token adds two things: its inserts say what they're in response to, and it can subscribe its own session to more events.
 
-The token works for as long as the delivery does. If the worker loses the key, the next call is refused, so two runs can't both write as the owner of a key.
+The token works until the run ends. If the worker dies, it runs out within a minute.
 
 > The LangGraph worker doesn't pass the token on. A graph can call the server's tool with its own MCP client, but then neither of those two things happens.
 
@@ -64,18 +64,18 @@ CREATE SUBSCRIPTION comments_on_101 AS
   DELIVER TO CURRENT;
 ```
 
-`CURRENT` is the run's own target and key, so the comment goes to the same Codex thread. Then the run can end. Nothing waits in the meantime.
+`CURRENT` is the run's own target and thread, so the comment goes to the same Codex thread. Then the run can end. Nothing waits in the meantime.
 
-- The new subscription has the same `prompt` as the one that started the run, unless you set another one with `WITH`.
-- Both subscriptions share the key's lease, so a comment waits until a running delivery is done.
+- The new subscription has the options that the run had, such as its `prompt`, unless you set others with `WITH`.
+- A comment that arrives while the run is still going waits for its turn on the thread.
 - It lasts until someone drops it. Tell the agent to `DROP SUBSCRIPTION comments_on_101` once the pull request is merged.
 - Outside a run there's no current session, so `DELIVER TO CURRENT` is refused.
 
-## Expect to be run twice
+## When a run fails
 
-A run that fails, or whose worker dies, is delivered again. Codex, Claude and Pi continue in the same session, and the prompt says which attempt it is and that part of the work may be done.
+Once a run has started, its events count as delivered. If it fails later, Switchboard doesn't start it again: that's up to the harness, or to you. The session keeps what happened, and the key's next event goes on in it. The worker logs the error.
 
-A repeated insert is safe when the agent sets the same `_id`, since every run for a key writes under the same name. For side effects outside the log, see [Do it at most once](subscriptions.md#do-it-at-most-once).
+A run can still be started twice, when a worker dies just as it starts one. The prompt then says which attempt it is and that part of the work may be done. A repeated insert is safe when the agent sets the same `_id`, since every run for a key writes under the same name. For side effects outside the log, see [Do it at most once](subscriptions.md#do-it-at-most-once).
 
 ## Follow the chain
 

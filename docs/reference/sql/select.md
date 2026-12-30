@@ -28,13 +28,15 @@ LIMIT 10;
 The clauses go in this order. Only `SELECT` and `FROM` are required:
 
 ```text title="Order of clauses"
-SELECT … FROM … [JOIN … ON …]
+SELECT [DISTINCT] … FROM … [JOIN … ON …]
   [AS OF POSITION n] [WITH (MIN_POSITION = n)]
-  [WINDOW SESSION (…)] [WHERE …] [GROUP BY …]
-  [ORDER BY …] [LIMIT n]
+  [WINDOW SESSION (…)] [WHERE …] [GROUP BY …] [HAVING …]
+  [ORDER BY …] [LIMIT n] [OFFSET n]
 ```
 
-An output that isn't a plain column needs a name, such as `count(*) AS failures`. There are no subqueries, `DISTINCT`, `HAVING` or `OFFSET`.
+An output that isn't a plain column needs a name, such as `count(*) AS failures`. There are no subqueries, and no `WITH` or `UNION`.
+
+`DISTINCT` returns each row once. With it, `ORDER BY` can only use what's selected, and you can't select `JSONB` or arrays.
 
 ## FROM
 
@@ -42,7 +44,7 @@ An output that isn't a plain column needs a name, such as `count(*) AS failures`
 | --- | --- |
 | `code.check.failed` | one event type. Older events are read as the latest version |
 | `code.check.failed@1` | only events written at version 1 or earlier, as version 1 |
-| `code.check.failed, code.check.passed` | both types together, not joined |
+| `code.check.failed, code.check.passed` | both types together, not joined. For that, use [`JOIN`](#join) |
 | `code.*` | every type whose name starts with `code.` |
 | `log` | every event, including those of dropped types |
 | `prs` | a [projection](projections.md) |
@@ -65,6 +67,8 @@ You get at most 1000 rows. If there were more, `truncated` is `true`. For the ne
 ```sql title="The next page"
 SELECT * FROM code.* WHERE _position > 4 LIMIT 100;
 ```
+
+`OFFSET n` skips rows instead. It's slower the further you go.
 
 ## AS OF POSITION
 
@@ -112,9 +116,19 @@ ORDER BY failures DESC;
 | `collect_set(x)` | the same without repeats, sorted |
 | `name(*)` | your own [aggregate](projections.md#create-aggregate) |
 
-They work in `SELECT` and `ORDER BY`. To filter on one, make the query a projection and filter that. You can't use `*` with `GROUP BY`, and system views can't be grouped.
+They work in `SELECT`, `HAVING` and `ORDER BY`. You can't use `*` with `GROUP BY`, and system views can't be grouped.
 
 Groups come in the order of their first event.
+
+`WHERE` picks the events that are grouped, and `HAVING` picks from the groups:
+
+```sql title="Repos with more than one failure"
+SELECT repo, count(*) AS failures
+FROM code.check.failed
+WHERE name NOT LIKE 'lint%'
+GROUP BY repo
+HAVING count(*) > 1;
+```
 
 ## WINDOW SESSION
 

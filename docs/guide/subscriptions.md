@@ -26,19 +26,37 @@ CREATE SUBSCRIPTION answer_threads AS
 
 It covers what happens from now on. Add `FROM POSITION 0` to start from the beginning of the log.
 
-`WITH` holds the options that the target's type asks for. `SHOW TARGET TYPES` lists them.
+`WITH` holds the options that the target's type asks for. `SHOW TARGET TYPES` lists them. An option is a constant, as here, or the name of a column of the event, which gives each delivery its own value.
 
 ## Choose the key
 
 `PARTITION BY` is the most important choice you make here. Each different value is a key, and each key has:
 
-- **its own session,** such as one Claude session for each support thread
 - **its own order,** with one delivery at a time
 - **its own failures,** so one bad event doesn't hold up the rest
+- **its own session,** such as one Claude session for each support thread, unless you [choose another](#choose-the-thread)
 
-Pick what the agent should remember together. For pull requests that's `repo, number`, and for support it's the thread. Without `PARTITION BY` there's a single key, so everything goes to one session, one at a time.
+Pick what the agent should remember together. For pull requests that's `repo, number`, and for support it's the thread. Without `PARTITION BY` there's a single key, so everything goes one at a time.
 
 You can't change the key later. Create a new subscription instead.
+
+## Choose the thread
+
+`PARTITION BY` groups events for delivery. `thread_id` says where they go. Without it, each key has a session of its own, which the worker creates the first time. To use one that already exists, or to share one between subscriptions, name it:
+
+```sql title="Go on with the thread your app opened"
+CREATE EVENT support.ticket.updated VERSION 1 (ticket TEXT NOT NULL, thread TEXT, status TEXT NOT NULL);
+
+CREATE SUBSCRIPTION follow_tickets AS
+  SELECT * FROM support.ticket.updated
+  PARTITION BY ticket
+  DELIVER TO support_agent
+  WITH (prompt = 'Tell the customer what changed.', thread_id = thread);
+```
+
+It's a column of the event, or text such as `'daily-triage'` for one thread that gets everything. A UUID is the id of the session itself. Any other text gets a UUID of its own, the same in every subscription, so two that say `'daily-triage'` share a session. When the column is NULL, the event goes to its key's own session.
+
+LangGraph queues the runs of a thread, and a Codex, Claude or Pi worker runs them in turn, whichever keys and subscriptions they come from. Two worker processes don't know of each other's turns and can open the same session at once, so run one for each of those targets.
 
 ## Wait for a burst to end
 
@@ -52,7 +70,7 @@ An agent that writes the kind of event it's subscribed to wakes itself up. The `
 
 ## When a delivery fails
 
-A failed delivery is tried again with the same events. After 5 failures, or your `MAX ATTEMPTS`, the key parks. Its later events wait behind it, and the other keys go on.
+A delivery fails when its run can't be started: the target is misconfigured, the harness refuses, or the worker dies first. It's tried again with the same events, after 1 second, then 2, then 4, up to a minute apart. A run that fails later [isn't](agent-runs.md#when-a-run-fails). After 5 failures, or your `MAX ATTEMPTS`, the key parks. Its later events wait behind it, and the other keys go on.
 
 ```sql title="Which keys are stuck?"
 SELECT subscription, key, attempts, lag
@@ -87,9 +105,20 @@ CREATE SUBSCRIPTION supervise AS
   WITH (prompt = 'Find out why this key parked, and record what you find.');
 ```
 
+### When the query fails on an event
+
+A query can fail on an event too, such as `body::INT` on text that isn't a number. That's not a failed delivery: the event is skipped, and the others still go out. The same goes for an event with NULL in a column that a `NOT NULL` option needs. `system.query.failed` says which, and why:
+
+```sql title="What was skipped?"
+SELECT subscription, position, error
+FROM system.query.failed
+ORDER BY _position DESC
+LIMIT 10;
+```
+
 ## Do it at most once
 
-Delivery is at least once. If a worker dies halfway through, the next one gets the same events, and the agent may already have done something. For anything that mustn't happen twice, such as sending an email, record the intent first under a `UNIQUE` constraint:
+Delivery is at least once. If a worker dies after starting a run and before it can say so, the next one gets the same events, and the agent may already have done something. For anything that mustn't happen twice, such as sending an email, record the intent first under a `UNIQUE` constraint:
 
 ```sql title="One reply for each message"
 CREATE EVENT agent.support.reply_requested VERSION 1 (

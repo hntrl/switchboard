@@ -144,6 +144,8 @@ impl Log {
             .find(|ordering| ordering.is_ne())
             .unwrap_or(Ordering::Equal)
         });
+        let offset = usize::try_from(bound.offset).unwrap_or(usize::MAX);
+        kept.drain(..offset.min(kept.len()));
         if let Some(limit) = bound.limit {
             kept.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         }

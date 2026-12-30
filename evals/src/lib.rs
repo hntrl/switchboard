@@ -3,7 +3,7 @@
 
 mod tasks;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::Value;
 use switchboard_conformance::fresh_log;
 use switchboard_server::sql;
@@ -34,8 +34,8 @@ pub fn answer(reply: &str) -> &str {
 }
 
 /// Fails, saying why, unless `answer` does what `task` asks.
-pub async fn grade(url: &str, task: &Task, answer: &str) -> Result<()> {
-    let log = fresh_log(url, &format!("swb_eval_{}", task.name)).await?;
+pub async fn grade(task: &Task, answer: &str) -> Result<()> {
+    let log = fresh_log(&format!("swb_eval_{}", task.name)).await?;
     if !task.setup.is_empty() {
         sql::run(&log, "setup", None, task.setup).await?;
     }
@@ -59,10 +59,4 @@ pub async fn grade(url: &str, task: &Task, answer: &str) -> Result<()> {
     let expected = (task.expect)();
     ensure!(rows == expected, "expected {expected}, got {rows}");
     Ok(())
-}
-
-/// The Postgres server to run on.
-pub fn database_url() -> Result<String> {
-    let name = switchboard_conformance::DATABASE_URL;
-    std::env::var(name).with_context(|| format!("{name} isn't set: run `cargo xtask db`"))
 }

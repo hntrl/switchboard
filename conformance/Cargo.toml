@@ -17,6 +17,7 @@ axum.workspace = true
 serde_json.workspace = true
 sqllogictest.workspace = true
 switchboard-mcp-events.workspace = true
+switchboard-postgres.workspace = true
 switchboard-server.workspace = true
 switchboard-store.workspace = true
 tokio.workspace = true

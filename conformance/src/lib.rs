@@ -1,19 +1,60 @@
 //! The conformance engine: runs sqllogictest records through the `run_statement` tool's own path,
 //! on real Postgres.
 
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 use sqllogictest::{AsyncDB, DBOutput, DefaultColumnType};
 use switchboard_mcp_events::{Config as Mcp, Listeners};
+use switchboard_postgres::{InUse, Postgres};
 use switchboard_server::sql::{self, Failure};
 use switchboard_store::{Outcome, Store};
 use tokio::net::TcpListener;
+use tokio::sync::OnceCell;
 use tokio_postgres::{Config, NoTls};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-/// The variable that names the Postgres server conformance runs on.
-pub const DATABASE_URL: &str = "SWITCHBOARD_DATABASE_URL";
+/// Where this process's Postgres is, which it starts on first use. The data directories are in
+/// .postgres, and each process takes the first one that's free. They aren't in target, where CI's
+/// cache would restore them without their files.
+pub async fn postgres() -> anyhow::Result<&'static str> {
+    static POSTGRES: OnceCell<Postgres> = OnceCell::const_new();
+    let postgres = POSTGRES.get_or_try_init(|| async {
+        let directories = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.postgres");
+        for number in 0.. {
+            match Postgres::start(&directories.join(number.to_string())).await {
+                Err(error) if is_in_use(&error) => {}
+                Ok(postgres) => {
+                    drop_databases(postgres.url()).await?;
+                    return Ok(postgres);
+                }
+                failed => return failed,
+            }
+        }
+        unreachable!("the numbers don't run out")
+    });
+    Ok(postgres.await?.url())
+}
+
+fn is_in_use(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<InUse>().is_some()
+}
+
+/// Drops what earlier runs made. They leave their databases behind to look into.
+async fn drop_databases(url: &str) -> anyhow::Result<()> {
+    let (client, connection) = tokio_postgres::connect(url, NoTls).await?;
+    tokio::spawn(connection);
+    let names = "SELECT datname FROM pg_database WHERE datname LIKE 'swb%'";
+    for row in client.query(names, &[]).await? {
+        let name: &str = row.get(0);
+        client
+            .batch_execute(&format!("DROP DATABASE \"{name}\""))
+            .await?;
+    }
+    Ok(())
+}
 
 /// One caller of a log.
 pub struct Caller {
@@ -21,9 +62,10 @@ pub struct Caller {
     pub name: String,
 }
 
-/// Drops and recreates `database` on the server at `url`, and opens a log on it.
-pub async fn fresh_store(url: &str, database: &str) -> anyhow::Result<Store> {
-    let mut config: Config = url.parse()?;
+/// Drops and recreates `database` on this process's Postgres, and opens a log on it. A failed
+/// delivery is tried again at once.
+pub async fn fresh_store(database: &str) -> anyhow::Result<Store> {
+    let mut config: Config = postgres().await?.parse()?;
     let (admin, connection) = config.connect(NoTls).await?;
     tokio::spawn(connection);
     // Separate statements: neither may run inside the implicit transaction of a batch.
@@ -35,24 +77,25 @@ pub async fn fresh_store(url: &str, database: &str) -> anyhow::Result<Store> {
     admin
         .batch_execute(&format!("CREATE DATABASE \"{database}\""))
         .await?;
-    Ok(Store::connect(config.dbname(database).clone()).await?)
+    let store = Store::connect(config.dbname(database).clone()).await?;
+    Ok(store.retry_after(Duration::ZERO))
 }
 
 /// [`fresh_store`], with what `ATTACH MCP SERVER` needs.
-pub async fn fresh_log(url: &str, database: &str) -> anyhow::Result<Arc<Listeners>> {
-    let store = fresh_store(url, database).await?;
+pub async fn fresh_log(database: &str) -> anyhow::Result<Arc<Listeners>> {
+    let store = fresh_store(database).await?;
     Ok(Arc::new(Listeners::new(Arc::new(store), Mcp::default())))
 }
 
-/// Serves `log` on `port`, or any if it's 0, until the guard is dropped. Returns the URL to
-/// attach it by.
-pub async fn serve(log: Arc<Listeners>, port: u16) -> (String, DropGuard) {
+/// Serves `log` on `port`, or any if it's 0, until the guard is dropped, to web pages from
+/// `origins` too. Returns the URL to attach it by.
+pub async fn serve(log: Arc<Listeners>, port: u16, origins: Vec<String>) -> (String, DropGuard) {
     let socket = TcpListener::bind(("127.0.0.1", port))
         .await
         .expect("a port");
     let address = socket.local_addr().expect("an address");
     let stopping = CancellationToken::new();
-    let router = switchboard_server::router(log, Vec::new(), stopping.clone());
+    let router = switchboard_server::router(log, Vec::new(), origins, stopping.clone());
     let stopped = stopping.clone().cancelled_owned();
     tokio::spawn(
         axum::serve(socket, router)
