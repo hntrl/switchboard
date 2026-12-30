@@ -257,7 +257,7 @@ fn interval(text: &str) -> Option<i64> {
     } else if words.is_empty() {
         return None;
     }
-    if words.len() % 2 != 0 {
+    if !words.len().is_multiple_of(2) {
         return None;
     }
     for pair in words.chunks(2) {

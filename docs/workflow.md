@@ -4,7 +4,7 @@ Status: normative
 
 ## Setup
 
-- Rust: rustup reads rust-toolchain.toml, which follows the stable channel. If clippy or rustfmt disagrees with CI, run `rustup update`.
+- Rust: rustup reads rust-toolchain.toml, which follows the stable channel. CI uses the stable its runner comes with, which can be a release behind, so `rust-version` in Cargo.toml has to allow that one.
 - `cargo install --locked cargo-deny`, or use a prebuilt binary.
 - `cargo install cargo-insta`, for reviewing snapshots.
 - [uv](https://docs.astral.sh/uv/), for the Python packages. It installs everything else they need, Python included.
