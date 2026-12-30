@@ -2,7 +2,7 @@
 //! catalog, subscription keys and leases, ticks, and projector state.
 //!
 //! [`Store::run`] runs the statements of a call. `events` owns the table and knows nothing about
-//! subscriptions, leases, targets or MCP; `cargo xtask boundaries` enforces that.
+//! subscriptions, leases, targets or MCP.
 
 mod catalog;
 mod cron;

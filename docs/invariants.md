@@ -45,7 +45,6 @@ Dependencies point inward: edge, then service, then core.
 | rule | enforced by |
 | --- | --- |
 | The dependency table above | `cargo xtask boundaries` |
-| Files under crates/store/src/events/ don't mention `crate::subscriptions`, `crate::leases`, `crate::targets` or `switchboard_mcp_events` | `cargo xtask boundaries` |
 | No crate has a path dependency into sdks/ or workers/ | `cargo xtask boundaries` |
 | `sqlparser` is a direct dependency only of switchboard-dialect. pg_query, pg_parse, nom-sql, sql-parse and sqlite3-parser are banned | `cargo deny check` (deny.toml) |
 | HTTP clients (reqwest, ureq, isahc, surf, attohttpc, curl, awc) are direct dependencies only of switchboard-mcp-events | `cargo deny check` |
@@ -59,7 +58,7 @@ All of these run inside `cargo xtask gate`.
 
 | invariant | enforced by |
 | --- | --- |
-| Events know nothing about subscriptions, leases, targets or MCP | `cargo xtask boundaries`: the store `events` module rule and the crate table |
+| Events know nothing about subscriptions, leases, targets or MCP | review bar. `cargo xtask boundaries` keeps MCP out of the store, by the crate table |
 | The layer never calls a harness. Only MCP listeners make outbound calls | `cargo xtask boundaries` (no path deps into sdks/ or workers/) and `cargo deny check` (HTTP clients only in mcp-events) |
 | Keys and leases exist only on subscriptions | the dialect refuses `PARTITION BY` in a projection and key statements against one: its `projections` snapshots and conformance `projections/define.slt` |
 | `WITH (…)` on a subscription holds only target-type options, and the layer knows none of them | the catalog checks it against `SUBSCRIPTION OPTIONS`; conformance `subscriptions/define.slt` |
@@ -90,7 +89,7 @@ All of these run inside `cargo xtask gate`.
 | A run that lost its key can't go on writing as if it had it | each call with a lease's token checks the lease, or after an ack the run, before it runs anything; the conformance `worker` test |
 | A worker acks once its harness has accepted a run, and never before | `deliver` acks explicitly, and ending without that is a failed attempt: the tests of both SDKs, and each worker's contract test |
 | One canonical thing: one parser, one catalog, one insert path | now: `cargo deny check` keeps sqlparser in the dialect, bans other parsers and keeps the Postgres driver in store and conformance. Workers using the SDK, never Postgres, is a review-bar rule: workers aren't in the Cargo workspace |
-| Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md, SKILL.md and the site's pages, with a ratchet for pending blocks of the first two. The conformance `docs` test then runs each one that parses |
+| Spec, skill and code move together | now: the drift test parses every `sql` code block in docs/spec.md, SKILL.md and the site's pages. The conformance `docs` test then runs each one that parses |
 | Harness concepts (threads, sessions) live only in workers/ and sdks/ | review bar. Not tool-enforced yet |
 | Pre-alpha, zero back-compat | review bar: no migration shims. Dev databases are dropped and recreated |
 

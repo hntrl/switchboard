@@ -12,7 +12,7 @@ use switchboard_reference::{self as reference, GENERATED, Log, json_equal};
 use switchboard_store::{Error, Offers, Outcome, Store};
 
 const SEED: &str = "SWITCHBOARD_SEED";
-/// How many logs one run builds. `SWITCHBOARD_CASES` asks for more.
+/// Runs this many new seeds instead of the fixed ones.
 const CASES: &str = "SWITCHBOARD_CASES";
 const STATEMENTS: usize = 80;
 
@@ -23,12 +23,12 @@ async fn the_store_agrees_with_the_reference() {
             .ok()
             .map(|n| n.parse::<u64>().expect(name))
     };
-    let seeds: Vec<u64> = match number(SEED) {
-        Some(seed) => vec![seed],
+    let seeds: Vec<u64> = match (number(SEED), number(CASES)) {
+        (Some(seed), _) => vec![seed],
         // Short enough to type.
-        None => (0..number(CASES).unwrap_or(20))
-            .map(|_| fastrand::u64(..1 << 32))
-            .collect(),
+        (None, Some(cases)) => (0..cases).map(|_| fastrand::u64(..1 << 32)).collect(),
+        // The same ones each time, so the gate only fails on what changed.
+        (None, None) => (0..20).collect(),
     };
     let mut tally = Tally::default();
     for seed in seeds {
