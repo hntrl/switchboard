@@ -8,7 +8,9 @@ async fn solutions_pass_and_nothing_else_does() {
         if let Err(problem) = grade(task, task.solution).await {
             panic!("{}: {problem}", task.name);
         }
-        let idle = grade(task, "SELECT _position FROM log LIMIT 0").await;
+        // It moves the log on, or a check that waits for its own event would wait in vain.
+        let idle = "CREATE EVENT idle.noise VERSION 1 (n INT); SELECT _position FROM log LIMIT 0";
+        let idle = grade(task, idle).await;
         assert!(idle.is_err(), "{} passes without doing it", task.name);
     }
 }
