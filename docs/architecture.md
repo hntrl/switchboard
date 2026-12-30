@@ -78,6 +78,7 @@ switchboard/
   crates/{dialect,compiler,store,postgres,mcp-events,server,cli}/
   sdks/{ts,python}/              # thin worker SDKs (protocol client only)
   workers/{langgraph,codex,claude,pi}/  # harness-native languages, each with its own AGENTS.md
+  examples/                      # small apps on the SDKs, each written up in docs/guide
   sites/www/                     # the homepage and docs site (Astro), built from docs/
   conformance/                   # sqllogictest files on real Postgres, lease fault scenarios
   reference/                     # in-memory reference interpreter of our AST

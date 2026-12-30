@@ -1,0 +1,13 @@
+[project]
+name = "switchboard-live-agents"
+description = "Deep agents that say when they start and finish"
+version = "0.1.0"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = ["deepagents>=0.7.58", "langchain>=1.7", "switchboard-sdk"]
+
+[tool.uv.sources]
+switchboard-sdk = { workspace = true }
+
+[tool.ruff]
+extend = "../../pyproject.toml"

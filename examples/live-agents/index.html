@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Running agents</title>
+    <link rel="stylesheet" href="/src/page.css" />
+    <script type="module" src="/src/page.ts"></script>
+  </head>
+  <body>
+    <h1 aria-live="polite"><span id="count">…</span> running</h1>
+    <p id="ended"></p>
+    <ul id="cards"></ul>
+    <template id="card">
+      <li>
+        <h2></h2>
+        <p class="parent"></p>
+        <time></time>
+      </li>
+    </template>
+  </body>
+</html>

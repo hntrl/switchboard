@@ -78,4 +78,21 @@ export const examples: Example[] = [
       },
     ],
   },
+  {
+    title: "See which agents are running",
+    page: "guide/live-agent-cards",
+    steps: [
+      {
+        text: "Each agent records when it starts and finishes.",
+        show: {
+          list: ["release-notes started", "changelog-reader started", "copy-editor started"],
+        },
+      },
+      { text: "A web page follows a query.", show: { code: "Which ones, and since when?" } },
+      {
+        text: "It shows the ones running, and updates itself.",
+        show: { list: ["release-notes", "changelog-reader", "copy-editor"] },
+      },
+    ],
+  },
 ];

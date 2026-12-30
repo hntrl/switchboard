@@ -1,7 +1,7 @@
-# The Python workspace: sdks/python and workers/langgraph share uv.lock, .venv and the tools below.
+# The Python workspace: its members share uv.lock, .venv and the tools below.
 
 [tool.uv.workspace]
-members = ["sdks/python", "workers/langgraph"]
+members = ["sdks/python", "workers/langgraph", "examples/live-agents"]
 
 [dependency-groups]
 dev = ["mypy", "pytest>=9", "pytest-asyncio>=1", "ruff"]

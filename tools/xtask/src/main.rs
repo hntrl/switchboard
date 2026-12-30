@@ -11,12 +11,21 @@ const USAGE: &str = "usage: cargo xtask <command>
   gate                  fmt, clippy, boundaries, deny, then every test suite
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files
-  sdks [name]           run the suites of sdks/ and workers/: ts, python, langgraph, codex, claude, pi
+  sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents
   site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
 
-/// The suites that aren't Rust. `codex` and `pi` build on `ts`, and `claude` on `ts` and `codex`.
-const SDKS: &[&str] = &["ts", "python", "langgraph", "codex", "claude", "pi"];
+/// The suites that aren't Rust. `codex`, `pi` and `live-agents` build on `ts`, and `claude` on `ts`
+/// and `codex`.
+const SDKS: &[&str] = &[
+    "ts",
+    "python",
+    "langgraph",
+    "codex",
+    "claude",
+    "pi",
+    "live-agents",
+];
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -100,8 +109,13 @@ fn sdks(names: &[&str]) -> Result<()> {
             "codex" => typescript(&root, "workers/codex", "@switchboard/codex")?,
             "claude" => typescript(&root, "workers/claude", "@switchboard/claude")?,
             "pi" => typescript(&root, "workers/pi", "@switchboard/pi")?,
-            "python" => python(&root, "sdks/python")?,
-            "langgraph" => python(&root, "workers/langgraph")?,
+            "python" => python(&root, "sdks/python", "sdks/python/src")?,
+            "langgraph" => python(&root, "workers/langgraph", "workers/langgraph/src")?,
+            "live-agents" => {
+                let example = "examples/live-agents";
+                typescript(&root, example, "@switchboard/live-agents")?;
+                python(&root, example, example)?;
+            }
             _ => bail!("there's no suite `{name}`\n\n{USAGE}"),
         }
     }
@@ -145,8 +159,8 @@ fn site() -> Result<()> {
     pnpm(&["--filter", "@switchboard/www", "run", "check"])
 }
 
-/// Checks and tests a Python package, in the environment uv.lock describes.
-fn python(root: &Path, package: &str) -> Result<()> {
+/// Checks and tests a Python package, in the environment uv.lock describes. `typed` is what mypy checks.
+fn python(root: &Path, package: &str, typed: &str) -> Result<()> {
     let uv = |args: &[&str]| {
         run(Command::new("uv")
             .args(["run", "--locked", "--all-packages"])
@@ -155,7 +169,7 @@ fn python(root: &Path, package: &str) -> Result<()> {
     };
     uv(&["ruff", "format", "--check", package])?;
     uv(&["ruff", "check", package])?;
-    uv(&["mypy", &format!("{package}/src")])?;
+    uv(&["mypy", typed])?;
     uv(&["pytest", "-q", package])
 }
 
