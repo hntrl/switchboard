@@ -1,19 +1,24 @@
 //! One Switchboard attached to another, over HTTP: the listeners against the read-only
 //! surface.
 
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use axum::Router;
+use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::header::AUTHORIZATION;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Json, Response};
+use futures_util::{StreamExt, stream};
 use serde_json::{Map, Value, json};
 use switchboard_conformance::{fresh_log, fresh_store, serve};
 use switchboard_mcp_events::{Config, Listeners};
 use switchboard_server::sql;
 use switchboard_store::Outcome;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 async fn log(database: &str) -> Arc<Listeners> {
@@ -156,7 +161,41 @@ async fn guard(State(wanted): State<Wanted>, request: Request, next: Next) -> Re
 /// Serves `log` to whoever has the token. Returns the URL to attach it by.
 async fn guarded(log: Arc<Listeners>, wanted: Wanted) -> String {
     let router = switchboard_server::router(log, Vec::new(), Vec::new(), CancellationToken::new());
-    let router = router.layer(from_fn_with_state(wanted, guard));
+    listen(router.layer(from_fn_with_state(wanted, guard))).await
+}
+
+/// Answers `subscriptions/listen`, which Switchboard doesn't, and says that the event types
+/// changed each time `changed` does.
+async fn announce(
+    State(changed): State<watch::Receiver<()>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let method = request.headers().get("mcp-method");
+    if method.is_none_or(|method| method != "subscriptions/listen") {
+        return next.run(request).await;
+    }
+    let message = |method: &str, params: Value| {
+        let message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        Ok::<_, Infallible>(format!("data: {message}\n\n"))
+    };
+    let agreed = json!({ "notifications": { "eventsListChanged": true } });
+    let agreed = message("notifications/subscriptions/acknowledged", agreed);
+    let changes = stream::unfold(changed, move |mut changed| async move {
+        changed.changed().await.ok()?;
+        let said = message("notifications/events/list_changed", json!({}));
+        Some((said, changed))
+    });
+    let messages = stream::iter([agreed]).chain(changes);
+    (
+        [(CONTENT_TYPE, "text/event-stream")],
+        Body::from_stream(messages),
+    )
+        .into_response()
+}
+
+/// Serves `router` on any port. Returns the URL to attach it by.
+async fn listen(router: Router) -> String {
     let socket = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let address = socket.local_addr().expect("an address");
     tokio::spawn(axum::serve(socket, router).into_future());
@@ -243,4 +282,100 @@ async fn a_token_is_sent_and_never_shown() {
     assert!(token().await.is_some());
     run(&log, "DETACH MCP SERVER up").await;
     assert!(token().await.is_none());
+}
+
+const ALTERED: &str = "SELECT _appended_by FROM system.mcp_server.altered ORDER BY _position";
+
+#[tokio::test]
+async fn event_types_are_read_again_when_the_server_says() {
+    let upstream = log("swb_announce_upstream").await;
+    run(&upstream, "CREATE EVENT a.b VERSION 1 (n INT)").await;
+    let (say, changed) = watch::channel(());
+    let router = switchboard_server::router(
+        upstream.clone(),
+        Vec::new(),
+        Vec::new(),
+        CancellationToken::new(),
+    );
+    let url = listen(router.layer(from_fn_with_state(changed, announce))).await;
+    let log = log("swb_announce_log").await;
+    run(
+        &log,
+        &format!("ATTACH MCP SERVER up URL '{url}' AUTO REFRESH ON"),
+    )
+    .await;
+    let _listening = tokio::spawn(log.clone().run());
+    let up = "SELECT status FROM system.mcp_servers WHERE event = 'up.a.b'";
+    eventually(&log, up, &[json!("listening")]).await;
+    let until = Instant::now() + Duration::from_secs(20);
+    while say.receiver_count() < 2 {
+        assert!(Instant::now() < until, "nobody asked for changes");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    run(&upstream, "CREATE EVENT a.c VERSION 1 (n INT)").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let new = "SELECT event FROM system.mcp_servers WHERE event = 'up.a.c'";
+    eventually(&log, new, &[]).await;
+    say.send_replace(());
+    eventually(&log, new, &[json!("up.a.c")]).await;
+    eventually(&log, ALTERED, &[json!("mcp:up")]).await;
+}
+
+#[tokio::test]
+async fn event_types_are_read_again_on_an_interval() {
+    let upstream = log("swb_reread_upstream").await;
+    run(&upstream, "CREATE EVENT a.b VERSION 1 (n INT)").await;
+    let (url, _server) = serve(upstream.clone(), 0, Vec::new()).await;
+    let store = fresh_store("swb_reread_log").await.expect("a fresh log");
+    let config = Config {
+        refresh_every: Duration::from_millis(100),
+        ..Config::default()
+    };
+    let log = Arc::new(Listeners::new(Arc::new(store), config));
+    let attach = format!("ATTACH MCP SERVER up URL '{url}' LISTEN a.b");
+    run(&log, &attach).await;
+    let _listening = tokio::spawn(log.clone().run());
+
+    // It's off until someone turns it on.
+    let wider = "ALTER EVENT a.b ADD VERSION 2 (n INT, note TEXT)";
+    run(&upstream, wider).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    eventually(&log, ALTERED, &[]).await;
+    run(&log, "ALTER MCP SERVER up AUTO REFRESH ON").await;
+    let refreshed = [json!("test"), json!("mcp:up")];
+    eventually(&log, ALTERED, &refreshed).await;
+
+    // Reading the same types again adds nothing.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    eventually(&log, ALTERED, &refreshed).await;
+    let definition = "SELECT definition FROM system.mcp_server.altered \
+                      ORDER BY _position DESC LIMIT 1";
+    let recorded = json!(format!("{attach} AUTO REFRESH ON"));
+    eventually(&log, definition, &[recorded]).await;
+
+    // A refresh that can't be made says why, and the listener goes on.
+    run(
+        &log,
+        "CREATE TARGET TYPE t VERSION 1; CREATE TARGET t TYPE t;
+         CREATE SUBSCRIPTION s AS SELECT note FROM up.a.b DELIVER TO t",
+    )
+    .await;
+    let narrower = "ALTER EVENT a.b ADD VERSION 3 (n INT) UPCAST FROM 2 AS SELECT n";
+    run(&upstream, narrower).await;
+    let give_up = Instant::now() + Duration::from_secs(20);
+    let error = loop {
+        let row = run(&log, "SELECT * FROM system.mcp_servers")
+            .await
+            .remove(0);
+        if let Some(error) = row["refresh_error"].as_str() {
+            break error.to_owned();
+        }
+        assert!(Instant::now() < give_up, "{row:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(error.contains("note"), "{error}");
+    run(&log, "ALTER MCP SERVER up AUTO REFRESH OFF").await;
+    let error = "SELECT refresh_error FROM system.mcp_servers";
+    eventually(&log, error, &[Value::Null]).await;
 }

@@ -171,7 +171,7 @@ impl Catalog {
             Statement::DetachMcpServer { server } => {
                 self.server(server).cloned().map(Change::Detached)
             }
-            Statement::SetMcpToken { .. } => {
+            Statement::SetAutoRefresh { .. } | Statement::SetMcpToken { .. } => {
                 let server = self.attaching(statement)?;
                 Ok(Change::Attached(Arc::new(server)))
             }

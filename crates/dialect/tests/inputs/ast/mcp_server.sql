@@ -10,3 +10,9 @@ DETACH MCP SERVER github;
 ATTACH MCP SERVER github URL 'https://mcp.github.com' LISTEN "clock-tick" TOKEN 'never-shown';
 
 ALTER MCP SERVER github TOKEN 'never-shown';
+
+ATTACH MCP SERVER github URL 'https://mcp.github.com' TOKEN 'never-shown' AUTO REFRESH ON;
+
+ATTACH MCP SERVER github URL 'https://mcp.github.com' AUTO REFRESH OFF;
+
+ALTER MCP SERVER github AUTO REFRESH OFF;

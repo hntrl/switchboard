@@ -607,16 +607,20 @@ fn statement() -> impl Strategy<Value = Statement> {
             }
         }),
         event().prop_map(|event| Statement::DropEvent { event }),
-        (name(), text(), vec(listen(), 0..3)).prop_map(|(server, url, listen)| {
-            Statement::AttachMcpServer {
-                server,
-                url,
-                listen,
-                // A statement with one doesn't parse as it prints.
-                token: None,
+        (name(), text(), vec(listen(), 0..3), any::<bool>()).prop_map(
+            |(server, url, listen, auto_refresh)| {
+                Statement::AttachMcpServer {
+                    server,
+                    url,
+                    listen,
+                    // A statement with one doesn't parse as it prints.
+                    token: None,
+                    auto_refresh,
+                }
             }
-        }),
+        ),
         name().prop_map(|server| Statement::RefreshMcpServer { server }),
+        (name(), any::<bool>()).prop_map(|(server, on)| Statement::SetAutoRefresh { server, on }),
         name().prop_map(|server| Statement::DetachMcpServer { server }),
         // Boxed, or building one overflows the stack.
         delivery().boxed(),

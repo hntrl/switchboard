@@ -119,6 +119,7 @@ async fn deliveries_are_checked_and_stored() {
     let store = fresh_store("swb_webhook").await.expect("a fresh log");
     let config = Config {
         public_url: Some("https://switchboard.example/".to_owned()),
+        ..Config::default()
     };
     let log = Arc::new(Listeners::new(Arc::new(store), config));
     let router = switchboard_server::router(

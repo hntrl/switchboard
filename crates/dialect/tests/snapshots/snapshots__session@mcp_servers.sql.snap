@@ -66,7 +66,7 @@ ALTER MCP SERVER gh TOKEN "never-shown"
 => error: 1:27: expected the token, in single quotes
 
 ALTER MCP SERVER gh TOKEN 'never' 'shown'
-=> error: 1:35: expected `;` or the end of the statement after the token
+=> error: 1:35: expected AUTO REFRESH, `;` or the end of the statement after the token
 
 ALTER MCP SERVER gh TOKEN 'never shown'
 => error: 1:27: a token is ASCII letters, digits and punctuation, without spaces
@@ -74,8 +74,21 @@ ALTER MCP SERVER gh TOKEN 'never shown'
 ALTER MCP SERVER gh TOKEN ''
 => error: 1:27: a token is ASCII letters, digits and punctuation, without spaces
 
+ALTER MCP SERVER gh AUTO REFRESH ON
+=> ALTER MCP SERVER gh AUTO REFRESH ON
+
+ALTER MCP SERVER hg AUTO REFRESH ON
+=> error: 1:18: no MCP server `hg` is attached
+hint: did you mean `gh`?
+
+ALTER MCP SERVER gh AUTO REFRESH
+=> error: expected ON or OFF, found the end
+
+ALTER MCP SERVER gh TOKEN 'never-shown' LISTEN "clock-tick"
+=> error: 1:41: expected AUTO REFRESH, `;` or the end of the statement after the token
+
 ALTER MCP SERVER gh URL 'https://mcp.example/other'
-=> error: 1:21: expected REFRESH or TOKEN, found `URL`
+=> error: 1:21: expected REFRESH, AUTO REFRESH or TOKEN, found `URL`
 
 ATTACH MCP SERVER two URL 'https://mcp.example/github' LISTEN "clock-tock"
 => error: 1:63: the MCP server offers no `"clock-tock"`

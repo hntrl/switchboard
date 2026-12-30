@@ -1,5 +1,6 @@
 //! Attached MCP servers in the catalog, and which event types attaching one defines.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{Map, Value as Json};
@@ -22,6 +23,8 @@ pub struct McpServer {
     pub events: Vec<String>,
     /// Whether it's sent a token. The catalog doesn't know which.
     pub has_token: bool,
+    /// Whether the layer reads its event types again when they change.
+    pub auto_refresh: bool,
 }
 
 /// An event type an MCP server offers.
@@ -40,6 +43,14 @@ pub struct Attachment {
     pub server: Arc<McpServer>,
     /// The `CREATE EVENT` and `ALTER EVENT` statements its event types need first.
     pub events: Vec<Statement>,
+}
+
+impl Attachment {
+    /// Whether it leaves `server` with the event types it already has.
+    pub fn changes_nothing(&self, server: &McpServer) -> bool {
+        let named = |server: &McpServer| server.events.iter().cloned().collect::<BTreeSet<_>>();
+        self.events.is_empty() && named(&self.server) == named(server)
+    }
 }
 
 impl McpServer {
@@ -63,6 +74,7 @@ impl McpServer {
             url: self.url.clone(),
             listen: self.listen.clone(),
             token: None,
+            auto_refresh: self.auto_refresh,
         }
     }
 
@@ -75,12 +87,14 @@ impl McpServer {
                 url,
                 listen,
                 token,
+                auto_refresh,
             } => Some(Self {
                 name: server.value,
                 url,
                 listen,
                 events,
                 has_token: token.is_some(),
+                auto_refresh,
             }),
             _ => None,
         }
@@ -104,6 +118,12 @@ impl Catalog {
         if let Statement::SetMcpToken { server, .. } = statement {
             return Ok(McpServer {
                 has_token: true,
+                ..McpServer::clone(self.server(server)?)
+            });
+        }
+        if let Statement::SetAutoRefresh { server, on } = statement {
+            return Ok(McpServer {
+                auto_refresh: *on,
                 ..McpServer::clone(self.server(server)?)
             });
         }

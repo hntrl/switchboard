@@ -20,6 +20,7 @@ ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
 | `LISTEN …` | which of its event types to listen to, by the server's names. All of them if you leave it out |
 | `(name = value)` | arguments the server takes for that type, such as a filter |
 | `TOKEN '…'` | a [bearer token](../../guide/mcp-servers.md#give-it-a-token) to send the server. The log and the system views never show it |
+| `AUTO REFRESH ON` | read its event types again [when they change](#alter-mcp-server). `OFF` if you leave it out |
 
 Switchboard reads the server's list of event types and creates one for each that it listens to. Listening starts from now.
 
@@ -48,6 +49,12 @@ ALTER MCP SERVER pagerduty TOKEN 'your-new-token';
 ```
 
 Its listeners reconnect with the new token and carry on from where they were.
+
+```sql title="Refresh it automatically"
+ALTER MCP SERVER pagerduty AUTO REFRESH ON;
+```
+
+Switchboard refreshes the server when it says that its event types changed, and reads them every 10 minutes in case it doesn't. A refresh is only recorded if something changed, by the caller `mcp:<server>`. Without `LISTEN`, new event types are added too. `AUTO REFRESH OFF` stops it.
 
 To listen to something else, detach the server and attach it again.
 

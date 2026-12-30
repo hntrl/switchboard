@@ -81,7 +81,9 @@ impl Store {
             Statement::ResumeKey { .. } | Statement::SkipEvent { .. } => {
                 self.recover(statement).await
             }
-            Statement::SetMcpToken { token, .. } => self.set_token(caller, statement, token).await,
+            Statement::SetMcpToken { .. } | Statement::SetAutoRefresh { .. } => {
+                self.alter_server(caller, statement).await
+            }
             Statement::DetachMcpServer { .. } => self.detach(caller, statement).await,
             Statement::AttachMcpServer { server, .. } | Statement::RefreshMcpServer { server } => {
                 Err(Error::Rejected(Diagnostic::new(

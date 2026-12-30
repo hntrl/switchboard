@@ -31,6 +31,7 @@ impl Display for Statement {
                 url,
                 listen,
                 token,
+                auto_refresh,
             } => {
                 let server = event_name(&server.value);
                 write!(f, "ATTACH MCP SERVER {server} URL {}", string(url))?;
@@ -40,10 +41,18 @@ impl Display for Statement {
                 if let Some(token) = token {
                     write!(f, " TOKEN {token}")?;
                 }
+                if *auto_refresh {
+                    f.write_str(" AUTO REFRESH ON")?;
+                }
                 Ok(())
             }
             Self::RefreshMcpServer { server } => {
                 write!(f, "ALTER MCP SERVER {} REFRESH", event_name(&server.value))
+            }
+            Self::SetAutoRefresh { server, on } => {
+                let server = event_name(&server.value);
+                let on = if *on { "ON" } else { "OFF" };
+                write!(f, "ALTER MCP SERVER {server} AUTO REFRESH {on}")
             }
             Self::SetMcpToken { server, token } => {
                 let server = event_name(&server.value);

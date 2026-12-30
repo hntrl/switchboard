@@ -234,6 +234,20 @@ impl Client {
         done.map(drop)
     }
 
+    /// Opens a stream that says when the event types change. `None` if the server doesn't
+    /// offer one.
+    pub async fn changes(&self) -> Result<Option<Messages>> {
+        let params = json!({ "notifications": { "eventsListChanged": true } });
+        let opened = async {
+            let mut messages = self.send("subscriptions/listen", params, &[]).await?;
+            let first = messages.next().await.transpose()?.unwrap_or_default();
+            let agreed = first["method"] == "notifications/subscriptions/acknowledged"
+                && first["params"]["notifications"]["eventsListChanged"] == true;
+            Ok(agreed.then_some(messages))
+        };
+        timely(opened).await
+    }
+
     async fn call<T: DeserializeOwned>(
         &self,
         method: &str,

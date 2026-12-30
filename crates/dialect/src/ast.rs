@@ -93,10 +93,17 @@ pub enum Statement {
         listen: Vec<Listen>,
         /// The bearer token to send it. Never in a recorded definition.
         token: Option<Secret>,
+        /// `AUTO REFRESH ON`: its event types are read again whenever they change.
+        auto_refresh: bool,
     },
     /// `ALTER MCP SERVER … REFRESH`.
     RefreshMcpServer {
         server: Name,
+    },
+    /// `ALTER MCP SERVER … AUTO REFRESH`.
+    SetAutoRefresh {
+        server: Name,
+        on: bool,
     },
     /// `ALTER MCP SERVER … TOKEN`.
     SetMcpToken {

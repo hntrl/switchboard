@@ -123,9 +123,10 @@ element      = column type { "NOT" "NULL" | "CHECK" "(" expr ")" }
              | "UNIQUE" "(" column { "," column } ")" ;
 
 attach       = "ATTACH" "MCP" "SERVER" name "URL" string [ "LISTEN" listen { "," listen } ]
-               [ "TOKEN" string ] ;
+               [ "TOKEN" string ] [ auto_refresh ] ;
 listen       = event [ "(" name "=" value { "," name "=" value } ")" ] ;
-alter_mcp    = "ALTER" "MCP" "SERVER" name ( "REFRESH" | "TOKEN" string ) ;
+alter_mcp    = "ALTER" "MCP" "SERVER" name ( "REFRESH" | auto_refresh | "TOKEN" string ) ;
+auto_refresh = "AUTO" "REFRESH" ( "ON" | "OFF" ) ;
 detach       = "DETACH" "MCP" "SERVER" name ;
 
 create_type  = "CREATE" "TARGET" "TYPE" [ "IF" "NOT" "EXISTS" ] name "VERSION" version
@@ -216,12 +217,14 @@ ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
   TOKEN 'a-bearer-token';
 
 ALTER MCP SERVER pagerduty REFRESH;             -- re-read events/list: new types, new versions
+ALTER MCP SERVER pagerduty AUTO REFRESH ON;     -- do that whenever they change
 ALTER MCP SERVER pagerduty TOKEN 'another';     -- reconnect with another token
 DETACH MCP SERVER pagerduty;                    -- stop listening; history stays
 ```
 
 - **It creates events.** There's one `EVENT` per listened type, `<server>.<event>`, with columns from that type's `payloadSchema`. Strings, integers, numbers, booleans and arrays of them get their own types, and anything else is `JSONB`. Every column is nullable. A field with no column is still in the stored payload, so `log` shows it in `data`.
-- **The server owns their definitions.** Only `ALTER MCP SERVER … REFRESH` changes them. It adds a version where the `payloadSchema` changed and keeps each listener's cursor. To listen to something else, `DETACH` and attach again.
+- **The server owns their definitions.** Only a refresh changes them. It adds a version where the `payloadSchema` changed and keeps each listener's cursor. To listen to something else, `DETACH` and attach again.
+- **`AUTO REFRESH ON` refreshes by itself.** It's off by default. The layer opens a `subscriptions/listen` stream and refreshes on `notifications/events/list_changed`, and it also reads `events/list` every 10 minutes, for servers that don't send it. A refresh that changes something is recorded with `mcp:<server>` as its caller, and one that doesn't isn't recorded. One that can't be made changes nothing, and `refresh_error` in `system.mcp_servers` says why until one succeeds.
 - **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe. `_appended_by` names the subscription, because an `eventId` is unique only within one.
 - **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped. A new listener starts from now. If the server says it skipped events, `last_gap` in `system.mcp_servers` says when.
 - **Failures don't lose events.** A listener that can't reach its server is `retrying`. One the server refuses for good, or that gets an event that doesn't fit its columns, is `stopped`, with the reason in `error` and its cursor where it was. A `REFRESH` or a restart tries again.
@@ -590,7 +593,7 @@ CREATE EVENT system.query.failed VERSION 1 (
 | --- | --- | --- |
 | `system.events`, `system.subscriptions`, `system.targets`, `system.target_types` | live resource | its current definition. `system.subscriptions` also has `origin` and `origin_key`, and `system.targets` has `workers_online` and `backlog` |
 | `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. While it's rebuilding, `position` is that of the rows it's read from |
-| `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap` |
+| `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap, refresh_error` |
 | `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, retry_at, status` (`idle`, `leased`, `parked`) |
 
 `position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `retry_at` is when that's tried again, and NULL if the key isn't waiting to. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.

@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS mcp_listeners (
   last_append timestamptz,
   last_gap timestamptz,
   status text NOT NULL,
-  error text
+  error text,
+  refresh_error text
 );
 
 -- The log and the catalog never hold these. A token is only for the URL it was given with.
@@ -144,7 +145,8 @@ impl Store {
                     "INSERT INTO mcp_listeners (event, server, offered, since, status) \
                      VALUES ($1, $2, $3, $4, 'starting') \
                      ON CONFLICT (event) DO UPDATE \
-                     SET since = excluded.since, status = excluded.status, error = NULL",
+                     SET since = excluded.since, status = excluded.status, error = NULL, \
+                     refresh_error = NULL",
                     &[event, &server.name, offered, &position],
                 )
                 .await?;
@@ -163,12 +165,11 @@ impl Store {
         })
     }
 
-    /// Runs `statement`, which gives its server `token`. Its listeners start again with it.
-    pub(crate) async fn set_token(
+    /// Runs `statement`, which changes one of its server's settings.
+    pub(crate) async fn alter_server(
         &self,
         caller: &str,
         statement: &Statement,
-        token: &Secret,
     ) -> Result<Outcome> {
         let mut client = self.connection().await?;
         let mut writer = Writer::begin(client.transaction().await?, caller).await?;
@@ -178,10 +179,17 @@ impl Store {
             unreachable!("the statement is an ALTER");
         };
         let position = record(&mut writer, statement, &change).await?;
-        keep_token(&writer.tx, server, token).await?;
-        let sql = "UPDATE mcp_listeners SET since = $2, status = 'starting', error = NULL \
-                   WHERE server = $1";
-        writer.tx.execute(sql, &[&server.name, &position]).await?;
+        if let Statement::SetMcpToken { token, .. } = statement {
+            keep_token(&writer.tx, server, token).await?;
+            // Its listeners start again, with the new token.
+            let sql = "UPDATE mcp_listeners SET since = $2, status = 'starting', error = NULL \
+                       WHERE server = $1";
+            writer.tx.execute(sql, &[&server.name, &position]).await?;
+        }
+        if !server.auto_refresh {
+            let sql = "UPDATE mcp_listeners SET refresh_error = NULL WHERE server = $1";
+            writer.tx.execute(sql, &[&server.name]).await?;
+        }
         self.commit(writer).await?;
         Ok(Outcome::McpServer {
             server: server.name.clone(),
@@ -293,20 +301,14 @@ impl Store {
         Ok(true)
     }
 
-    /// Records how `listener` is doing. The server could have put its token in `error`.
+    /// Records how `listener` is doing.
     pub async fn report(
         &self,
         listener: &Listener,
         status: Status,
         error: Option<&str>,
     ) -> Result<()> {
-        let token = self.token(&listener.server).await?;
-        let error = error.map(|error| match &token {
-            Some(token) => token.hide_in(error),
-            None => error.to_owned(),
-        });
-        // Postgres text can't hold NUL, and the error quotes the server.
-        let error = error.map(|error| error.replace('\0', ""));
+        let error = self.quotable(&listener.server, error).await?;
         self.connection()
             .await?
             .execute(
@@ -315,6 +317,28 @@ impl Store {
             )
             .await?;
         Ok(())
+    }
+
+    /// Records whether the last automatic refresh of `server` failed.
+    pub async fn report_refresh(&self, server: &McpServer, error: Option<&str>) -> Result<()> {
+        let error = self.quotable(server, error).await?;
+        let sql = "UPDATE mcp_listeners SET refresh_error = $2 WHERE server = $1";
+        let client = self.connection().await?;
+        client.execute(sql, &[&server.name, &error]).await?;
+        Ok(())
+    }
+
+    /// `error`, which may quote `server`, without its token and without NUL, which Postgres
+    /// text can't hold.
+    async fn quotable(&self, server: &McpServer, error: Option<&str>) -> Result<Option<String>> {
+        let Some(error) = error else {
+            return Ok(None);
+        };
+        let error = error.replace('\0', "");
+        Ok(Some(match self.token(server).await? {
+            Some(token) => token.hide_in(&error),
+            None => error,
+        }))
     }
 }
 

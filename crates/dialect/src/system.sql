@@ -17,7 +17,7 @@ CREATE EVENT system.mcp_server.attached VERSION 1 (
 
 CREATE EVENT system.mcp_server.altered VERSION 1 (
   name TEXT NOT NULL, url TEXT NOT NULL, definition TEXT NOT NULL, events TEXT[] NOT NULL, has_token BOOLEAN
-) DESCRIPTION 'An MCP server got another token, or its event types were read again. The columns are those of system.mcp_server.attached.';
+) DESCRIPTION 'An MCP server got another setting, or its event types were read again. The columns are those of system.mcp_server.attached.';
 
 CREATE EVENT system.mcp_server.detached VERSION 1 (
   name TEXT NOT NULL

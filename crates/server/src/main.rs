@@ -89,6 +89,7 @@ async fn serve(
 ) -> Result<()> {
     let config = Config {
         public_url: args.public_url.clone(),
+        ..Config::default()
     };
     let store = tokio::select! {
         store = Store::open(url) => store.context("couldn't open the log")?,

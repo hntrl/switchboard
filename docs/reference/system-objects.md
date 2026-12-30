@@ -59,6 +59,7 @@ One row for each event type of each attached server.
 | `cursor` | where the listener is in the server's events |
 | `last_append` | when it last added an event |
 | `last_gap` | when the server last said that it skipped some |
+| `refresh_error` | why the last automatic refresh of the server failed, if it did |
 
 ### system.target_types
 

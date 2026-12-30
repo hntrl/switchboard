@@ -158,8 +158,11 @@ impl<'a, 'b> Grammar<'a, 'b> {
                     let token = self.token()?;
                     return Ok(Statement::SetMcpToken { server, token });
                 }
+                if let Some(on) = self.auto_refresh()? {
+                    return Ok(Statement::SetAutoRefresh { server, on });
+                }
                 if !self.eat_word("REFRESH") {
-                    return Err(self.unexpected("REFRESH or TOKEN"));
+                    return Err(self.unexpected("REFRESH, AUTO REFRESH or TOKEN"));
                 }
                 Ok(Statement::RefreshMcpServer { server })
             }
@@ -256,6 +259,7 @@ impl<'a, 'b> Grammar<'a, 'b> {
                     url,
                     listen,
                     token,
+                    auto_refresh: self.auto_refresh()?.unwrap_or_default(),
                 })
             }
             "DETACH" => {
@@ -313,6 +317,21 @@ impl<'a, 'b> Grammar<'a, 'b> {
         self.event_segment()
     }
 
+    /// `[AUTO REFRESH {ON | OFF}]`
+    fn auto_refresh(&mut self) -> Result<Option<bool>> {
+        if !self.eat_word("AUTO") {
+            return Ok(None);
+        }
+        self.expect_word("REFRESH")?;
+        if self.eat_word("ON") {
+            return Ok(Some(true));
+        }
+        if self.eat_word("OFF") {
+            return Ok(Some(false));
+        }
+        Err(self.unexpected("ON or OFF"))
+    }
+
     /// A bearer token. The errors here don't quote what they found, which could be part of it.
     fn token(&mut self) -> Result<Secret> {
         let at = self.at();
@@ -326,9 +345,10 @@ impl<'a, 'b> Grammar<'a, 'b> {
             ));
         }
         let at = self.at();
-        if !matches!(self.peek().token, Token::EOF | Token::SemiColon) {
+        let ends = matches!(self.peek().token, Token::EOF | Token::SemiColon);
+        if !ends && !self.at_word("AUTO") {
             return Err(Diagnostic::new(
-                "expected `;` or the end of the statement after the token",
+                "expected AUTO REFRESH, `;` or the end of the statement after the token",
                 at,
             ));
         }

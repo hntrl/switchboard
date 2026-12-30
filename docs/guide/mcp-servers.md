@@ -71,6 +71,14 @@ When the server adds event types or changes their fields, read its list again:
 ALTER MCP SERVER pagerduty REFRESH;
 ```
 
+Or have Switchboard do it. It's off unless you ask for it, in `ATTACH` or later:
+
+```sql title="Pick them up as they appear"
+ALTER MCP SERVER pagerduty AUTO REFRESH ON;
+```
+
+Switchboard then reads the list again when the server says that it changed, and every 10 minutes in case it doesn't. A refresh that can't be made, such as one that drops a column a subscription reads, changes nothing, and `refresh_error` in `system.mcp_servers` says why.
+
 The server owns these definitions, so `ALTER EVENT` doesn't work on them. To listen to something else, detach the server and attach it again:
 
 ```sql title="Stop listening"
