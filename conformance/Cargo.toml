@@ -20,7 +20,7 @@ switchboard-mcp-events.workspace = true
 switchboard-postgres.workspace = true
 switchboard-server.workspace = true
 switchboard-store.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 tokio-postgres.workspace = true
 tokio-util.workspace = true
 

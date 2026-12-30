@@ -1,5 +1,6 @@
 target/
 /.postgres/
+/.mcp-conformance/
 node_modules/
 .venv/
 .langgraph_api/

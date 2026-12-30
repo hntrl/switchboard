@@ -11,9 +11,14 @@ const USAGE: &str = "usage: cargo xtask <command>
   gate                  fmt, clippy, boundaries, deny, then every test suite
   boundaries            check the layering rules in docs/invariants.md
   conformance [filter]  run conformance/slt files
+  mcp-conformance       run the MCP conformance suite's events scenarios against /mcp
   sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents
   site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
+
+/// The commit of the MCP conformance suite to run. Its events scenarios are in no release yet, only
+/// in <https://github.com/modelcontextprotocol/conformance/pull/521>.
+const MCP_SUITE: &str = "916ea9cc89f4bd384b16afae7767ea4ef612bba8";
 
 /// The suites that aren't Rust. `codex`, `pi` and `live-agents` build on `ts`, and `claude` on `ts`
 /// and `codex`.
@@ -43,6 +48,7 @@ fn main() -> Result<()> {
             ],
             filter,
         ),
+        ["mcp-conformance"] => mcp_conformance(),
         ["sdks"] => sdks(SDKS),
         ["sdks", name] => sdks(&[name]),
         ["site"] => site(),
@@ -83,10 +89,47 @@ fn gate() -> Result<()> {
     run(Command::new(cargo_bin())
         .args(["test", "--workspace", "--locked"])
         .env("INSTA_UPDATE", "no"))?;
+    mcp_conformance()?;
     sdks(SDKS)?;
     site()?;
     println!("gate: green");
     Ok(())
+}
+
+/// Runs the MCP conformance suite's events scenarios. conformance/mcp-expected-failures.yml lists
+/// what it can't check.
+fn mcp_conformance() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let directory = root.join(".mcp-conformance").join(MCP_SUITE);
+    let suite = directory.join("dist/index.js");
+    // Built last, so if it's there, so is the rest.
+    if !suite.exists() {
+        std::fs::create_dir_all(&directory)?;
+        let git = |args: &[&str]| run(Command::new("git").args(args).current_dir(&directory));
+        let url = "https://github.com/modelcontextprotocol/conformance";
+        git(&["init", "--quiet"])?;
+        git(&["fetch", "--quiet", "--depth", "1", url, MCP_SUITE])?;
+        git(&["checkout", "--quiet", "--force", "FETCH_HEAD"])?;
+        run(Command::new("npm")
+            .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+            .current_dir(&directory))?;
+        // The first of its code to run. It's from an unmerged pull request, so it gets no secrets.
+        run(Command::new("npm")
+            .args(["run", "--silent", "build"])
+            .env_clear()
+            .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+            .current_dir(&directory))?;
+    }
+    run(Command::new(cargo_bin())
+        .args([
+            "run",
+            "--quiet",
+            "--locked",
+            "-p",
+            "switchboard-conformance",
+        ])
+        .args(["--bin", "mcp_suite", "--"])
+        .arg(suite))
 }
 
 /// Runs the suites that aren't Rust. They start a server on a fresh log for each test.
