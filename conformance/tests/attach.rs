@@ -81,7 +81,7 @@ async fn a_restart_loses_and_repeats_nothing() {
         "SELECT _occurred_at, _appended_by FROM up.pr.opened LIMIT 1",
     )
     .await;
-    assert_eq!(rows[0]["_occurred_at"], "2026-01-02T03:04:05.000000Z");
+    assert_eq!(rows[0]["_occurred_at"], "2026-01-02 03:04:05+00");
     assert_eq!(rows[0]["_appended_by"], "mcp:up pr.opened (repo = 'a')");
 
     // The listeners stop, and then the server does.

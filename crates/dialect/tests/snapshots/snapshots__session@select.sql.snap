@@ -214,7 +214,7 @@ SELECT repo || body AS x FROM github.pr.opened
 hint: read JSONB as text with `->>`, then cast it: `(data->>'key')::INT`
 
 SELECT repo || at AS x FROM github.pr.opened
-=> error: 1:16: expected TEXT, got TIMESTAMPTZ
+=> SELECT repo || "at" AS x FROM github.pr.opened
 
 SELECT nullif(title, '') AS a, greatest(number, 1.5) AS b, least(at, '2026-01-01') AS c, lower(title) AS d, upper(title) AS e, length(title) AS f, trim(title) AS g FROM github.pr.opened
 => SELECT nullif(title, '') AS a, greatest(number, 1.5) AS b, least("at", '2026-01-01') AS c, lower(title) AS d, upper(title) AS e, length(title) AS f, trim(title) AS g FROM github.pr.opened

@@ -54,6 +54,7 @@ pub(crate) async fn create_tables(client: &mut ClientWrapper) -> Result<()> {
     crate::events::lock(&tx).await?;
     tx.batch_execute(TABLES).await?;
     tx.batch_execute(compiler::TABLES).await?;
+    tx.batch_execute(compiler::FUNCTIONS).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -374,7 +375,10 @@ async fn read(tx: &Transaction<'_>, build: &mut Build, head: i64) -> Result<()> 
     let is_last = events.len() < BATCH.try_into().expect("small");
     for event in events {
         let position: i64 = event.get(0);
-        let problem = attempt(tx, &build.plan.step, &[&build.id, &position]).await?;
+        let mut problem = attempt(tx, &build.plan.step, &[&build.id, &position]).await?;
+        if problem.is_some() && !build.plan.explained.is_empty() {
+            problem = attempt(tx, &build.plan.explained, &[&build.id, &position]).await?;
+        }
         if let Some(problem) = problem {
             build.position = position - 1;
             build.error = Some(format!("at the event {position}: {problem}"));
