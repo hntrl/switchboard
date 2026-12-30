@@ -29,7 +29,7 @@ There are four, and each has one job.
 | `CREATE / ALTER / DROP EVENT` | define and version event types |
 | `INSERT INTO <event> [IN RESPONSE TO (ids)]` | publish |
 | `SELECT … [AS OF POSITION n] [WITH (MIN_POSITION = n)]` | read events, `log`, and projections |
-| `ATTACH / ALTER … REFRESH / DETACH MCP SERVER` | attach an MCP Events producer |
+| `ATTACH / ALTER / DETACH MCP SERVER` | attach an MCP Events producer |
 | `CREATE / ALTER / DROP SUBSCRIPTION` | a keyed queue delivered to a target |
 | `RESUME KEY`, `SKIP EVENT` | recover a parked subscription key |
 | `CREATE TARGET TYPE`, `CREATE / ALTER / DROP TARGET` | typed delivery identities |
@@ -110,7 +110,7 @@ Keywords are case-insensitive. `expr` is as in Postgres, limited to what's liste
 
 ```ebnf
 statement    = create_event | alter_event | drop_event | insert | select
-             | attach | refresh | detach
+             | attach | alter_mcp | detach
              | create_type | drop_type | create_target | alter_target | drop_target
              | create_sub | alter_sub | drop_sub | resume | skip | show
              | create_proj | alter_proj | drop_proj | create_agg ;
@@ -122,9 +122,10 @@ schema       = "VERSION" version "(" [ element { "," element } ] ")" [ "DESCRIPT
 element      = column type { "NOT" "NULL" | "CHECK" "(" expr ")" }
              | "UNIQUE" "(" column { "," column } ")" ;
 
-attach       = "ATTACH" "MCP" "SERVER" name "URL" string [ "LISTEN" listen { "," listen } ] ;
+attach       = "ATTACH" "MCP" "SERVER" name "URL" string [ "LISTEN" listen { "," listen } ]
+               [ "TOKEN" string ] ;
 listen       = event [ "(" name "=" value { "," name "=" value } ")" ] ;
-refresh      = "ALTER" "MCP" "SERVER" name "REFRESH" ;
+alter_mcp    = "ALTER" "MCP" "SERVER" name ( "REFRESH" | "TOKEN" string ) ;
 detach       = "DETACH" "MCP" "SERVER" name ;
 
 create_type  = "CREATE" "TARGET" "TYPE" [ "IF" "NOT" "EXISTS" ] name "VERSION" version
@@ -211,10 +212,12 @@ ATTACH MCP SERVER github URL 'https://mcp.github.com';          -- every event t
 
 ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
   LISTEN incident.triggered (priority = 'P1'),                  -- SEP-3415 subscription arguments
-         incident.resolved;
+         incident.resolved
+  TOKEN 'a-bearer-token';
 
-ALTER MCP SERVER pagerduty REFRESH;    -- re-read events/list: new types, new versions
-DETACH MCP SERVER pagerduty;           -- stop listening; history stays
+ALTER MCP SERVER pagerduty REFRESH;             -- re-read events/list: new types, new versions
+ALTER MCP SERVER pagerduty TOKEN 'another';     -- reconnect with another token
+DETACH MCP SERVER pagerduty;                    -- stop listening; history stays
 ```
 
 - **It creates events.** There's one `EVENT` per listened type, `<server>.<event>`, with columns from that type's `payloadSchema`. Strings, integers, numbers, booleans and arrays of them get their own types, and anything else is `JSONB`. Every column is nullable. A field with no column is still in the stored payload, so `log` shows it in `data`.
@@ -222,7 +225,7 @@ DETACH MCP SERVER pagerduty;           -- stop listening; history stays
 - **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe. `_appended_by` names the subscription, because an `eventId` is unique only within one.
 - **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped. A new listener starts from now. If the server says it skipped events, `last_gap` in `system.mcp_servers` says when.
 - **Failures don't lose events.** A listener that can't reach its server is `retrying`. One the server refuses for good, or that gets an event that doesn't fit its columns, is `stopped`, with the reason in `error` and its cursor where it was. A `REFRESH` or a restart tries again.
-- **Credentials stay out of the log.** The service's own configuration holds each server's token and the public URL that webhooks need.
+- **Tokens stay out of the log.** A token is stored in a table of its own, by server and URL. No `system.*` event or view, printed statement, error or log line shows it, and `has_token` in `system.mcp_server.attached` and `altered` only says that there is one. `ALTER … TOKEN` replaces it and reconnects the server's listeners from their cursors, and `DETACH` deletes it.
 
 These listeners are the only outbound connections the layer makes. Producers that aren't MCP servers just `INSERT`.
 

@@ -30,16 +30,24 @@ impl Display for Statement {
                 server,
                 url,
                 listen,
+                token,
             } => {
                 let server = event_name(&server.value);
                 write!(f, "ATTACH MCP SERVER {server} URL {}", string(url))?;
                 if !listen.is_empty() {
                     write!(f, " LISTEN {}", list(listen))?;
                 }
+                if let Some(token) = token {
+                    write!(f, " TOKEN {token}")?;
+                }
                 Ok(())
             }
             Self::RefreshMcpServer { server } => {
                 write!(f, "ALTER MCP SERVER {} REFRESH", event_name(&server.value))
+            }
+            Self::SetMcpToken { server, token } => {
+                let server = event_name(&server.value);
+                write!(f, "ALTER MCP SERVER {server} TOKEN {token}")
             }
             Self::DetachMcpServer { server } => {
                 write!(f, "DETACH MCP SERVER {}", event_name(&server.value))

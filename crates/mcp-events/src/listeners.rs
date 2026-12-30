@@ -10,7 +10,7 @@ use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde_json::Value;
 use switchboard_dialect::Diagnostic;
-use switchboard_dialect::ast::Statement;
+use switchboard_dialect::ast::{Secret, Statement};
 use switchboard_dialect::catalog::{McpServer, Offer};
 use switchboard_dialect::types::{Const, Type};
 use switchboard_store::{Arrival, Batch, Error, Listener, Outcome, Status, Store};
@@ -29,11 +29,9 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// How long a stream has to confirm its subscription.
 const CONFIRM: Duration = Duration::from_secs(30);
 
-/// What the service knows about MCP servers that the log mustn't hold.
+/// How MCP servers can reach this service.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
-    /// The bearer token for each server, by its URL.
-    pub tokens: HashMap<String, String>,
     /// The `https` URL where MCP servers can reach this service, to receive webhooks.
     pub public_url: Option<String>,
 }
@@ -41,9 +39,8 @@ pub struct Config {
 pub struct Listeners {
     pub(crate) store: Arc<Store>,
     http: reqwest::Client,
-    tokens: HashMap<String, String>,
     pub(crate) receiver: Receiver,
-    /// Wakes [`Self::run`] when a server is attached, refreshed or detached.
+    /// Wakes [`Self::run`] when a server is attached, altered or detached.
     changed: watch::Sender<()>,
 }
 
@@ -114,7 +111,6 @@ impl Listeners {
         Self {
             store,
             http,
-            tokens: config.tokens,
             receiver: Receiver::new(config.public_url),
             changed: watch::Sender::new(()),
         }
@@ -133,12 +129,25 @@ impl Listeners {
                 let server = self.store.catalog().await?.attaching(statement)?;
                 let refused = |problem: String| Error::Rejected(Diagnostic::new(problem, name.at));
                 check_url(&server.url).map_err(refused)?;
-                let offered = self.client(&server).list().await;
-                let offered = offered.map_err(|fault| refused(fault.to_string()))?;
+                let token = match statement {
+                    Statement::AttachMcpServer { token, .. } => token.clone(),
+                    _ => self.store.token(&server).await?,
+                };
+                let offered = self.client(&server, token.clone()).list().await;
+                let offered = offered.map_err(|fault| {
+                    let problem = fault.to_string();
+                    refused(match token {
+                        // The server could have quoted it.
+                        Some(token) => token.hide_in(&problem),
+                        None => problem,
+                    })
+                })?;
                 let offers: Vec<Offer> = offered.into_iter().map(offer).collect();
                 self.store.attach(caller, statement, &offers).await?
             }
-            Statement::DetachMcpServer { .. } => self.store.execute(caller, statement).await?,
+            Statement::SetMcpToken { .. } | Statement::DetachMcpServer { .. } => {
+                self.store.execute(caller, statement).await?
+            }
             _ => return self.store.execute(caller, statement).await,
         };
         self.changed.send_replace(());
@@ -180,8 +189,7 @@ impl Listeners {
         }
     }
 
-    pub(crate) fn client(&self, server: &McpServer) -> Client {
-        let token = self.tokens.get(&server.url).cloned();
+    fn client(&self, server: &McpServer, token: Option<Secret>) -> Client {
         Client::new(self.http.clone(), server.url.clone(), token)
     }
 
@@ -215,7 +223,8 @@ impl Listeners {
 
     /// Subscribes in the best way the server offers: push, then poll, then webhook.
     async fn connect(&self, listener: &mut Listener) -> Listening {
-        let client = self.client(&listener.server);
+        let token = self.store.token(&listener.server).await?;
+        let client = self.client(&listener.server, token);
         let mut events = client.list().await?.into_iter();
         let Some(event) = events.find(|event| event.name == listener.offered) else {
             return Err(Trouble::Stop(
@@ -492,7 +501,7 @@ fn check_url(url: &str) -> Result<(), String> {
         return Err(format!("'{url}' isn't an http or https URL"));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("the URL can't hold a password: give the service a token".to_owned());
+        return Err("the URL can't hold a password: use TOKEN".to_owned());
     }
     Ok(())
 }

@@ -117,4 +117,4 @@ cargo run -p switchboard-server            # http://127.0.0.1:7922/mcp
 
 It keeps its log where an installed one would, so give it `--data-dir` to try something on another. Point an MCP client at the URL, with a `Switchboard-Caller` header to name the caller.
 
-For attached MCP servers, `--mcp-tokens` names a JSON file of bearer tokens by server URL, and `--public-url` is where servers that deliver by webhook can reach `/webhooks/mcp`.
+For attached MCP servers, `--public-url` is where the ones that deliver by webhook can reach `/webhooks/mcp`.

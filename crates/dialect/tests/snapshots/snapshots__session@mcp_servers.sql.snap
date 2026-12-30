@@ -49,6 +49,34 @@ ALTER MCP SERVER hg REFRESH
 => error: 1:18: no MCP server `hg` is attached
 hint: did you mean `gh`?
 
+ALTER MCP SERVER gh TOKEN 'never-shown'
+=> ALTER MCP SERVER gh TOKEN <hidden>
+
+ALTER MCP SERVER hg TOKEN 'never-shown'
+=> error: 1:18: no MCP server `hg` is attached
+hint: did you mean `gh`?
+
+ALTER MCP SERVER gh TOKEN
+=> error: expected the token, in single quotes
+
+ALTER MCP SERVER gh TOKEN never-shown
+=> error: 1:27: expected the token, in single quotes
+
+ALTER MCP SERVER gh TOKEN "never-shown"
+=> error: 1:27: expected the token, in single quotes
+
+ALTER MCP SERVER gh TOKEN 'never' 'shown'
+=> error: 1:35: expected `;` or the end of the statement after the token
+
+ALTER MCP SERVER gh TOKEN 'never shown'
+=> error: 1:27: a token is ASCII letters, digits and punctuation, without spaces
+
+ALTER MCP SERVER gh TOKEN ''
+=> error: 1:27: a token is ASCII letters, digits and punctuation, without spaces
+
+ALTER MCP SERVER gh URL 'https://mcp.example/other'
+=> error: 1:21: expected REFRESH or TOKEN, found `URL`
+
 ATTACH MCP SERVER two URL 'https://mcp.example/github' LISTEN "clock-tock"
 => error: 1:63: the MCP server offers no `"clock-tock"`
 hint: did you mean `"clock-tick"`?

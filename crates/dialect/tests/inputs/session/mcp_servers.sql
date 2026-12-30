@@ -24,6 +24,24 @@ ALTER MCP SERVER gh REFRESH
 
 ALTER MCP SERVER hg REFRESH
 
+ALTER MCP SERVER gh TOKEN 'never-shown'
+
+ALTER MCP SERVER hg TOKEN 'never-shown'
+
+ALTER MCP SERVER gh TOKEN
+
+ALTER MCP SERVER gh TOKEN never-shown
+
+ALTER MCP SERVER gh TOKEN "never-shown"
+
+ALTER MCP SERVER gh TOKEN 'never' 'shown'
+
+ALTER MCP SERVER gh TOKEN 'never shown'
+
+ALTER MCP SERVER gh TOKEN ''
+
+ALTER MCP SERVER gh URL 'https://mcp.example/other'
+
 ATTACH MCP SERVER two URL 'https://mcp.example/github' LISTEN "clock-tock"
 
 ATTACH MCP SERVER two URL 'https://mcp.example/github' LISTEN "clock-tick" (every = 5)

@@ -154,7 +154,13 @@ impl<'a, 'b> Grammar<'a, 'b> {
             }
             "ALTER" if self.at_word("MCP") => {
                 let server = self.mcp_server()?;
-                self.expect_word("REFRESH")?;
+                if self.eat_word("TOKEN") {
+                    let token = self.token()?;
+                    return Ok(Statement::SetMcpToken { server, token });
+                }
+                if !self.eat_word("REFRESH") {
+                    return Err(self.unexpected("REFRESH or TOKEN"));
+                }
                 Ok(Statement::RefreshMcpServer { server })
             }
             "ALTER" if self.eat_word("SUBSCRIPTION") => {
@@ -240,10 +246,16 @@ impl<'a, 'b> Grammar<'a, 'b> {
                 } else {
                     Vec::new()
                 };
+                let token = if self.eat_word("TOKEN") {
+                    Some(self.token()?)
+                } else {
+                    None
+                };
                 Ok(Statement::AttachMcpServer {
                     server,
                     url,
                     listen,
+                    token,
                 })
             }
             "DETACH" => {
@@ -299,6 +311,28 @@ impl<'a, 'b> Grammar<'a, 'b> {
         self.expect_word("MCP")?;
         self.expect_word("SERVER")?;
         self.event_segment()
+    }
+
+    /// A bearer token. The errors here don't quote what they found, which could be part of it.
+    fn token(&mut self) -> Result<Secret> {
+        let at = self.at();
+        let Token::SingleQuotedString(token) = self.parser.next_token().token else {
+            return Err(Diagnostic::new("expected the token, in single quotes", at));
+        };
+        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(Diagnostic::new(
+                "a token is ASCII letters, digits and punctuation, without spaces",
+                at,
+            ));
+        }
+        let at = self.at();
+        if !matches!(self.peek().token, Token::EOF | Token::SemiColon) {
+            return Err(Diagnostic::new(
+                "expected `;` or the end of the statement after the token",
+                at,
+            ));
+        }
+        Ok(Secret::new(token))
     }
 
     /// `event [(argument = value, …)]`

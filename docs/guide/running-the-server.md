@@ -14,7 +14,6 @@ Switchboard is one program and one data directory. There are no releases yet, so
 | `--listen` | `SWITCHBOARD_LISTEN` | the address to listen on, `127.0.0.1:7922` by default |
 | `--allow-host` | | another `Host` to answer to, besides loopback. Repeat it for more |
 | `--allow-origin` | `SWITCHBOARD_ALLOW_ORIGIN` | an origin whose web pages can [read the log](#let-a-web-page-read-it), such as `http://localhost:5173`. Repeat it for more, or separate them with commas. None by default |
-| `--mcp-tokens` | `SWITCHBOARD_MCP_TOKENS` | a JSON file of tokens for [attached MCP servers](mcp-servers.md#give-it-a-token), by URL |
 | `--public-url` | `SWITCHBOARD_PUBLIC_URL` | the `https` address where MCP servers can deliver webhooks |
 
 For example, to build it once and run the binary:

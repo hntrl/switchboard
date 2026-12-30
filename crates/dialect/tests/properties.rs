@@ -612,6 +612,8 @@ fn statement() -> impl Strategy<Value = Statement> {
                 server,
                 url,
                 listen,
+                // A statement with one doesn't parse as it prints.
+                token: None,
             }
         }),
         name().prop_map(|server| Statement::RefreshMcpServer { server }),

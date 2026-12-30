@@ -12,12 +12,12 @@ CREATE EVENT system.event.dropped VERSION 1 (
 ) DESCRIPTION 'An event type was dropped. Its events stay in the log.';
 
 CREATE EVENT system.mcp_server.attached VERSION 1 (
-  name TEXT NOT NULL, url TEXT NOT NULL, definition TEXT NOT NULL, events TEXT[] NOT NULL
-) DESCRIPTION 'An MCP server was attached. `definition` is its ATTACH statement, and `events` are the event types it listens to, by the server''s names for them.';
+  name TEXT NOT NULL, url TEXT NOT NULL, definition TEXT NOT NULL, events TEXT[] NOT NULL, has_token BOOLEAN
+) DESCRIPTION 'An MCP server was attached. `definition` is its ATTACH statement without the token, `has_token` says whether there is one, and `events` are the event types it listens to, by the server''s names for them.';
 
 CREATE EVENT system.mcp_server.altered VERSION 1 (
-  name TEXT NOT NULL, url TEXT NOT NULL, definition TEXT NOT NULL, events TEXT[] NOT NULL
-) DESCRIPTION 'An MCP server''s event types were read again. The columns are those of system.mcp_server.attached.';
+  name TEXT NOT NULL, url TEXT NOT NULL, definition TEXT NOT NULL, events TEXT[] NOT NULL, has_token BOOLEAN
+) DESCRIPTION 'An MCP server got another token, or its event types were read again. The columns are those of system.mcp_server.attached.';
 
 CREATE EVENT system.mcp_server.detached VERSION 1 (
   name TEXT NOT NULL

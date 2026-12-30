@@ -16,9 +16,10 @@ ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
 | part | |
 | --- | --- |
 | the name | the first part of its events' names, such as `pagerduty.incident.triggered` |
-| `URL '…'` | the server's MCP endpoint. Its [token](../../guide/mcp-servers.md#give-it-a-token) is set on the Switchboard server, never here |
+| `URL '…'` | the server's MCP endpoint. It can't hold a password |
 | `LISTEN …` | which of its event types to listen to, by the server's names. All of them if you leave it out |
 | `(name = value)` | arguments the server takes for that type, such as a filter |
+| `TOKEN '…'` | a [bearer token](../../guide/mcp-servers.md#give-it-a-token) to send the server. The log and the system views never show it |
 
 Switchboard reads the server's list of event types and creates one for each that it listens to. Listening starts from now.
 
@@ -42,7 +43,13 @@ ALTER MCP SERVER pagerduty REFRESH;
 
 Adds new types, and a new version of each type whose schema changed. Listeners stay where they were, and one that had stopped tries again.
 
-`REFRESH` is the only change you can make. To listen to something else, detach the server and attach it again.
+```sql title="Change its token"
+ALTER MCP SERVER pagerduty TOKEN 'your-new-token';
+```
+
+Its listeners reconnect with the new token and carry on from where they were.
+
+To listen to something else, detach the server and attach it again.
 
 ## DETACH MCP SERVER
 
@@ -50,7 +57,7 @@ Adds new types, and a new version of each type whose schema changed. Listeners s
 DETACH MCP SERVER pagerduty;
 ```
 
-Its events stay in `log`.
+Its events stay in `log`. Its token is deleted.
 
 ## SHOW MCP SERVERS
 

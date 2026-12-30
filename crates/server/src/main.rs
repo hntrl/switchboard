@@ -1,15 +1,14 @@
 //! The Switchboard server.
 
-use std::collections::HashMap;
 use std::future::{Future, IntoFuture, pending};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 use std::{env, io};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use clap::Parser;
 use switchboard_mcp_events::{Config, Listeners};
 use switchboard_postgres::Postgres;
@@ -56,10 +55,6 @@ struct Args {
     )]
     allowed_origins: Vec<String>,
 
-    /// A JSON file of bearer tokens for attached MCP servers, by URL.
-    #[arg(long, env = "SWITCHBOARD_MCP_TOKENS")]
-    mcp_tokens: Option<PathBuf>,
-
     /// The `https` URL where MCP servers can reach this one, for those that deliver by
     /// webhook. Only `/webhooks/mcp` has to be public.
     #[arg(long, env = "SWITCHBOARD_PUBLIC_URL")]
@@ -92,9 +87,7 @@ async fn serve(
     postgres: Option<&mut Postgres>,
     mut stop: impl Future<Output = ()> + Unpin,
 ) -> Result<()> {
-    let tokens = args.mcp_tokens.as_deref();
     let config = Config {
-        tokens: tokens.map_or(Ok(HashMap::new()), read_tokens)?,
         public_url: args.public_url.clone(),
     };
     let store = tokio::select! {
@@ -160,12 +153,4 @@ fn default_data_dir() -> Result<PathBuf> {
         _ => home()?.join(".local/share"),
     };
     Ok(data.join("switchboard"))
-}
-
-fn read_tokens(path: &Path) -> Result<HashMap<String, String>> {
-    let text = std::fs::read_to_string(path);
-    let text = text.with_context(|| format!("couldn't read {}", path.display()))?;
-    // The error could quote a token.
-    serde_json::from_str(&text)
-        .map_err(|_| anyhow!("{} isn't a JSON object of tokens by URL", path.display()))
 }

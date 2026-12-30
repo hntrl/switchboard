@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use sse_stream::SseStream;
+use switchboard_dialect::ast::Secret;
 
 use crate::rpc::{self, EXTENSION, PROTOCOL};
 
@@ -127,12 +128,12 @@ pub type Messages = Pin<Box<dyn Stream<Item = Result<Value>> + Send>>;
 pub struct Client {
     http: reqwest::Client,
     url: String,
-    token: Option<String>,
+    token: Option<Secret>,
     next_id: AtomicU64,
 }
 
 impl Client {
-    pub fn new(http: reqwest::Client, url: String, token: Option<String>) -> Self {
+    pub fn new(http: reqwest::Client, url: String, token: Option<Secret>) -> Self {
         Self {
             http,
             url,
@@ -280,7 +281,7 @@ impl Client {
             .header("mcp-protocol-version", PROTOCOL)
             .header("mcp-method", method);
         if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
+            request = request.bearer_auth(token.reveal());
         }
         for (name, value) in headers {
             request = request.header(name, header_value(value));
