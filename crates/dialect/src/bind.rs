@@ -630,7 +630,11 @@ pub fn subscription(
     partition_by: &[ast::Name],
     options: &[(&ast::OptionDef, ast::Name)],
 ) -> Result<Subscription> {
-    let (query, scope) = scoped(catalog, query)?;
+    let ticks = match query.from.as_slice() {
+        [Source::Cron(cron)] => Some(cron.ticks(query)),
+        _ => None,
+    };
+    let (query, scope) = scoped(catalog, ticks.as_ref().unwrap_or(query))?;
     let what = match &query.relation {
         Relation::Log | Relation::Events { .. } => None,
         Relation::View { view, .. } => Some(format!("`{}` is a view", view.name())),
@@ -1124,6 +1128,17 @@ fn read(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Vec<ScopeCol
         key: PAYLOAD.to_owned(),
         ..ScopeColumn::new("data", Type::Jsonb)
     };
+    let cron = sources.iter().find_map(|source| match source {
+        Source::Cron(cron) => Some(cron),
+        _ => None,
+    });
+    if let Some(cron) = cron {
+        return Err(Diagnostic::new(
+            "only a subscription reads `CRON(…)`, and it reads nothing else",
+            cron.schedule.at,
+        )
+        .hint("`SELECT * FROM system.cron.ticked` reads the ticks so far"));
+    }
     if sources.contains(&Source::Log) {
         if sources.len() > 1 {
             return Err(Diagnostic::new(
@@ -1175,7 +1190,7 @@ fn read(catalog: &Catalog, sources: &[Source]) -> Result<(Relation, Vec<ScopeCol
     let mut reads: BTreeMap<String, Read> = BTreeMap::new();
     for source in sources {
         let (events, version) = match source {
-            Source::Log => unreachable!("handled above"),
+            Source::Log | Source::Cron(_) => unreachable!("handled above"),
             Source::Event { name, version } => (vec![(catalog.event(name)?, name.at)], *version),
             Source::Prefix(name) => (
                 catalog

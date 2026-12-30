@@ -5,7 +5,7 @@ How docs/spec.md is built. The spec is normative; this page explains where each 
 ## Components
 
 - **Core (pure and storage):** `switchboard-dialect` (sqlparser-rs dialect, typed AST, agent-facing diagnostics, binder; no IO), `switchboard-compiler` (AST to Postgres SQL: event views with upcasts, prefix unions, AS OF filters, subscription predicates, projection fold plans), `switchboard-store` (schema, the single-writer insert path, catalog folding, leases, listener cursors, projection state). `switchboard-postgres` carries the Postgres 17 that all of this runs on, and starts and stops it.
-- **Service:** `switchboard-server`, one binary with its Postgres inside: the `run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, live reads, MCP server listeners, projectors, the lease reaper. `switchboard-mcp-events` is the only crate with an HTTP client.
+- **Service:** `switchboard-server`, one binary with its Postgres inside: the `run_statement` MCP tool, the worker protocol, the read-only MCP Events surface, live reads, MCP server listeners, projectors, the lease reaper, the scheduler. `switchboard-mcp-events` is the only crate with an HTTP client.
 - **Edge (dials in):** thin worker SDKs (`sdks/ts`, `sdks/python`), the workers (`workers/langgraph` in Python, `workers/codex`, `workers/claude` and `workers/pi` in TypeScript), and the `swb` CLI.
 
 Dependencies only point inward: edge → service → core. `dialect` imports nothing of ours, and no core package imports a worker or knows about threads or sessions.
@@ -31,6 +31,7 @@ Postgres can't run inside another process, so the server runs it as a child, on 
 | Read-only MCP Events surface | our own `events/list`, `events/poll` and `events/stream` handlers over the log. A stream wakes when this process appends, and checks for other processes' appends every second |
 | Live reads | `GET /live`, as server-sent events. A read of projections waits for `Store::project` to move one, and any other for the log to grow, so nothing polls for each client. The projector's pass every second also finds what other processes did. Each client keeps its last result, and a new one is sent only if it differs |
 | Subscriptions and leases | `subscription_events` queues each key's events, and `subscription_keys` holds its position and lease. `take` first queues what the subscription hasn't read, then leases free keys with `SELECT … FOR UPDATE SKIP LOCKED`. It works out the options that come from the event there too |
+| Schedules | every second, `Store::tick` appends a `system.cron.ticked` for each live subscription's schedule that has come up. The tick's id is its schedule, zone and time, so a time is there once whoever looks. Defining a subscription appends what's due first, so it starts after that |
 | Lease tokens | a random `token` on `subscription_keys`, set by `take` and separate from the lease's id. An ack moves it to `runs`, where it stays until the worker ends the run or stops extending it. On `/mcp` it says which run is asking, and gives no power over the lease |
 | Worker protocol | JSON-RPC over HTTP on the service (`subscriptions/take`, `/ack`, `/extend`, `/release`), with long-polling `take` |
 | Catalog events and live tails | catalog DDL inserts `system.*` events. Tails use `LISTEN/NOTIFY` plus position catch-up |

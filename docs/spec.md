@@ -167,7 +167,8 @@ value        = literal | "ARRAY" "[" [ literal { "," literal } ] "]" ;
 select       = "SELECT" [ "DISTINCT" ] items from [ join ] [ "AS" "OF" "POSITION" integer ]
                [ "WITH" "(" "MIN_POSITION" "=" integer ")" ] rows [ "HAVING" expr ]
                [ "ORDER" "BY" order { "," order } ] [ "LIMIT" integer ] [ "OFFSET" integer ] ;
-events       = "SELECT" items from [ "WHERE" expr ] ;
+events       = "SELECT" items ( from | "FROM" cron [ [ "AS" ] alias ] ) [ "WHERE" expr ] ;
+cron         = "CRON" "(" string [ "," string ] ")" ;
 from         = "FROM" source { "," source } [ [ "AS" ] alias ] ;
 join         = [ "INNER" | "LEFT" [ "OUTER" ] ] "JOIN" source [ [ "AS" ] alias ] "ON" expr ;
 rows         = [ "WINDOW" "SESSION" "(" duration ")" ] [ "WHERE" expr ]
@@ -269,6 +270,28 @@ CREATE SUBSCRIPTION support_threads AS
 
 `ALTER SUBSCRIPTION` states the whole definition again, and a clause left out goes back to its default. It can't change `PARTITION BY`, because the keys would be different ones. A statement that would leave a subscription's query without a column it uses is refused.
 
+### Schedules
+
+A subscription can read a schedule instead of events. Each time it comes up, the layer appends a **tick**, and the subscription delivers that like any other event:
+
+```sql
+-- 9:00 from Monday to Friday, in Los Angeles
+CREATE SUBSCRIPTION morning_report AS
+  SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles')
+  DELIVER TO support_agent
+  WITH (prompt = 'Write up what came in since the last report.');
+```
+
+- **The schedule** has the five fields of cron: minute, hour, day of month, month and day of week. A field is `*`, a number, a range such as `1-5`, a step such as `*/15` or `8-18/2`, or a list of those. Months and days of the week can be names, such as `JAN` and `MON`, and Sunday is `0` or `7`. When both the day of month and the day of week are set, a day that matches either one counts.
+- **The time zone** is an IANA name, and `UTC` if it's left out. The zones are the ones built into the layer, so every server on a log has the same.
+- **A tick** is a `system.cron.ticked` event with `schedule`, `time_zone` and `scheduled_at`. Its `_occurred_at` is the scheduled time too, however late it was appended. `CRON(…)` reads only the ticks of its own schedule and zone.
+- **There's one tick for each schedule and time.** Restarts and several servers don't add more, and subscriptions with the same schedule and zone read the same one. A schedule is the same if it's written the same, whatever the spaces.
+- **A schedule ticks only while a subscription reads it.** A new subscription, or one altered to another schedule, starts with the next time.
+- **Times that were missed** while no server was running get one tick, for the last of them.
+- **When clocks change,** a schedule with only numbers, ranges and lists for its minute and hour comes up once for each time it names. If the clocks skip that time, it comes up when they jump, and if they repeat it, only the first time. One with a `*` or a step follows the clock: what's skipped doesn't come up, and what's repeated comes up twice.
+
+`CRON(…)` is a subscription's only source. Nothing else reads it: `SELECT * FROM system.cron.ticked` has the ticks so far.
+
 ### What a key does
 
 A key is the `PARTITION BY` value, such as call 42. It's the unit of:
@@ -324,7 +347,7 @@ Delivery is at-least-once: ack after the harness accepts, never before. A worker
 
 ### Lease tokens and `DELIVER TO CURRENT`
 
-Every lease carries a **token**, which belongs to the run it starts and lasts until that run ends. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. The agent inside Codex, Claude or Pi then talks to the layer on its own connection, and that gives two things:
+Every lease carries a **token**, which belongs to the run it starts and lasts until that run ends. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. A LangGraph run gets the token in its context instead, for the graph's own MCP client to send. The agent then talks to the layer on its own connection, and that gives two things:
 
 - **Provenance.** The mounted tool adds `IN RESPONSE TO (leased event ids)` to the agent's inserts, after any ids the agent names itself, and `_appended_by` is the run's target. Every delivery of a key has the same name, so an `_id` the agent repeats on a redelivery is a duplicate. The layer's insert path never looks at leases.
 - **`DELIVER TO CURRENT`.** This resolves the token to the run's own target, key and options, so later events come back to the same session:
@@ -570,6 +593,11 @@ CREATE EVENT system.subscription.altered VERSION 1 (/* same columns */);
 CREATE EVENT system.subscription.dropped VERSION 1 (name TEXT NOT NULL);
 --   likewise system.event.*, system.projection.*, system.target.*, system.target_type.*,
 --   system.aggregate.created, and system.mcp_server.attached / altered / detached
+
+-- the schedule of a subscription that reads CRON(…) came up
+CREATE EVENT system.cron.ticked VERSION 1 (
+  schedule TEXT NOT NULL, time_zone TEXT NOT NULL, scheduled_at TIMESTAMPTZ NOT NULL
+);
 
 -- subscription keys
 CREATE EVENT system.key.parked VERSION 1 (

@@ -125,11 +125,14 @@ LIMIT 20;
 | `system.aggregate.created` | `name`, `definition` |
 | `system.event.dropped`, and `.dropped` for a target type, target, subscription or projection | `name` |
 | `system.mcp_server.detached` | `name` |
+| `system.cron.ticked` | `schedule`, `time_zone`, `scheduled_at` |
 | `system.key.parked` | `subscription`, `key`, `positions`, `error`, `attempts` |
 | `system.query.failed` | `subscription`, `position`, `event`, `key`, `error` |
 
 `system.query.failed` means that a subscription skipped the event at `position`, of the type `event`, because its query [failed on it](sql/subscriptions.md#events-the-query-fails-on), or it had NULL for a `NOT NULL` option. `key` is NULL if the `WHERE` or `PARTITION BY` failed. If it fails on a `system.query.failed` event itself, that's skipped without another.
 
-`_appended_by` is whoever ran the statement, except for `system.key.parked` and `system.query.failed`, which are by `switchboard`.
+`system.cron.ticked` is a time that the schedule of [`FROM CRON(…)`](sql/subscriptions.md#cron) came up. There's one for each schedule, time zone and time, and only while a subscription uses the schedule. `scheduled_at` and `_occurred_at` are that time, and `_recorded_at` is when it was written.
+
+`_appended_by` is whoever ran the statement, except for `system.cron.ticked`, `system.key.parked` and `system.query.failed`, which are by `switchboard`.
 
 There's no event for a delivery that worked, or for a key that was resumed. `system.keys` has the current state.
