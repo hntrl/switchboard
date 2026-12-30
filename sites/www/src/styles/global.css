@@ -19,7 +19,7 @@
     @apply scroll-pt-28 sm:scroll-pt-20;
   }
   body {
-    @apply bg-paper font-sans text-ink antialiased;
+    @apply font-sans text-ink antialiased;
   }
   mark {
     @apply bg-orange/25 text-inherit;

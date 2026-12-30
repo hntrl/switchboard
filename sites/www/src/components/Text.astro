@@ -1,0 +1,10 @@
+---
+/** A line of copy, with what's in backticks set as code. */
+interface Props {
+  text: string;
+}
+
+const parts = Astro.props.text.split("`");
+---
+
+{parts.map((part, at) => (at % 2 ? <code class="font-mono text-[0.9em]">{part}</code> : part))}
