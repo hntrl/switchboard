@@ -239,5 +239,5 @@ Switchboard, the pages are in docs/.
 
 - `guide/`: getting-started, why-switchboard, events, mcp-servers, subscriptions, agent-runs, projections, running-the-server
 - `workers/`: overview, codex, claude, pi, langgraph, custom, typescript-sdk, python-sdk
-- `reference/`: run-statement, sql/overview, sql/events, sql/insert, sql/select, sql/mcp-servers, sql/subscriptions, sql/targets, sql/projections, system-objects, worker-protocol, mcp-events, spec
+- `reference/`: run-statement, mcp-events, sql/overview, sql/events, sql/insert, sql/select, sql/mcp-servers, sql/subscriptions, sql/targets, sql/projections, system-objects, worker-protocol, spec
 - `cli/`: overview, docs
