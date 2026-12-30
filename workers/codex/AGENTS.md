@@ -36,9 +36,15 @@ and runs Codex with `@openai/codex-sdk`. It never parses SQL or touches Postgres
 cargo xtask sdks codex      # from the repo root
 ```
 
-tests/stand-in.ts stands in for the `codex` binary, and tests/model.ts for the model behind it,
-which reads its script from the prompt. After changing the worker or the SDK's version, run the
-same suite on the real binary. It still uses the scripted model, so it needs no API key:
+The suite replays transcripts of the real `codex` binary, so it needs neither that nor an API key.
+tests/transcripts/ has one per test: how the worker started Codex, what each one said, and what the
+model was asked. A replay fails when the worker starts Codex another way or tells it something else.
+It makes Codex's calls to the layer again, with the token it's given. What differs each time, like a
+path or a token, is a name in the file. sdks/ts/tests/transcript.ts does both.
+
+After changing the worker, a test or the SDK's version, record the transcripts again and commit
+them. This runs the real binary, on a model that reads its script from the prompt (tests/model.ts).
+Do the same in workers/claude, whose chain test also runs Codex:
 
 ```sh
 pnpm --filter "@switchboard/codex..." install

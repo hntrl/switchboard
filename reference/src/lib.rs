@@ -100,6 +100,40 @@ impl Log {
         }
     }
 
+    /// The position of the last event.
+    pub fn head(&self) -> usize {
+        self.events.len()
+    }
+
+    /// Appends a `system.error` the store recorded: a projection that stopped. Which
+    /// expressions fail is up to Postgres, so this can only check that the projection may
+    /// fail at the position the event names.
+    pub fn stopped(&mut self, id: String, data: Map<String, Value>) -> Result<()> {
+        let name = data.get("name").and_then(Value::as_str).unwrap_or_default();
+        let until = data.get("position").and_then(Value::as_u64).unwrap_or(0);
+        let projection = self.catalog.projected(&name.into())?;
+        let until = usize::try_from(until).expect("64 bits");
+        if self.projection(&projection, until).is_ok() {
+            return Err(Error::Rejected(format!("{name} can't fail at {until}")));
+        }
+        self.append("system.error", id, data, "switchboard");
+        Ok(())
+    }
+
+    /// Appends an event of the log's own.
+    fn append(&mut self, name: &str, id: String, data: Map<String, Value>, by: &str) {
+        self.events.push(Event {
+            name: name.to_owned(),
+            version: 1,
+            id,
+            data,
+            occurred_at: None,
+            recorded_at: Timestamp::now(),
+            appended_by: by.to_owned(),
+            in_response_to: Vec::new(),
+        });
+    }
+
     fn select(&self, select: &ast::Select) -> Result<Vec<Map<String, Value>>> {
         let bound = bind::select(&self.catalog, select)?;
         let head = self.events.len();
@@ -287,16 +321,7 @@ impl Log {
             unreachable!("built as an object above");
         };
         let position = self.events.len() + 1;
-        self.events.push(Event {
-            name: name.to_owned(),
-            version: 1,
-            id: format!("{GENERATED}{position}"),
-            data,
-            occurred_at: None,
-            recorded_at: Timestamp::now(),
-            appended_by: caller.to_owned(),
-            in_response_to: Vec::new(),
-        });
+        self.append(name, format!("{GENERATED}{position}"), data, caller);
         self.catalog.apply(change.clone());
         match change {
             Change::Subscribed(new) => self.subscribed(&new.name, position)?,

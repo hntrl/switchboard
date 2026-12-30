@@ -172,8 +172,8 @@ async fn an_event_the_query_fails_on_stops_the_projection() {
     let status = "SELECT position, lag, status, error FROM system.projections";
     let stopped = run(&store, status).await.expect("reads");
     let error = "at the event 7: invalid input syntax for type integer: \"long\"";
-    assert_eq!(stopped, json!([[6, 2, "stopped", error]]));
-    // It still has everything before that.
+    assert_eq!(stopped, json!([[6, 3, "stopped", error]]));
+    // The last of the three is the record of that. It still has everything before.
     let rows = run(&store, "SELECT name, total FROM totals").await;
     assert_eq!(rows.expect("reads"), json!([["a", 9], ["b", 2]]));
     let waited = run(&store, "SELECT * FROM totals WITH (MIN_POSITION = 8)").await;
@@ -188,7 +188,7 @@ async fn an_event_the_query_fails_on_stops_the_projection() {
         .expect("alters");
     catch_up(&store).await;
     let running = run(&store, status).await.expect("reads");
-    assert_eq!(running, json!([[9, 0, "running", null]]));
+    assert_eq!(running, json!([[10, 0, "running", null]]));
     let rows = run(&store, "SELECT name, total FROM totals").await;
     assert_eq!(rows.expect("reads"), json!([["a", 16], ["b", 2]]));
 }
@@ -320,7 +320,7 @@ async fn an_event_that_cant_be_upcast_stops_the_projection() {
                  invalid input syntax for type integer: \"long\"";
     // The other doesn't use the column.
     let stopped = json!([
-        ["names", 9, "running", null],
+        ["names", 10, "running", null],
         ["totals", 4, "stopped", error]
     ]);
     assert_eq!(run(&store, status).await.expect("reads"), stopped);
@@ -468,8 +468,8 @@ async fn one_that_fails_stops_those_that_read_it_and_no_others() {
     let error = "at the event 10: division by zero";
     let because = "it reads `parts`, which stopped at the event 10";
     let stopped = json!([
-        ["jobs", 12, "running", null],
-        ["others", 12, "running", null],
+        ["jobs", 13, "running", null],
+        ["others", 13, "running", null],
         ["parts", 9, "stopped", error],
         ["small", 9, "stopped", because]
     ]);

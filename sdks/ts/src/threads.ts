@@ -1,4 +1,4 @@
-import type { Lease } from "./client.js";
+import { type Lease } from "./client.js";
 import { orAborted } from "./serve.js";
 
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;

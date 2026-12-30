@@ -43,7 +43,7 @@ pub fn parse(sql: &str) -> Result<Vec<Statement>> {
 }
 
 /// Parses `text` as one expression.
-fn expression(text: &str) -> Result<Expr> {
+pub fn expression(text: &str) -> Result<Expr> {
     let dialect = Switchboard::default();
     let mut parser = Parser::new(&dialect)
         .try_with_sql(text)
@@ -909,7 +909,7 @@ impl<'a, 'b> Grammar<'a, 'b> {
         let step = expression(&text).map_err(|problem| Diagnostic {
             message: format!("in STEP, {}", problem.message),
             at,
-            hint: problem.hint,
+            ..problem
         })?;
         self.expect(&Token::RParen, "`)`")?;
         Ok(Aggregate {

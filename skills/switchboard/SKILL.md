@@ -95,6 +95,11 @@ ORDER BY _position DESC
 LIMIT 20;
 ```
 
+Every failure Switchboard meets by itself is one `system.error` event: deliveries, projections, MCP
+servers and its own jobs. To see what went wrong, or
+to subscribe to it: `SELECT kind, name, outcome, code, error FROM system.error`. `code` is a Postgres
+SQLSTATE, such as `22P02` for a bad cast. `swb docs read reference/system-objects#error-codes` lists them.
+
 `SHOW EVENTS` lists the event types, each with its columns in `definition`.
 
 To count or fold, use `GROUP BY` with `count`, `sum`, `min`, `max`, `latest_by_position`,
@@ -131,6 +136,7 @@ DETACH MCP SERVER pagerduty;
 - `TOKEN '…'` at the end of `ATTACH`, or `ALTER MCP SERVER x TOKEN '…'`, sets a bearer token.
   Nothing shows it again, but your transcript would: have a person run it.
 - To change what it listens to, detach it and attach it again.
+- An event that can't be stored is skipped, and `system.error` has its `event_id` and `payload`.
 
 ## Subscribe
 
@@ -172,11 +178,12 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
 - `ALTER TARGET x OPTIONS (…)` changes only the options you name.
 - An event the query itself fails on, such as `body::INT` on other text, is skipped. So is one with
   NULL in a column that a `NOT NULL` option without a default uses. The others still go out, and
-  `system.query.failed` has its `position` and `error`.
+  `system.error` has its `position`, `code` and `error`.
 - A failed delivery is tried again after 1 second, then 2, 4 and so on, up to a minute. Change that
   with a clause such as `RETRY AFTER 10 SECONDS UP TO 5 MINUTES`; `RETRY AFTER 0 SECONDS` doesn't
   wait. `retry_at` in `system.keys` says when it's due.
-- After `MAX ATTEMPTS` failures the key parks and `system.key.parked` says why. Then
+- Each failed attempt is a `system.error` with its `positions`, `attempts` and `error`. After
+  `MAX ATTEMPTS` the key parks: `SELECT name, key, error FROM system.error WHERE parked = TRUE`. Then
   `RESUME KEY x '<key>'` tries again, or `SKIP EVENT x '<key>' AT <_position>` moves past it.
 
 To start an agent at set times, read a schedule instead of events:
@@ -226,7 +233,7 @@ SELECT branch, _sources FROM branches AS OF POSITION 1;
   the `SELECT` that reads it.
 - `SHOW PROJECTIONS` says how far each one is. One that's `stopped` has the reason in `error`:
   fix the query with `ALTER PROJECTION x AS SELECT …`. If `error` says it reads another that
-  stopped, fix that one.
+  stopped, fix that one. Only that one is in `system.error`.
 
 For a fold the aggregates can't do, write the step from one state to the next. Call it with `(*)`:
 

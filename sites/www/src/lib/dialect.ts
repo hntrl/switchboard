@@ -1,4 +1,4 @@
-import type { ShikiConfig } from "astro";
+import { type ShikiConfig } from "astro";
 
 const keywords = `
   ADD AFTER AGGREGATE ALTER AND ANY AS ASC AT ATTACH ATTEMPTS AUTO BY CASE CAST CHECK COALESCE CREATE CRON CURRENT

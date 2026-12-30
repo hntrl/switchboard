@@ -22,12 +22,12 @@ use switchboard_dialect::Diagnostic;
 use switchboard_dialect::ast::{self, Source, Statement};
 use switchboard_dialect::catalog::{Catalog, Change};
 
-use crate::Store;
-use crate::catalog;
 use crate::error::{Error, Result};
 use crate::events::{NewEvent, Writer};
+use crate::failures::{self, Failure};
 use crate::statements::Outcome;
 use crate::subscriptions::attempt;
+use crate::{LAYER, Store, catalog};
 
 /// A team's `position` is the last event its builds have read. One that failed stays at
 /// `stopped_at`, and has no `inputs` any more. `inputs` are the builds that a plan's inputs are
@@ -133,7 +133,8 @@ impl Store {
     }
 
     /// Moves every projection on by up to a batch of events, and says whether any has more to
-    /// read. Live reads hear from this what other processes did.
+    /// read. A team that Postgres fails on doesn't hold up the others. Live reads hear from this
+    /// what other processes did.
     pub async fn project(&self) -> Result<bool> {
         self.is_at(self.head().await?);
         let client = self.connection().await?;
@@ -149,58 +150,73 @@ impl Store {
         });
         let mut has_more = false;
         for team in teams {
-            has_more |= self.advance(team).await?;
+            has_more |= match self.advance(team).await {
+                Ok(has_more) => has_more,
+                Err(error) if error.is_outage() => return Err(error),
+                // The others don't depend on it.
+                Err(error) => {
+                    self.record_stuck(team, &error).await?;
+                    false
+                }
+            };
         }
         Ok(has_more)
     }
 
-    /// Moves `team` on by a batch, or up to a team it joins then. Says whether there's more.
+    /// Records that Postgres won't move `team` on: for the first of its projections, once for
+    /// where that is, as others can join it there.
+    async fn record_stuck(&self, team: i64, error: &Error) -> Result<()> {
+        let sql = "SELECT build.projection, build.id, team.position FROM projection_builds AS build \
+                   JOIN projection_teams AS team ON team.id = build.team WHERE team.id = $1 \
+                   ORDER BY build.is_copy, build.error IS NOT NULL, build.id LIMIT 1";
+        let client = self.connection().await?;
+        let Some(row) = client.query_opt(sql, &[&team]).await? else {
+            // It has joined another, or its projections are gone.
+            return Ok(());
+        };
+        drop(client);
+        let (name, build, position): (String, i64, i64) = (row.get(0), row.get(1), row.get(2));
+        let id = format!("projection {name} {build}@{position}");
+        let (code, error) = (error.code(), error.to_string());
+        let failure = Failure::new("projection", &name, "retrying", &code, &error);
+        self.record(&id, failure).await
+    }
+
+    /// Moves `team` on by a batch, or up to a team it joins then, and records the projections
+    /// that stop. Says whether there's more.
     async fn advance(&self, team: i64) -> Result<bool> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
-        // Joining holds up the other team, so that one is taken only when it's near.
-        let near = match (position(&tx, team).await?, ahead(&tx, team).await?) {
-            (Some(at), Some((other, position))) if position - at <= BATCH => Some(other),
-            _ => None,
-        };
-        let teams: Vec<i64> = [team].into_iter().chain(near).collect();
-        hold(&tx, Some(&teams)).await?;
-        let Some(mut at) = position(&tx, team).await? else {
-            // It has joined another.
-            return Ok(true);
-        };
-        let mut builds = builds(&tx, Some(team)).await?;
-        let sql = "SELECT coalesce(max(position), 0) FROM events";
-        let head: i64 = tx.query_one(sql, &[]).await?.get(0);
-        let ahead = ahead(&tx, team).await?;
-        let until = ahead.map_or(head, |(_, position)| position.min(head));
-        let joins = ahead.filter(|(other, _)| near == Some(*other));
-        let from = at;
-        while at < until {
-            at = read(&tx, &mut builds, at, until).await?;
-            if joins.is_none() {
-                break;
+        let mut moved = move_on(&tx, team).await?;
+        if moved.stopped.is_empty() {
+            tx.commit().await?;
+        } else {
+            // Again, holding the log first, as whoever changes a projection does.
+            tx.rollback().await?;
+            let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
+            moved = move_on(&writer.tx, team).await?;
+            for stop in &moved.stopped {
+                let (code, error) = (&stop.problem.code, &stop.problem.message);
+                let failure = Failure {
+                    position: Some(stop.position),
+                    event: Some(&stop.event),
+                    ..Failure::new("projection", &stop.projection, "stopped", code, error)
+                };
+                failures::record(&mut writer, None, failure).await?;
             }
+            // The record is for the other projections to read.
+            moved.has_more = true;
+            self.commit(writer).await?;
         }
-        if at > from {
-            let sql = "UPDATE projection_teams SET position = $2 WHERE id = $1";
-            tx.execute(sql, &[&team, &at]).await?;
-            drop_copies(&tx, Some(team)).await?;
-        }
-        if let Some((other, _)) = joins {
-            join(&tx, team, other).await?;
-        }
-        tx.commit().await?;
         self.projected.send_if_modified(|seen| {
             let mut has_moved = false;
-            for build in builds.iter().filter(|build| !build.is_copy) {
+            for build in moved.builds.iter().filter(|build| !build.is_copy) {
                 let now = (build.id, build.position);
                 has_moved |= seen.insert(build.projection.clone(), now) != Some(now);
             }
             has_moved
         });
-        let is_running = builds.iter().any(|build| build.error.is_none());
-        Ok(is_running && (at < head || ahead.is_some()))
+        Ok(moved.has_more)
     }
 
     /// Waits until the log, and the projections that `select` reads, are at `position` and
@@ -500,10 +516,79 @@ async fn ahead(tx: &Transaction<'_>, team: i64) -> Result<Option<(i64, i64)>> {
     Ok(row.map(|row| (row.get(0), row.get(1))))
 }
 
+/// What [`move_on`] did to a team.
+#[derive(Default)]
+struct Moved {
+    has_more: bool,
+    builds: Vec<Build>,
+    stopped: Vec<Stop>,
+}
+
+/// A projection that failed on an event. What reads it stops too, and so does a copy of it, but
+/// that's the same failure.
+struct Stop {
+    projection: String,
+    position: i64,
+    event: String,
+    problem: Diagnostic,
+}
+
+/// Moves `team` on by a batch, or up to a team it joins then.
+async fn move_on(tx: &Transaction<'_>, team: i64) -> Result<Moved> {
+    // Joining holds up the other team, so that one is taken only when it's near.
+    let near = match (position(tx, team).await?, ahead(tx, team).await?) {
+        (Some(at), Some((other, position))) if position - at <= BATCH => Some(other),
+        _ => None,
+    };
+    let teams: Vec<i64> = [team].into_iter().chain(near).collect();
+    hold(tx, Some(&teams)).await?;
+    let Some(mut at) = position(tx, team).await? else {
+        // It has joined another.
+        return Ok(Moved {
+            has_more: true,
+            ..Moved::default()
+        });
+    };
+    let mut builds = builds(tx, Some(team)).await?;
+    let mut stopped = Vec::new();
+    let sql = "SELECT coalesce(max(position), 0) FROM events";
+    let head: i64 = tx.query_one(sql, &[]).await?.get(0);
+    let ahead = ahead(tx, team).await?;
+    let until = ahead.map_or(head, |(_, position)| position.min(head));
+    let joins = ahead.filter(|(other, _)| near == Some(*other));
+    let from = at;
+    while at < until {
+        at = read(tx, &mut builds, at, until, &mut stopped).await?;
+        if joins.is_none() {
+            break;
+        }
+    }
+    if at > from {
+        let sql = "UPDATE projection_teams SET position = $2 WHERE id = $1";
+        tx.execute(sql, &[&team, &at]).await?;
+        drop_copies(tx, Some(team)).await?;
+    }
+    if let Some((other, _)) = joins {
+        join(tx, team, other).await?;
+    }
+    let is_running = builds.iter().any(|build| build.error.is_none());
+    Ok(Moved {
+        has_more: is_running && (at < head || ahead.is_some()),
+        builds,
+        stopped,
+    })
+}
+
 /// Reads a batch of the events after `at` and up to `until` into a team's `builds`, and returns
 /// how far that got. An event that a build's statements fail on stops it at the event before,
 /// with those that read it.
-async fn read(tx: &Transaction<'_>, builds: &mut [Build], at: i64, until: i64) -> Result<i64> {
+async fn read(
+    tx: &Transaction<'_>,
+    builds: &mut [Build],
+    at: i64,
+    until: i64,
+    stopped: &mut Vec<Stop>,
+) -> Result<i64> {
     let running = builds.iter().filter(|build| build.error.is_none());
     let mut types: Option<BTreeSet<&str>> = Some(BTreeSet::new());
     for build in running {
@@ -522,7 +607,7 @@ async fn read(tx: &Transaction<'_>, builds: &mut [Build], at: i64, until: i64) -
     let mut at = at;
     for event in &events {
         at = event.get(0);
-        step(tx, builds, at, event.get(1)).await?;
+        stopped.extend(step(tx, builds, at, event.get(1)).await?);
     }
     if is_last {
         at = until;
@@ -533,13 +618,15 @@ async fn read(tx: &Transaction<'_>, builds: &mut [Build], at: i64, until: i64) -
     Ok(at)
 }
 
-/// Reads the event at `position`, an `event`, into a team's `builds`.
+/// Reads the event at `position`, an `event`, into a team's `builds`, and returns the projections
+/// that failed on it.
 async fn step(
     tx: &Transaction<'_>,
     builds: &mut [Build],
     position: i64,
     event: &str,
-) -> Result<()> {
+) -> Result<Vec<Stop>> {
+    let mut stopped = Vec::new();
     let mut failed: Vec<(i64, String)> = Vec::new();
     let mut dropping: Vec<i64> = Vec::new();
     for build in builds.iter_mut().filter(|build| build.error.is_none()) {
@@ -562,8 +649,17 @@ async fn step(
                 }
                 continue;
             };
+            let error = format!("at the event {position}: {problem}");
+            if !build.is_copy {
+                stopped.push(Stop {
+                    projection: build.projection.clone(),
+                    position,
+                    event: event.to_owned(),
+                    problem,
+                });
+            }
             failed.push((build.id, build.projection.clone()));
-            format!("at the event {position}: {problem}")
+            error
         };
         build.position = position - 1;
         let sql = "UPDATE projection_builds SET stopped_at = $2, error = $3, inputs = '{}' \
@@ -576,7 +672,7 @@ async fn step(
         let sweep = tx.prepare_cached(compiler::SWEEP).await?;
         tx.execute(&sweep, &[&dropping, &position]).await?;
     }
-    Ok(())
+    Ok(stopped)
 }
 
 /// Moves `team`'s builds into the team `other`, which is at the same position. What reads a

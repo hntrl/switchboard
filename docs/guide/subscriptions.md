@@ -93,11 +93,12 @@ FROM system.keys
 WHERE status = 'parked';
 ```
 
-The reason is in the log:
+Each failed attempt is in the log, with the reason. The one that parked the key says so:
 
 ```sql title="Why?"
-SELECT subscription, key, positions, error
-FROM system.key.parked
+SELECT name, key, positions, code, error
+FROM system.error
+WHERE parked = TRUE
 ORDER BY _position DESC
 LIMIT 10;
 ```
@@ -114,19 +115,22 @@ Since parking is an event, another agent can subscribe to it and look into what 
 
 ```sql title="An agent that looks after the others"
 CREATE SUBSCRIPTION supervise AS
-  SELECT * FROM system.key.parked WHERE subscription <> 'supervise'
-  PARTITION BY subscription, key
+  SELECT * FROM system.error WHERE parked = TRUE
+  PARTITION BY name, key
   DELIVER TO support_agent
   WITH (prompt = 'Find out why this key parked, and record what you find.');
 ```
 
+Its own failed deliveries aren't recorded, so it never sets itself off. `system.keys` shows whether it's stuck.
+
 ### When the query fails on an event
 
-A query can fail on an event too, such as `body::INT` on text that isn't a number. So can an event type's `UPCAST` that it needs. That's not a failed delivery: the event is skipped, and the others still go out. The same goes for an event with NULL in a column that a `NOT NULL` option needs. `system.query.failed` says which, and why:
+A query can fail on an event too, such as `body::INT` on text that isn't a number. So can an event type's `UPCAST` that it needs. That's not a failed delivery: the event is skipped, and the others still go out. The same goes for an event with NULL in a column that a `NOT NULL` option needs. [`system.error`](../reference/system-objects.md#systemerror) says which, and why:
 
 ```sql title="What was skipped?"
-SELECT subscription, position, error
-FROM system.query.failed
+SELECT name, position, code, error
+FROM system.error
+WHERE kind = 'subscription' AND outcome = 'event_skipped'
 ORDER BY _position DESC
 LIMIT 10;
 ```
