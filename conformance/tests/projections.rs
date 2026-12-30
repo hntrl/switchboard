@@ -217,3 +217,36 @@ async fn the_projector_follows_the_log_and_other_processes() {
     reaches(5).await;
     projector.abort();
 }
+
+#[tokio::test]
+async fn an_event_that_cant_be_upcast_stops_the_projection() {
+    let store = log("swb_projection_upcast").await;
+    let bad = "INSERT INTO job.done (name, minutes) VALUES ('a', 'long'), ('b', '4')";
+    run(&store, bad).await.expect("inserts");
+    let version = "ALTER EVENT job.done ADD VERSION 2 (name TEXT, minutes INT NOT NULL)
+         UPCAST FROM 1 AS SELECT name, minutes::INT AS minutes";
+    run(&store, version).await.expect("alters");
+    let named = "SELECT name, count(*) AS n FROM job.done GROUP BY name";
+    let query = "SELECT name, sum(minutes) AS total FROM job.done GROUP BY name";
+    let defined =
+        format!("CREATE PROJECTION names AS {named}; CREATE PROJECTION totals AS {query}");
+    run(&store, &defined).await.expect("creates");
+    catch_up(&store).await;
+    let status = "SELECT name, position, status, error FROM system.projections ORDER BY name";
+    let error = "at the event 5: `job.done` version 1 can't be upcast to version 2 at the event 5: \
+                 invalid input syntax for type integer: \"long\"";
+    // The other doesn't use the column.
+    let stopped = json!([
+        ["names", 9, "running", null],
+        ["totals", 4, "stopped", error]
+    ]);
+    assert_eq!(run(&store, status).await.expect("reads"), stopped);
+    let fixed = query.replace("job.done", "job.done@1 WHERE minutes <> 'long'");
+    let fixed = fixed.replace("(minutes)", "(minutes::INT)");
+    run(&store, &format!("ALTER PROJECTION totals AS {fixed}"))
+        .await
+        .expect("alters");
+    catch_up(&store).await;
+    let rows = run(&store, "SELECT name, total FROM totals").await;
+    assert_eq!(rows.expect("reads"), json!([["a", 4], ["b", 6]]));
+}

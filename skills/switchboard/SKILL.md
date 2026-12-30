@@ -51,6 +51,9 @@ ALTER EVENT agent.example.run_finished ADD VERSION 2 (
 ```
 
 `*` carries over the columns that kept their name and type. The rest are NULL unless named.
+An `UPCAST` runs when an event is read. If it fails, or leaves a `NOT NULL` column NULL, the
+read is an error with the event's position. `FROM x@1` still reads it. To check every stored
+event, count the columns: `SELECT count(minutes) AS n FROM agent.example.run_finished`.
 
 ## Insert
 

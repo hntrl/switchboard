@@ -60,6 +60,9 @@ pub struct Plan {
     /// Run once, before the first event: rows that are there with nothing in them.
     pub seed: Vec<String>,
     pub step: Vec<String>,
+    /// `step`, to run again after it failed: see [`Reads::explained`]. Empty if that would say
+    /// no more.
+    pub explained: Vec<String>,
     /// Its output columns, and the names of their types.
     pub columns: Vec<(String, String)>,
     /// Its rows as kept, in the build `place.build`.
@@ -165,13 +168,10 @@ fn columns(outputs: &[Output]) -> String {
 }
 
 pub fn plan(query: &Select) -> Plan {
-    let mut planner = Planner::default();
-    let shape = planner.node(query, &[]);
-    if planner.drops_rows {
-        planner.step.push(
-            "DELETE FROM projection_rows WHERE build = $1::int8 AND changed = $2::int8 AND data IS NULL"
-                .to_owned(),
-        );
+    let (planner, shape) = Planner::run(query, false);
+    let (mut explained, _) = Planner::run(query, true);
+    if explained.step == planner.step {
+        explained.step.clear();
     }
     let types: Vec<(String, Type)> = output_types(query);
     let columns = types
@@ -181,6 +181,7 @@ pub fn plan(query: &Select) -> Plan {
         events: planner.events.map(|events| events.into_iter().collect()),
         seed: planner.seed.unwrap_or_default(),
         step: planner.step,
+        explained: explained.step,
         columns: columns.collect(),
         stored: kept(shape.id, "place.build", &types, "", Some(&shape)),
         as_of: rows(query, &Reads::only("e._position <= place.until")),
@@ -200,6 +201,7 @@ struct Planner {
     /// would an event's change.
     seed: Option<Vec<String>>,
     drops_rows: bool,
+    explains: bool,
 }
 
 impl Default for Planner {
@@ -210,6 +212,7 @@ impl Default for Planner {
             step: Vec::new(),
             seed: None,
             drops_rows: false,
+            explains: false,
         }
     }
 }
@@ -229,6 +232,28 @@ enum From {
 }
 
 impl Planner {
+    fn run(query: &Select, explains: bool) -> (Self, Shape) {
+        let mut planner = Self {
+            explains,
+            ..Self::default()
+        };
+        let shape = planner.node(query, &[]);
+        if planner.drops_rows {
+            planner.step.push(
+                "DELETE FROM projection_rows WHERE build = $1::int8 AND changed = $2::int8 AND data IS NULL"
+                    .to_owned(),
+            );
+        }
+        (planner, shape)
+    }
+
+    fn only(&self, condition: &str) -> Reads {
+        Reads {
+            explains: self.explains,
+            ..Reads::only(condition)
+        }
+    }
+
     /// Plans `query`, whose rows are looked up by `link` if there's a join to look them up.
     fn node(&mut self, query: &Select, link: &[Expr]) -> Shape {
         match &query.relation {
@@ -236,7 +261,7 @@ impl Planner {
             Relation::Log | Relation::Events { .. } => {
                 self.reads(&query.relation);
                 let id = self.id();
-                let new = rows(query, &Reads::only("e._position = $2::int8"));
+                let new = rows(query, &self.only("e._position = $2::int8"));
                 self.push(write(id, query, link, "NULL::bytea", "NULL::jsonb", &new));
                 Shape {
                     id,
@@ -318,7 +343,7 @@ impl Planner {
         };
         if fold.keys.is_empty() {
             // One group, which is there with nothing in it.
-            let from = relation(&fold.relation, &Reads::only("FALSE"));
+            let from = relation(&fold.relation, &self.only("FALSE"));
             let groups = format!(
                 "SELECT i.*, {} AS _key FROM ({}) AS i",
                 key(fold),
@@ -327,7 +352,7 @@ impl Planner {
             let seed = write(id, query, link, "e._key", "e._state", &new(&groups));
             self.seed.get_or_insert_default().push(seed);
         }
-        let from = relation(&fold.relation, &Reads::only("e._position = $2::int8"));
+        let from = relation(&fold.relation, &self.only("e._position = $2::int8"));
         let steps = fold.aggregates.iter().enumerate();
         let steps = steps.map(|(n, aggregate)| format!(", {} AS a{n}", fold::step(aggregate, n)));
         let groups = format!(
@@ -353,7 +378,7 @@ impl Planner {
     /// it touches are folded again, as one, from their events.
     fn sessions(&mut self, id: usize, query: &Select, fold: &Fold, gap: u32, link: &[Expr]) {
         self.drops_rows = true;
-        let from = relation(&fold.relation, &Reads::only("e._position = $2::int8"));
+        let from = relation(&fold.relation, &self.only("e._position = $2::int8"));
         let gap = seconds(gap);
         self.push(format!(
             "UPDATE projection_rows AS p SET data = NULL, changed = $2::int8 FROM (\
@@ -375,7 +400,7 @@ impl Planner {
         );
         let from = relation(
             &fold.relation,
-            &Reads::only(&format!("e._position = ANY({positions})")),
+            &self.only(&format!("e._position = ANY({positions})")),
         );
         let state = record(
             [

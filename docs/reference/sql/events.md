@@ -49,10 +49,19 @@ An `UPCAST` turns an event of the version just before into this one:
 
 - `*` stands for the old version's columns, and a named item replaces one of them.
 - A column that isn't in it is NULL.
-- It's tried on every stored event first. If one fails, or gets NULL in a `NOT NULL` column, the `ALTER` is refused.
 - A `UNIQUE` can't use a column that an `UPCAST` computes.
 
 Stored events don't change. See [which version a `SELECT` reads](select.md#from).
+
+### Events that can't be upcast
+
+An `ALTER` doesn't try the `UPCAST` on the events already stored. If it fails on one, or leaves a `NOT NULL` column NULL, reading that event at the new version is an error that says which event it is:
+
+```text
+`code.pr.opened` version 1 can't be upcast to version 2 at the event 20: invalid input syntax for type integer: "seven"
+```
+
+Reads that leave the event out still work. So do reads that don't use the column, and `FROM code.pr.opened@1`. A subscription [skips the event](subscriptions.md#events-the-query-fails-on), and a projection [stops there](projections.md#when-one-stops).
 
 An `ALTER` is also refused if it would break a subscription, projection or aggregate that reads the type. Types that come from an attached server are changed with [`ALTER MCP SERVER`](mcp-servers.md#alter-mcp-server).
 
