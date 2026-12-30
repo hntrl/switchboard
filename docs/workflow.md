@@ -39,7 +39,15 @@ cargo xtask conformance subscriptions/        # files matching the filter; no fi
 
 Statements go through the `run_statement` tool's own path. Each named `connection` in a file is another caller: `caller-1`, `caller-2` and so on, in order of first use. `statement count` counts the events an insert added, so not duplicates.
 
-**MCP Events.** The gate attaches one Switchboard to another. After changing crates/mcp-events, also run the parts that need Node and the network: attach the reference server (`npx @modelcontextprotocol/server-everything streamableHttp`), and run the MCP conformance suite's `events-*` scenarios against `/mcp`. The suite fails rows it can't provoke, and says "Not testable".
+**MCP Events.** The gate attaches one Switchboard to another. After changing crates/mcp-events, also attach the reference server (`npx @modelcontextprotocol/server-everything streamableHttp`), which needs Node and the network.
+
+The gate also runs the `events-*` scenarios of the [MCP conformance suite](https://github.com/modelcontextprotocol/conformance) against `/mcp`:
+
+```sh
+cargo xtask mcp-conformance
+```
+
+The suite is pinned to a commit in tools/xtask, and the first run gets and builds it in .mcp-conformance. It fails what it can't check, and says "Not testable". Those are in conformance/mcp-expected-failures.yml, each with why. Any other failure fails the command, and so does a listed one that now passes. Fix a failure that's ours rather than listing it.
 
 ## SDKs and workers
 
@@ -73,7 +81,7 @@ UPDATE_SKILL=1 cargo test -p switchboard-cli
 cargo xtask gate
 ```
 
-In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask sdks` and `cargo xtask site`. Snapshots, drift and conformance all run inside the tests, and the SDKs and the site need Node 22.23.4 or newer, pnpm and uv. Run it once at the end. CI runs the same command.
+In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo xtask boundaries`, `cargo deny check`, `cargo test --workspace` with `INSTA_UPDATE=no`, then `cargo xtask mcp-conformance`, `cargo xtask sdks` and `cargo xtask site`. Snapshots, drift and conformance all run inside the tests, and what runs after them needs Node 22.23.4 or newer, pnpm and uv. Run it once at the end. CI runs the same command.
 
 ## Randomized suites
 

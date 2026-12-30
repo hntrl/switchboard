@@ -100,7 +100,7 @@ Each suite is part of the codebase it covers. `AGENTS.md` asks contributors to r
 | conformance (`sqllogictest` on real Postgres) | the system matches the spec end to end. Every SQL block in `docs/spec.md`, `SKILL.md` and the site's pages is extracted into it |
 | daemon | the server keeps its log through stops, kills and crashes, of itself and of its Postgres |
 | lease fault checker | per-key order, one holder per key, at-least-once delivery, and no lost or duplicated appends, under killed workers, server crashes and expired leases |
-| MCP Events conformance | one Switchboard attached to another, in the gate. The `everything` server and the MCP conformance Events suite run by hand (docs/workflow.md) |
+| MCP Events conformance | one Switchboard attached to another, and the MCP conformance suite's events scenarios run against `/mcp`. The `everything` server is attached by hand (docs/workflow.md) |
 | worker contract suites | each worker against recorded harness behavior, with live harness runs opt-in |
 | agent evals | agents writing correct statements from `SKILL.md` alone, tracked in LangSmith |
 

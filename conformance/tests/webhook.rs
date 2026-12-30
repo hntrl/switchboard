@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aws_lc_rs::hmac;
 use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::response::Json;
@@ -10,7 +11,6 @@ use axum::routing::post;
 use axum::{Router, body};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use ring::hmac;
 use serde_json::{Map, Value, json};
 use switchboard_conformance::fresh_store;
 use switchboard_mcp_events::{Config, Listeners};
