@@ -266,7 +266,7 @@ impl Generator {
             _ => {}
         }
         let (query, columns) = match self.rng.u32(0..10) {
-            0..5 => self.grouped(live, true),
+            0..5 => self.grouped(live),
             5..8 => self.joined(live),
             _ => self.derived(live),
         };
@@ -363,13 +363,9 @@ impl Generator {
         (query, outputs)
     }
 
-    /// Groups of events, or of anything if it isn't for a projection.
-    fn grouped(&mut self, live: &[EventType], is_projection: bool) -> (String, Vec<Column>) {
-        let (from, columns) = if is_projection {
-            self.from(live)
-        } else {
-            self.source(live)
-        };
+    /// Groups of events, or of a projection's rows.
+    fn grouped(&mut self, live: &[EventType]) -> (String, Vec<Column>) {
+        let (from, columns) = self.source(live);
         let has_events = !self.projections.keys().any(|name| *name == from);
         let scope = Scope {
             columns: &columns,
@@ -422,7 +418,12 @@ impl Generator {
     }
 
     fn aggregate(&mut self, scope: Scope<'_>) -> (String, &'static str) {
-        let number = self.pick(&["INT", "BIGINT", "DOUBLE PRECISION"]);
+        // A sum of BIGINTs from a projection can overflow and later not, as its rows change. One
+        // that's kept stops at the first, and the reference only sees how it is now.
+        let number = match scope.has_events {
+            true => self.pick(&["INT", "BIGINT", "DOUBLE PRECISION"]),
+            false => self.pick(&["INT", "DOUBLE PRECISION"]),
+        };
         let ordered = self.pick(&TYPES[..ORDERED]);
         let (listed, list) = self.pick(&[("TEXT", "TEXT[]"), ("JSONB", "JSONB")]);
         match self.rng.u32(0..10) {
@@ -449,14 +450,13 @@ impl Generator {
                 let name = self.pick(&self.aggregates.clone());
                 (format!("{name}(*)"), "JSONB")
             }
-            _ if scope.has_events => {
+            _ => {
                 let ty = self.pick(&TYPES);
                 (
                     format!("latest_by_position({})", self.expr(ty, scope, 1)),
                     ty,
                 )
             }
-            _ => ("count(*)".to_owned(), "BIGINT"),
         }
     }
 
@@ -472,7 +472,7 @@ impl Generator {
             0 => return "SELECT * FROM system.projections".to_owned(),
             1 => return "SELECT * FROM system.events".to_owned(),
             2..4 => {
-                let (mut query, outputs) = self.grouped(live, false);
+                let (mut query, outputs) = self.grouped(live);
                 if self.chance(40) {
                     let n = self.rng.u32(0..3);
                     query += &format!(" HAVING count(*) > {n}");
@@ -483,7 +483,7 @@ impl Generator {
                 query
             }
             4 => self.joined(live).0,
-            _ if made.is_empty() => self.grouped(live, false).0,
+            _ if made.is_empty() => self.grouped(live).0,
             _ => {
                 let (name, columns) = self.pick(&made);
                 let scope = Scope {

@@ -56,7 +56,7 @@ pub enum Relation {
 }
 
 /// The key of a row's place among the rows of a projection, a fold or a join: the position of
-/// its first event, or one for each side of a join.
+/// its first event, or one for each side of a join. A group has the place of its first row.
 pub const ORDER: &str = "_order";
 
 /// The positions of the events that a projection's row was folded from.
@@ -81,7 +81,8 @@ impl Relation {
     /// How many positions its [`ORDER`] has.
     pub fn width(&self) -> usize {
         match self {
-            Self::Log | Self::Events { .. } | Self::View { .. } | Self::Fold(_) => 1,
+            Self::Log | Self::Events { .. } | Self::View { .. } => 1,
+            Self::Fold(fold) => fold.relation.width(),
             Self::Projection(projection) => projection.query.relation.width(),
             Self::Join(join) => join.left.relation.width() + join.right.relation.width(),
         }

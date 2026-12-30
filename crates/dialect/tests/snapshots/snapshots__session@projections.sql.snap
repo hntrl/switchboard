@@ -62,8 +62,7 @@ SELECT collect_list(_occurred_at) AS n FROM github.pr.opened
 => error: 1:21: `collect_list` needs text, numbers or booleans, got TIMESTAMPTZ
 
 SELECT latest_by_position(repo) AS n FROM prs
-=> error: 1:8: `latest_by_position` folds events in `_position` order, and these rows have none
-hint: group the events themselves
+=> SELECT latest_by_position(repo) AS n FROM prs
 
 SELECT repo AS r, count(*) AS n FROM github.pr.opened GROUP BY r
 => SELECT repo AS r, count(*) AS n FROM github.pr.opened GROUP BY r
@@ -159,9 +158,13 @@ CREATE PROJECTION p AS SELECT * FROM prs AS OF POSITION 4
 => error: 1:42: a projection reads the whole log as it grows
 hint: write `AS OF POSITION` and `MIN_POSITION` where you read it
 
-CREATE PROJECTION p AS SELECT repo, count(*) AS n FROM prs GROUP BY repo
-=> error: a projection's GROUP BY folds events, which never change once they're in
-hint: group the events in one projection, and join that in another
+CREATE PROJECTION repos AS SELECT repo, count(*) AS n, latest_by_position(number) AS last FROM prs GROUP BY repo; DROP PROJECTION repos
+=> CREATE PROJECTION repos AS SELECT repo, count(*) AS n, latest_by_position(number) AS "last" FROM prs GROUP BY repo;
+DROP PROJECTION repos
+
+CREATE PROJECTION p AS SELECT t.severity, count(*) AS n FROM prs p JOIN agent.t.triaged t ON p.repo = t.repo GROUP BY t.severity
+=> error: a projection can't group a JOIN
+hint: join in one projection, and group that one in another
 
 CREATE PROJECTION p AS SELECT repo AS _repo FROM prs
 => error: 1:31: a projection can't name a column `_repo`
@@ -239,7 +242,11 @@ SELECT life(*) AS life FROM agent.t.triaged
 => error: 1:8: `life` can't fold these events: there's no `state`
 
 SELECT life(*) AS life FROM prs
-=> error: 1:8: `life` folds events in `_position` order, and these rows have none
+=> error: 1:8: `life` folds whole events, and these rows aren't events
+hint: group the events themselves
+
+CREATE PROJECTION p AS SELECT repo, life(*) AS life FROM prs GROUP BY repo
+=> error: 1:37: `life` folds whole events, and these rows aren't events
 hint: group the events themselves
 
 ALTER EVENT github.pr.opened ADD VERSION 2 (repo TEXT, number INT, state INT) UPCAST FROM 1 AS SELECT repo, number, 1 AS state

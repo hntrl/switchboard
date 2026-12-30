@@ -8,6 +8,12 @@ CREATE PROJECTION triaged AS
   SELECT p.repo, p.n, t.severity FROM prs p LEFT JOIN pr.triaged t ON t.repo = p.repo
   WHERE p.n > 1;
 
+CREATE PROJECTION severities AS
+  SELECT severity, count(*) AS n, collect_list(repo) AS repos FROM triaged WHERE n > 2
+  GROUP BY severity;
+
+CREATE PROJECTION most AS SELECT max(n) AS n FROM severities;
+
 CREATE PROJECTION bursts AS
   SELECT repo, windowstart AS started, collect_list(number) AS numbers FROM pr.opened
   WINDOW SESSION (5 MINUTES) GROUP BY repo;

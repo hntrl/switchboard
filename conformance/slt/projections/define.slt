@@ -88,9 +88,6 @@ CREATE PROJECTION keyed AS SELECT * FROM pr.opened PARTITION BY repo
 statement error `prs` is a projection, and only subscriptions have keys
 RESUME KEY prs 'web'
 
-statement error a projection's GROUP BY folds events
-CREATE PROJECTION totals AS SELECT repo, count(*) AS n FROM prs GROUP BY repo
-
 statement error the projection `open_prs` uses the projection `prs`
 DROP PROJECTION prs
 
@@ -152,3 +149,37 @@ DROP PROJECTION open_prs
 
 statement error there's no projection `open_prs`
 SELECT * FROM open_prs
+
+# A projection can group the rows of another, and a closed one goes out of its count.
+statement ok
+CREATE PROJECTION open_per_repo AS
+  SELECT repo, count(*) AS open, latest_by_position(number) AS newest FROM prs
+  WHERE last_event <> 'pr.merged' GROUP BY repo
+
+query TIIT
+SELECT * FROM open_per_repo WITH (MIN_POSITION = 14)
+----
+api 1 7 [5]
+web 1 2 [6]
+
+statement count 1
+INSERT INTO pr.merged (repo, number, author) VALUES ('api', 7, 'cat')
+
+query TIIT
+SELECT * FROM open_per_repo WITH (MIN_POSITION = 15)
+----
+web 1 2 [6]
+
+query TIIT
+SELECT * FROM open_per_repo AS OF POSITION 14
+----
+api 1 7 [5]
+web 1 2 [6]
+
+statement error `"lifecycle"` folds whole events, and these rows aren't events
+SELECT lifecycle(*) AS life FROM prs
+
+statement error a projection can't group a JOIN
+CREATE PROJECTION severities AS
+  SELECT t.severity, count(*) AS n
+  FROM prs p JOIN agent.t.triaged t ON t.number = p.number GROUP BY t.severity

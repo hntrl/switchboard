@@ -481,11 +481,7 @@ impl Group {
         at: Option<Location>,
     ) -> Result<bound::Aggregate> {
         let builtin = Builtin::named(&name.value);
-        let is_ordered = matches!(builtin, None | Some(Builtin::LatestByPosition));
         if let Some(builtin) = builtin {
-            if is_ordered && !self.reads_events {
-                return Err(not_positioned(name, at));
-            }
             return builtin_aggregate(&self.input, builtin, arg, at);
         }
         let Some(defined) = self.defined.get(&name.value) else {
@@ -497,7 +493,11 @@ impl Group {
             ));
         };
         if !self.reads_events {
-            return Err(not_positioned(name, at));
+            return Err(Diagnostic::new(
+                format!("`{name}` folds whole events, and these rows aren't events"),
+                at,
+            )
+            .hint("group the events themselves"));
         }
         if arg.is_some() {
             return Err(Diagnostic::new(format!("`{name}` folds whole events"), at)
@@ -520,14 +520,6 @@ impl Group {
             ty: defined.state,
         })
     }
-}
-
-fn not_positioned(name: &ast::Name, at: Option<Location>) -> Diagnostic {
-    Diagnostic::new(
-        format!("`{name}` folds events in `_position` order, and these rows have none"),
-        at,
-    )
-    .hint("group the events themselves")
 }
 
 fn builtin_aggregate(
@@ -704,12 +696,9 @@ pub fn projection(catalog: &Catalog, query: &ast::Select) -> Result<Select> {
                 None,
             ));
         }
-        Relation::Fold(fold) if !fold.relation.is_events() => {
-            return Err(Diagnostic::new(
-                "a projection's GROUP BY folds events, which never change once they're in",
-                None,
-            )
-            .hint("group the events in one projection, and join that in another"));
+        Relation::Fold(fold) if matches!(fold.relation, Relation::Join(_)) => {
+            return Err(Diagnostic::new("a projection can't group a JOIN", None)
+                .hint("join in one projection, and group that one in another"));
         }
         _ => {}
     }

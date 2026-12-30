@@ -74,10 +74,14 @@ impl Log {
                     group.insert(WINDOWSTART.to_owned(), start.expect("not empty"));
                 }
                 let first = rows.first().map(place);
-                let first = first.unwrap_or_else(|| Const::Array(vec![Const::Int(0)]));
+                let nothing = vec![Const::Int(0); fold.relation.width()];
+                let first = first.unwrap_or(Const::Array(nothing));
                 group.insert(ORDER.to_owned(), first);
-                let sources = rows.iter().flat_map(|row| positions(&sources(row)));
-                group.insert(SOURCES.to_owned(), Const::Array(sources.collect()));
+                let from = rows.iter().flat_map(|row| positions(&sources(row)));
+                let mut from: Vec<Const> = from.collect();
+                from.sort_by(compare);
+                from.dedup();
+                group.insert(SOURCES.to_owned(), Const::Array(from));
                 Ok(group)
             })
             .collect()

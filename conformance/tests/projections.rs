@@ -416,6 +416,51 @@ async fn a_projection_shares_its_rows_with_those_that_read_it() {
 }
 
 #[tokio::test]
+async fn a_row_that_changes_moves_between_groups() {
+    let store = log("swb_projection_groups").await;
+    let create = "
+        CREATE PROJECTION most AS SELECT max(n) AS n, count(*) AS names FROM jobs WHERE n > 5;
+        CREATE PROJECTION sizes AS
+          SELECT n, collect_list(name) AS names, latest_by_position(name) AS last,
+                 count(_sources) AS rows
+          FROM jobs GROUP BY n;
+        CREATE PROJECTION biggest AS
+          SELECT m.names AS over, s.n, s.names FROM most m LEFT JOIN sizes s ON s.n = m.n;
+        CREATE PROJECTION seen AS
+          SELECT b.n, d.minutes FROM jobs b JOIN job.done d ON d.name = b.name;
+        CREATE PROJECTION minutes AS
+          SELECT minutes, count(*) AS jobs, min(n) AS least FROM seen GROUP BY minutes;";
+    let jobs = CHAIN.split_inclusive(';').next().expect("jobs");
+    run(&store, &format!("{jobs}{create}")).await.expect("runs");
+    catch_up(&store).await;
+    // The group without keys is there with nothing in it.
+    let most = run(&store, "SELECT * FROM most").await;
+    assert_eq!(most.expect("reads"), json!([[null, 0, []]]));
+    let sizes = run(&store, "SELECT * FROM sizes").await;
+    let before = json!([[2, ["a"], "a", 1, [2, 4]], [1, ["b"], "b", 1, [3]]]);
+    assert_eq!(sizes.expect("reads"), before);
+
+    // `b` joins `a`, whose old group comes back for `c`, and then none is left on its own.
+    let insert = "INSERT INTO job.done (name, minutes) VALUES ('b', '1')";
+    run(&store, insert).await.expect("inserts");
+    catch_up(&store).await;
+    let sizes = run(&store, "SELECT * FROM sizes").await;
+    let together = json!([[2, ["a", "b"], "b", 2, [2, 3, 4, 11]]]);
+    assert_eq!(sizes.expect("reads"), together);
+    let names = ["most", "sizes", "biggest", "seen", "minutes"];
+    agrees(&store, &names).await;
+    // `a` leaves the group that has its place.
+    for name in ["a", "c", "b", "c", "a", "c", "a", "a", "b", "c"] {
+        let insert = format!("INSERT INTO job.done (name, minutes) VALUES ('{name}', '1')");
+        run(&store, &insert).await.expect("inserts");
+        catch_up(&store).await;
+        agrees(&store, &names).await;
+    }
+    let biggest = run(&store, "SELECT over, n, names FROM biggest").await;
+    assert_eq!(biggest.expect("reads"), json!([[1, 6, ["a"]]]));
+}
+
+#[tokio::test]
 async fn projections_with_nothing_in_common_move_on_their_own() {
     let database = "swb_projection_apart";
     let store = log(database).await;
@@ -529,6 +574,7 @@ async fn projectors_can_share_projections_that_read_each_other() {
             "CREATE PROJECTION pairs AS SELECT b.name, m.minutes FROM both b JOIN minutes m ON b.n = m.n",
             "ALTER PROJECTION often AS SELECT name, n FROM jobs WHERE n > 2",
             "CREATE PROJECTION other AS SELECT o.name, m.n FROM often o JOIN minutes m ON o.n = m.n",
+            "CREATE PROJECTION sizes AS SELECT n, count(*) AS names FROM both GROUP BY n",
             "DROP PROJECTION pairs",
         ])
         .enumerate()

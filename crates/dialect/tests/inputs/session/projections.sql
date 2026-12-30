@@ -84,7 +84,9 @@ CREATE PROJECTION p AS SELECT * FROM prs PARTITION BY number
 
 CREATE PROJECTION p AS SELECT * FROM prs AS OF POSITION 4
 
-CREATE PROJECTION p AS SELECT repo, count(*) AS n FROM prs GROUP BY repo
+CREATE PROJECTION repos AS SELECT repo, count(*) AS n, latest_by_position(number) AS last FROM prs GROUP BY repo; DROP PROJECTION repos
+
+CREATE PROJECTION p AS SELECT t.severity, count(*) AS n FROM prs p JOIN agent.t.triaged t ON p.repo = t.repo GROUP BY t.severity
 
 CREATE PROJECTION p AS SELECT repo AS _repo FROM prs
 
@@ -131,6 +133,8 @@ SELECT repo, life(number) AS life FROM github.pr.opened GROUP BY repo
 SELECT life(*) AS life FROM agent.t.triaged
 
 SELECT life(*) AS life FROM prs
+
+CREATE PROJECTION p AS SELECT repo, life(*) AS life FROM prs GROUP BY repo
 
 ALTER EVENT github.pr.opened ADD VERSION 2 (repo TEXT, number INT, state INT) UPCAST FROM 1 AS SELECT repo, number, 1 AS state
 

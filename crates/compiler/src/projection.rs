@@ -7,6 +7,9 @@
 //! every node after it has seen that, in this projection and in those that read it. Then
 //! [`SWEEP`] takes it away.
 //!
+//! A group of another projection's rows can't be stepped, because its rows change and go. The
+//! groups that a changed row was in and is in now are folded again from all of their rows.
+//!
 //! In [`Plan::step`], `$1` is the builds, this one and then those of [`Plan::inputs`], and `$2`
 //! the event's position.
 
@@ -39,7 +42,8 @@ CREATE INDEX IF NOT EXISTS projection_rows_key
   ON projection_rows (build, node, key) WHERE key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS projection_rows_link
   ON projection_rows (build, node, link) WHERE link IS NOT NULL;
-CREATE INDEX IF NOT EXISTS projection_rows_changed ON projection_rows (build, changed);
+CREATE INDEX IF NOT EXISTS projection_rows_changed
+  ON projection_rows (build, changed, node);
 CREATE TABLE IF NOT EXISTS projection_sources (
   build bigint NOT NULL,
   node int NOT NULL,
@@ -235,6 +239,8 @@ struct Shape {
 enum From {
     Event,
     Fold,
+    /// The node of the groups' rows, which has a group's `key` on each.
+    Groups(Box<Shape>),
     Input(Box<Shape>),
     /// The same rows as another node, which has their `data`.
     Links(Box<Shape>),
@@ -280,6 +286,9 @@ impl Planner {
                     width: 1,
                     from: From::Event,
                 }
+            }
+            Relation::Fold(fold) if let Relation::Projection(projection) = &fold.relation => {
+                self.groups(query, fold, projection)
             }
             Relation::Fold(fold) => {
                 self.reads(&fold.relation);
@@ -435,6 +444,81 @@ impl Planner {
             in_node("p", id),
             own = own()
         ));
+    }
+
+    /// Keeps the groups of `projection`'s rows. A first node has each row that passes, with its
+    /// group's key. When a row changes, [`Self::follow`] leaves the key it had, so the group it
+    /// was in is known too.
+    fn groups(&mut self, query: &Select, fold: &Fold, projection: &Projection) -> Shape {
+        let input = self.input(projection);
+        if fold.keys.is_empty() {
+            self.seed.get_or_insert_default();
+        }
+        let rows = self.follow(&input);
+        let id = self.id();
+        let touch = format!(
+            "UPDATE projection_rows AS p SET data = NULL, changed = $2::int8 \
+             WHERE {} AND p.key = ANY(ARRAY(SELECT r.key FROM projection_rows AS r \
+             WHERE {} AND r.changed = $2::int8))",
+            in_node("p", id),
+            in_node("r", rows)
+        );
+        // Once for the groups the rows were in, and again for those they're in now.
+        self.push(touch.clone());
+        let all = &projection.columns;
+        let changed = " AND r.changed = $2::int8";
+        let new = format!(
+            "SELECT i._order, {} AS _key FROM ({}) AS i",
+            key(fold),
+            fold::input(fold, &kept(&input, "$1::int8[]", all, changed, true))
+        );
+        self.push(write(rows, &[], &[], "e._key", "NULL::jsonb", &new));
+        self.push(touch);
+
+        let rows = Shape {
+            build: self.build,
+            id: rows,
+            width: input.width,
+            from: From::Links(Box::new(input)),
+        };
+        // The one group without keys is there from the start.
+        let first = match fold.keys.is_empty() {
+            true => format!(" UNION SELECT {} WHERE $2::int8 = 0", key(fold)),
+            false => String::new(),
+        };
+        // Those rows have passed already.
+        let fold = Fold {
+            filter: None,
+            ..fold.clone()
+        };
+        let of_group = " AND r.key = touched.key OFFSET 0";
+        let new = format!(
+            "SELECT e.*, touched.key AS _key FROM (\
+             SELECT DISTINCT r.key FROM projection_rows AS r WHERE r.build = {own} \
+             AND r.node IN ({}, {id}) AND r.changed = $2::int8 AND r.key IS NOT NULL{first}) \
+             AS touched CROSS JOIN LATERAL ({}) AS e",
+            rows.id,
+            fold::groups(&fold, &kept(&rows, "$1::int8[]", all, of_group, true)),
+            own = own()
+        );
+        let new = format!(
+            "SELECT e._order, e._key{} FROM ({new}) AS e",
+            columns(&query.outputs)
+        );
+        self.push(write(
+            id,
+            &query.outputs,
+            &[],
+            "e._key",
+            "NULL::jsonb",
+            &new,
+        ));
+        Shape {
+            build: self.build,
+            id,
+            width: rows.width,
+            from: From::Groups(Box::new(rows)),
+        }
     }
 
     /// An event can start a session, go in one, or join two that were apart. So the sessions
@@ -676,7 +760,7 @@ fn kept(
     has_sources: bool,
 ) -> String {
     let sources = match has_sources {
-        true => format!(", {} AS _sources", shape.sources("r.ord")),
+        true => format!(", {} AS _sources", shape.sources("r.ord", builds)),
         false => String::new(),
     };
     let in_node = shape.is_node("r", builds);
@@ -718,19 +802,36 @@ impl Shape {
     }
 
     /// The positions that the row at `place` was folded from.
-    fn sources(&self, place: &str) -> String {
+    fn sources(&self, place: &str, builds: &str) -> String {
         match &self.from {
             From::Event => format!("array_remove(({place})[1:1], -1::int8)"),
             From::Fold => format!(
                 "ARRAY(SELECT s.position FROM projection_sources AS s \
                  WHERE {} AND s.first = ({place})[1] ORDER BY s.position)",
-                self.is_node("s", "place.builds")
+                self.is_node("s", builds)
             ),
-            From::Input(input) | From::Links(input) => input.sources(place),
+            From::Groups(rows) => {
+                // `place` can be a column of the same query for the groups that read these.
+                let p = format!("p{}", self.build);
+                let r = format!("r{}", self.build);
+                format!(
+                    "ARRAY(SELECT DISTINCT position FROM projection_rows AS {p} \
+                     JOIN projection_rows AS {r} ON {} AND {r}.key = {p}.key \
+                     CROSS JOIN LATERAL unnest({}) AS position \
+                     WHERE {} AND {p}.ord = {place} ORDER BY 1)",
+                    rows.is_node(&r, builds),
+                    rows.sources(&format!("{r}.ord"), builds),
+                    self.is_node(&p, builds)
+                )
+            }
+            From::Input(input) | From::Links(input) => input.sources(place, builds),
             From::Join(left, right) => format!(
                 "ARRAY(SELECT DISTINCT position FROM unnest({} || {}) AS position ORDER BY 1)",
-                left.sources(&format!("({place})[1:{}]", left.width)),
-                right.sources(&format!("({place})[{}:{}]", left.width + 1, self.width))
+                left.sources(&format!("({place})[1:{}]", left.width), builds),
+                right.sources(
+                    &format!("({place})[{}:{}]", left.width + 1, self.width),
+                    builds
+                )
             ),
         }
     }

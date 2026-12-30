@@ -9,8 +9,8 @@ use switchboard_dialect::types::{Const, Type};
 use crate::expr::{constant, expr};
 use crate::{condition, literal, order, quoted, read, record, to_json, type_name};
 
-/// `fold`'s input rows: its keys, `x0` and on for what each aggregate takes, and `_at` for
-/// when the event happened.
+/// `fold`'s input rows: its keys, `x0` and on for what each aggregate takes, `_at` for when
+/// the event happened, and `_sources` if they aren't events.
 pub fn input(fold: &Fold, from: &str) -> String {
     let keys = fold.keys.iter().enumerate();
     let keys = keys.map(|(n, key)| format!(", {} AS k{n}", expr(key)));
@@ -26,12 +26,16 @@ pub fn input(fold: &Fold, from: &str) -> String {
         Some(_) => ", coalesce(e._occurred_at, e._recorded_at) AS _at",
         None => "",
     };
+    let from_events = match fold.relation.is_events() {
+        true => "",
+        false => ", e._sources",
+    };
     let filter = fold.filter.as_ref();
     let filter = filter.map_or(String::new(), |filter| {
         format!(" WHERE {}", condition(filter, &fold.relation))
     });
     format!(
-        "SELECT {} AS _order{}{}{at} FROM ({from}) AS e{filter}",
+        "SELECT {} AS _order{}{}{at}{from_events} FROM ({from}) AS e{filter}",
         order(&fold.relation),
         keys.collect::<String>(),
         args.collect::<String>()
@@ -69,9 +73,16 @@ pub fn groups(fold: &Fold, from: &str) -> String {
     } else {
         format!(" GROUP BY {}", keys.join(", "))
     };
+    let sources = if fold.relation.is_events() {
+        "coalesce(array_agg(i._order[1] ORDER BY i._order), '{}')"
+    } else {
+        // Two rows can come from the same event.
+        "ARRAY(SELECT DISTINCT position::int8 \
+         FROM jsonb_path_query(jsonb_agg(i._sources), '$[*][*]') AS position ORDER BY 1)"
+    };
+    let nothing = vec!["0::int8"; fold.relation.width()].join(", ");
     format!(
-        "SELECT coalesce(min(i._order), ARRAY[0::int8]) AS _order, \
-         coalesce(array_agg(i._order[1] ORDER BY i._order), '{{}}') AS _sources{columns} \
+        "SELECT coalesce(min(i._order), ARRAY[{nothing}]) AS _order, {sources} AS _sources{columns} \
          FROM ({rows}) AS i{by}"
     )
 }
