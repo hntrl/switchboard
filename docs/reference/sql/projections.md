@@ -22,7 +22,7 @@ It starts from the beginning of the log. The query is a [`SELECT`](select.md) wi
 - no `DISTINCT`, `HAVING`, `ORDER BY`, `LIMIT` or `OFFSET`. Write those where you read it
 - no system views
 - no output whose name starts with `_`
-- `GROUP BY` works on events, not on another projection. To combine projections, use a `JOIN`
+- not both `JOIN` and `GROUP BY`. Join in one projection, and [group it](#group-another-projection) in another
 
 Its name has no dot. Read it like a table:
 
@@ -35,6 +35,22 @@ Each row also has `_sources`, the positions of the events it was made from. For 
 ```sql title="The events behind a row"
 SELECT * FROM log WHERE _position IN (3, 5);
 ```
+
+## Group another projection
+
+`GROUP BY` can read a projection as well as events:
+
+```sql title="How many are open in each repository?"
+CREATE PROJECTION open_per_repo AS
+  SELECT repo, count(*) AS open
+  FROM prs
+  WHERE last_event = 'code.pr.opened'
+  GROUP BY repo;
+```
+
+When a row of `prs` changes, it can move from one group to another. Both are worked out again from their rows, so an event costs more the more rows its groups have. A group with no rows left is gone. Without `GROUP BY` there's always one row.
+
+A row's `_sources` are the events behind every row in its group. The built-in aggregates all work. An aggregate [of your own](#create-aggregate) needs events.
 
 ## ALTER PROJECTION
 
@@ -65,7 +81,7 @@ After `CREATE` or `ALTER`, a projection's `status` is `rebuilding` until it has 
 ## DROP PROJECTION
 
 ```sql title="Remove a projection"
-DROP PROJECTION prs;
+DROP PROJECTION open_per_repo;
 ```
 
 Removes it with its rows. It can't be dropped while another projection uses it.
@@ -94,7 +110,7 @@ SELECT repo, number, pr_status(*) AS status FROM code.pr.* GROUP BY repo, number
 | `INIT` | the state before the first event |
 | `STEP` | an expression for the next state, in a string. It can use `state` and the event's columns |
 
-Call it with `(*)`. It gets each group's events in the order of the log, and gives the last state.
+Call it with `(*)`, in a query that reads events. It gets each group's events in the order of the log, and gives the last state.
 
 An aggregate can't be altered or dropped, so give a changed one a new name.
 

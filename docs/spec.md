@@ -514,6 +514,13 @@ CREATE PROJECTION triaged_open_prs AS
   JOIN agent.triage.pr_triaged t ON t.repo = p.repo AND t.number = p.number
   WHERE p.last_event NOT IN ('github.pr.merged', 'github.pr.closed');
 
+-- a group of another projection's rows: open PRs in each repo
+CREATE PROJECTION open_per_repo AS
+  SELECT repo, COUNT(*) AS open
+  FROM pr_state
+  WHERE last_event NOT IN ('github.pr.merged', 'github.pr.closed')
+  GROUP BY repo;
+
 -- conversation memory: a Slack thread split into sessions at 30-minute gaps
 CREATE PROJECTION slack_sessions AS
   SELECT channel, thread_ts, WINDOWSTART AS started, COLLECT_LIST(text) AS messages
@@ -560,7 +567,7 @@ These work in any `SELECT`, over events or projections. A projection adds a few 
 | --- | --- |
 | `count(*)`, `count(x)` | how many rows, or how many where `x` isn't NULL |
 | `sum(x)`, `min(x)`, `max(x)` | integers sum to `BIGINT`. Text is ordered by its bytes |
-| `latest_by_position(x)` | the last `x` that isn't NULL, in `_position` order |
+| `latest_by_position(x)` | the last `x` that isn't NULL, in `_position` order. A projection's rows go in the order of their first event |
 | `collect_list(x)`, `collect_set(x)` | an array of the `x` that aren't NULL: all in order, or each once and sorted. A list of `JSONB` is a `JSONB` array |
 | `name(*)` | a `CREATE AGGREGATE`, which folds whole events in `_position` order |
 
@@ -568,7 +575,8 @@ These work in any `SELECT`, over events or projections. A projection adds a few 
 - **`WINDOW SESSION (d)`** splits each group of events where nothing happened for longer than `d`. It goes by `_occurred_at`, or `_recorded_at` where that's NULL. An event that arrives late can join two sessions into one. `WINDOWSTART` is when the session's first event happened.
 - **A query has one `JOIN`,** inner or left. `ON` takes `=` between the two sides, joined by `AND`; other conditions go in `WHERE`. A projection can join another that joins.
 - **`*` can't be used** with `GROUP BY` or `JOIN`. Views can't be grouped or joined.
-- **In a projection:** `GROUP BY` folds events, not another projection's rows. There's no `DISTINCT`, `HAVING`, `ORDER BY`, `LIMIT` or `OFFSET`, no view, and no column whose name starts with `_`.
+- **`GROUP BY` can read another projection.** An event can add rows there, change them or take them away. The groups they were in and are in now are worked out again from all their rows, and a group with no rows goes. A row's `_sources` are those of all its group's rows. `name(*)` needs events.
+- **In a projection:** a query has a `JOIN` or a `GROUP BY`, not both. There's no `DISTINCT`, `HAVING`, `ORDER BY`, `LIMIT` or `OFFSET`, no view, and no column whose name starts with `_`.
 - **An aggregate's `STEP`** is an expression in a string. It reads `state` and the event's columns, and has to have the state's type. `jsonb_set(json, '{path}', value)` and `to_jsonb(value)` are as in Postgres. An aggregate can't be altered or dropped, so a changed one gets a new name.
 - **What's in use stays.** A statement that would break a projection or an aggregate is refused.
 - **Rows come in the order of their first event,** unless `ORDER BY` says otherwise.

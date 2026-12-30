@@ -111,7 +111,7 @@ ORDER BY failures DESC;
 | --- | --- |
 | `count(*)`, `count(x)` | how many rows, or how many where `x` isn't NULL |
 | `sum(x)`, `min(x)`, `max(x)` | the sum, smallest and largest. Integers add up to a `BIGINT` |
-| `latest_by_position(x)` | the last `x` that isn't NULL |
+| `latest_by_position(x)` | the last `x` that isn't NULL. A projection's rows go in the order of their first event |
 | `collect_list(x)` | an array of every `x` that isn't NULL, in order |
 | `collect_set(x)` | the same without repeats, sorted |
 | `name(*)` | your own [aggregate](projections.md#create-aggregate) |

@@ -98,6 +98,28 @@ CREATE PROJECTION open_prs AS
 
 Each query takes one step, with at most one join and no subqueries. For more, build a projection on a projection. `open_prs` reads the rows that `prs` keeps, and the two are updated together, so they always agree.
 
+## Count the rows of another
+
+A projection can also group another one's rows. This one keeps the number of open pull requests in each repository:
+
+```sql title="Open pull requests in each repository"
+CREATE PROJECTION open_per_repo AS
+  SELECT repo, count(*) AS open
+  FROM prs
+  WHERE last_event = 'code.pr.opened'
+  GROUP BY repo;
+```
+
+```sql title="Which has the most?"
+SELECT repo, open FROM open_per_repo ORDER BY open DESC;
+```
+
+```json title="Result"
+{ "rows": [{ "repo": "acme/app", "open": 1 }], "truncated": false }
+```
+
+When a pull request is merged it leaves the count, because its row in `prs` no longer passes the `WHERE`. Grouping the events themselves couldn't do that: they stay in the log.
+
 ## Split a conversation into sessions
 
 `WINDOW SESSION` starts a new row when a group has been quiet for long enough:

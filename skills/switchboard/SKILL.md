@@ -206,6 +206,9 @@ CREATE PROJECTION long_branches AS
   SELECT b.branch, b.runs, r.minutes
   FROM branches b JOIN agent.example.run_finished r ON r.run = b.last_run
   WHERE r.minutes > 30;
+
+CREATE PROJECTION branches_by_runs AS
+  SELECT runs, count(*) AS branches FROM branches GROUP BY runs;
 ```
 
 ```sql
@@ -222,8 +225,9 @@ SELECT branch, _sources FROM branches AS OF POSITION 1;
 - `WINDOW SESSION (30 MINUTES)` before `WHERE` splits each group where it went quiet that long,
   and `WINDOWSTART` is when each session began.
 - `ON` takes only `a.x = b.x AND …`. Use `LEFT JOIN` to keep rows that match nothing.
-- `GROUP BY` in a projection reads events, not another projection. `ORDER BY` and `LIMIT` go in
-  the `SELECT` that reads it.
+- `GROUP BY` can read another projection: rows move between groups as they change. It can't go with
+  a `JOIN`, so join in one projection and group that in another. `ORDER BY` and `LIMIT` go in the
+  `SELECT` that reads it.
 - `SHOW PROJECTIONS` says how far each one is. One that's `stopped` has the reason in `error`:
   fix the query with `ALTER PROJECTION x AS SELECT …`. If `error` says it reads another that
   stopped, fix that one.
