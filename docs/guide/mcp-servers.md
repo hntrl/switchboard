@@ -42,7 +42,15 @@ WHERE server = 'pagerduty';
 
 A listener remembers where it was, so a restart or an outage doesn't lose or repeat events. If the server itself says it skipped some, `last_gap` has the time.
 
-An event that can't be stored, such as one that doesn't match the server's own schema, is skipped, and listening goes on. `last_skip`, `skipped_id` and `skip_reason` describe the last one.
+An event that can't be stored, such as one that doesn't match the server's own schema, is skipped, and listening goes on. Each one is recorded, with the message the server sent:
+
+```sql title="What was skipped, and why?"
+SELECT event, event_id, error, payload
+FROM system.error
+WHERE kind = 'mcp_server' AND name = 'pagerduty';
+```
+
+You can [subscribe](subscriptions.md) to these too, to hear about them.
 
 A `stopped` listener tries again when you `REFRESH` the server or restart Switchboard.
 

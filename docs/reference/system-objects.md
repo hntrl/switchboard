@@ -59,7 +59,7 @@ One row for each event type of each attached server.
 | `cursor` | where the listener is in the server's events |
 | `last_append` | when it last added an event |
 | `last_gap` | when the server last said that it skipped some |
-| `last_skip`, `skipped_id`, `skip_reason` | the last event that couldn't be stored: when, its id at the server, and why |
+| `last_skip`, `skipped_id`, `skip_reason` | the last event that couldn't be stored: when, its id at the server, and why. [`system.error`](#systemerror) has them all |
 
 ### system.target_types
 
@@ -149,6 +149,7 @@ LIMIT 20;
 
 | `kind` | `code` | what happened |
 | --- | --- | --- |
+| `mcp_server` | `event_skipped` | the server sent an event that [couldn't be stored](../guide/mcp-servers.md#check-that-its-listening) |
 | `subscription` | `query_failed` | the query [failed on an event](sql/subscriptions.md#events-the-query-fails-on), or a `NOT NULL` option got NULL from it, so it was skipped |
 
 | column | |
@@ -160,6 +161,6 @@ LIMIT 20;
 | `key` | its key, unless the `WHERE` or `PARTITION BY` failed |
 | `event_id`, `payload` | the sender's id for it and the whole message, if it isn't in the log |
 
-`payload` is NULL if it can't be stored either, and `error` says so.
+`payload` is NULL if it can't be stored either, and `error` says so. If the server quotes its own token, that's replaced by `<hidden>`.
 
 You can subscribe to these like any event. If your query fails on one, it's skipped without another, so that can't go on for ever.

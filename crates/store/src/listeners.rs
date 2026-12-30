@@ -13,6 +13,7 @@ use switchboard_dialect::catalog::{Change, McpServer, Offer};
 use crate::Store;
 use crate::error::{Error, Result};
 use crate::events::{NewEvent, Writer};
+use crate::failures::{self, Failure};
 use crate::projections::replan;
 use crate::statements::{Outcome, define, record};
 
@@ -73,6 +74,8 @@ pub struct Arrival {
     pub id: String,
     pub occurred_at: Option<Timestamp>,
     pub data: Map<String, Value>,
+    /// The whole message it came in.
+    pub message: Value,
 }
 
 /// An event that couldn't be stored.
@@ -81,6 +84,22 @@ pub struct Skipped {
     /// The server's id for it, if it has one.
     pub id: Option<String>,
     pub reason: String,
+    /// The whole message it came in.
+    pub message: Value,
+}
+
+impl Skipped {
+    /// Takes out what can't be recorded: `token`, which the server could have quoted, and NUL,
+    /// which Postgres text can't hold.
+    fn clean(&mut self, token: Option<&str>) {
+        if let Some(token) = token.filter(|token| !token.is_empty()) {
+            let hide = |text: &mut String| *text = text.replace(token, "<hidden>");
+            self.id.iter_mut().for_each(hide);
+            hide(&mut self.reason);
+            replace_text(&mut self.message, token, "<hidden>");
+        }
+        self.reason = self.reason.replace('\0', "");
+    }
 }
 
 /// What a listener read in one go.
@@ -212,9 +231,15 @@ impl Store {
     }
 
     /// Appends what `listener` read and moves its cursor, together. It passes over events it
-    /// already appended, and ones that can't be stored, and records the last of those. Returns
-    /// whether the listener is still wanted; if not, nothing was stored.
-    pub async fn receive(&self, listener: &Listener, batch: Batch) -> Result<bool> {
+    /// already appended, and ones that can't be stored, and records each of those, without the
+    /// server's `token`. Returns whether the listener is still wanted; if not, nothing was
+    /// stored.
+    pub async fn receive(
+        &self,
+        listener: &Listener,
+        batch: Batch,
+        token: Option<&str>,
+    ) -> Result<bool> {
         let mut client = self.connection().await?;
         let tx = client.transaction().await?;
         // Nothing to append, so there's no need to hold up other writers.
@@ -232,12 +257,14 @@ impl Store {
         let name = listener.event();
         let version = folded.catalog.event(&name.as_str().into())?.latest();
         let mut appended = false;
-        let mut skipped = None;
+        let mut last_skipped = None;
         for arrival in batch.events {
             let arrival = match arrival {
                 Ok(arrival) => arrival,
-                Err(unreadable) => {
-                    skipped = Some(unreadable);
+                Err(mut unreadable) => {
+                    unreadable.clean(token);
+                    record_skip(&mut writer, listener, &unreadable).await?;
+                    last_skipped = Some(unreadable);
                     continue;
                 }
             };
@@ -261,19 +288,21 @@ impl Store {
             match stored {
                 Ok(_) => appended = true,
                 Err(Error::Rejected(problem)) => {
-                    skipped = Some(Skipped {
+                    let mut skipped = Skipped {
                         id: Some(arrival.id),
                         reason: problem.message,
-                    });
+                        message: arrival.message,
+                    };
+                    skipped.clean(token);
+                    record_skip(&mut writer, listener, &skipped).await?;
+                    last_skipped = Some(skipped);
                 }
                 Err(error) => return Err(error),
             }
         }
-        if let Some(Skipped { id, reason }) = skipped {
+        if let Some(Skipped { id, reason, .. }) = last_skipped {
             let sql = "UPDATE mcp_listeners SET last_skip = clock_timestamp(), skipped_id = $2, \
                        skip_reason = $3 WHERE event = $1";
-            // Postgres text can't hold NUL, and the reason quotes the event.
-            let reason = reason.replace('\0', "");
             writer.tx.execute(sql, &[&name, &id, &reason]).await?;
         }
         if appended {
@@ -301,6 +330,58 @@ impl Store {
             )
             .await?;
         Ok(())
+    }
+}
+
+/// Appends that `listener` skipped an event, unless that's in the log already, because the
+/// server sent it again.
+async fn record_skip(
+    writer: &mut Writer<'_>,
+    listener: &Listener,
+    skipped: &Skipped,
+) -> Result<()> {
+    let caller = listener.caller();
+    // Hashed, as an id can be too long for an index, which is one reason to be here.
+    let key = match &skipped.id {
+        Some(id) => format!("{caller} {id}"),
+        None => format!("{caller} {}", skipped.message),
+    };
+    let sql = "SELECT encode(sha256(convert_to($1, 'UTF8')), 'hex')";
+    let id: String = writer.tx.query_one(sql, &[&key]).await?.get(0);
+    let failure = Failure {
+        kind: "mcp_server",
+        name: &listener.server.name,
+        code: "event_skipped",
+        error: &skipped.reason,
+        event: Some(&listener.event()),
+        event_id: skipped.id.as_deref(),
+        payload: Some(&skipped.message),
+        ..Failure::default()
+    };
+    failures::record(writer, Some(&id), failure).await
+}
+
+/// Replaces `from` in every string and key of `value`.
+pub fn replace_text(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) if text.contains(from) => *text = text.replace(from, to),
+        Value::Array(items) => {
+            for item in items {
+                replace_text(item, from, to);
+            }
+        }
+        Value::Object(fields) => {
+            if fields.keys().any(|name| name.contains(from)) {
+                let fixed = std::mem::take(fields).into_iter();
+                *fields = fixed
+                    .map(|(name, value)| (name.replace(from, to), value))
+                    .collect();
+            }
+            for value in fields.values_mut() {
+                replace_text(value, from, to);
+            }
+        }
+        _ => {}
     }
 }
 

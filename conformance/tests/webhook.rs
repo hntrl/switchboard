@@ -119,7 +119,7 @@ async fn deliveries_are_checked_and_stored() {
     let store = fresh_store("swb_webhook").await.expect("a fresh log");
     let config = Config {
         public_url: Some("https://switchboard.example/".to_owned()),
-        ..Config::default()
+        tokens: [(format!("http://{address}/mcp"), "k3y".to_owned())].into(),
     };
     let log = Arc::new(Listeners::new(Arc::new(store), config));
     let router = switchboard_server::router(
@@ -175,8 +175,12 @@ async fn deliveries_are_checked_and_stored() {
     assert!(!row["last_gap"].is_null());
 
     // An event that breaks the server's own schema is passed over, and so is one with no id.
-    let answer = service.deliver(&key, event("e2", json!("two"), "c6")).await;
-    assert_eq!(answer.0, StatusCode::OK);
+    let mut bad = event("e2", json!("two"), "c6");
+    bad["data"]["echo"] = "Bearer k3y".into();
+    for _ in 0..2 {
+        let answer = service.deliver(&key, bad.clone()).await;
+        assert_eq!(answer.0, StatusCode::OK);
+    }
     let row = service.status("listening").await;
     assert_eq!(
         (&row["cursor"], &row["skipped_id"]),
@@ -191,6 +195,17 @@ async fn deliveries_are_checked_and_stored() {
     assert_eq!(
         (&row["cursor"], &row["skipped_id"]),
         (&json!("c7"), &Value::Null)
+    );
+    let skips = "SELECT event_id, payload FROM system.error ORDER BY _position";
+    let skips = service.rows(skips).await;
+    assert_eq!(skips.len(), 2);
+    assert_eq!(skips[0]["event_id"], "e2");
+    bad["data"]["note"] = "a\u{fffd}b".into();
+    bad["data"]["echo"] = "Bearer <hidden>".into();
+    assert_eq!(skips[0]["payload"], bad);
+    assert_eq!(
+        (&skips[1]["event_id"], &skips[1]["payload"]["data"]["n"]),
+        (&Value::Null, &json!(3))
     );
     assert_eq!(
         service.deliver(&key, event("e3", json!(3), "c8")).await.0,

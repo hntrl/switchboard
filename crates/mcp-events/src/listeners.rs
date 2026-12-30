@@ -13,7 +13,9 @@ use switchboard_dialect::Diagnostic;
 use switchboard_dialect::ast::Statement;
 use switchboard_dialect::catalog::{McpServer, Offer};
 use switchboard_dialect::types::{Const, Type};
-use switchboard_store::{Arrival, Batch, Error, Listener, Outcome, Skipped, Status, Store};
+use switchboard_store::{
+    Arrival, Batch, Error, Listener, Outcome, Skipped, Status, Store, replace_text,
+};
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinSet};
 
@@ -320,7 +322,8 @@ impl Listeners {
         if batch.events.is_empty() && cursor.is_none() && !batch.gap {
             return Ok(());
         }
-        if !self.store.receive(listener, batch).await? {
+        let token = self.tokens.get(&listener.server.url).map(String::as_str);
+        if !self.store.receive(listener, batch, token).await? {
             return Err(Trouble::Unwanted);
         }
         if let Some(cursor) = cursor {
@@ -430,48 +433,30 @@ pub(crate) fn terminated(error: &Value) -> Trouble {
 }
 
 /// `event`, an [`Occurrence`], or why it can't be read.
-pub(crate) fn arrival(event: Value) -> Result<Arrival, Skipped> {
-    let id = event["eventId"]
-        .as_str()
-        .map(|id| id.replace('\0', "\u{fffd}"));
-    let event: Occurrence = serde_json::from_value(event).map_err(|error| Skipped {
-        id,
-        reason: format!("it's malformed: {error}"),
-    })?;
+pub(crate) fn arrival(mut message: Value) -> Result<Arrival, Skipped> {
+    // Postgres can't store NUL, and whoever writes a pull request's title could send one.
+    replace_text(&mut message, "\0", "\u{fffd}");
+    let event = match Occurrence::deserialize(&message) {
+        Ok(event) => event,
+        Err(error) => {
+            return Err(Skipped {
+                id: message["eventId"].as_str().map(str::to_owned),
+                reason: format!("it's malformed: {error}"),
+                message,
+            });
+        }
+    };
     // A timestamp that can't be read is no reason to lose the event.
     let occurred_at = match Const::from_text(&event.timestamp, Type::Timestamptz) {
         Ok(Const::Timestamptz(at)) => Some(at),
         _ => None,
     };
-    let mut data = Value::Object(event.data);
-    replace_nul(&mut data);
-    let Value::Object(data) = data else {
-        unreachable!("it was an object");
-    };
     Ok(Arrival {
-        id: event.event_id.replace('\0', "\u{fffd}"),
+        id: event.event_id,
         occurred_at,
-        data,
+        data: event.data,
+        message,
     })
-}
-
-/// Postgres can't store NUL, and whoever writes a pull request's title could send one. It
-/// becomes U+FFFD, so that it doesn't stop the listener.
-fn replace_nul(value: &mut Value) {
-    match value {
-        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{fffd}"),
-        Value::Array(items) => items.iter_mut().for_each(replace_nul),
-        Value::Object(fields) => {
-            if fields.keys().any(|name| name.contains('\0')) {
-                let fixed = std::mem::take(fields).into_iter();
-                *fields = fixed
-                    .map(|(name, value)| (name.replace('\0', "\u{fffd}"), value))
-                    .collect();
-            }
-            fields.values_mut().for_each(replace_nul);
-        }
-        _ => {}
-    }
 }
 
 fn offer(event: Descriptor) -> Offer {

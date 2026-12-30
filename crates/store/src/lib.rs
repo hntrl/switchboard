@@ -27,7 +27,7 @@ use tokio_postgres::{Config, NoTls};
 pub use error::{Error, Result};
 pub use events::Appended;
 pub use leases::{Lease, Running};
-pub use listeners::{Arrival, Batch, Listener, Skipped, Status};
+pub use listeners::{Arrival, Batch, Listener, Skipped, Status, replace_text};
 pub use live::Live;
 pub use statements::{MAX_ROWS, Outcome};
 

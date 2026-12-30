@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
-use switchboard_conformance::{fresh_log, serve};
+use switchboard_conformance::{fresh_log, open_store, serve};
 use switchboard_mcp_events::Listeners;
 use switchboard_server::sql;
 use switchboard_store::{Arrival, Batch, Outcome, Skipped};
@@ -143,14 +143,23 @@ async fn a_batch_is_stored_without_the_events_that_cant_be() {
         &format!("ATTACH MCP SERVER up URL '{url}' LISTEN a.b"),
     )
     .await;
+    run(
+        &log,
+        "CREATE TARGET TYPE t VERSION 1; CREATE TARGET alerts TYPE t;
+         CREATE SUBSCRIPTION skips AS SELECT event_id, error FROM system.error \
+           WHERE kind = 'mcp_server' DELIVER TO alerts;",
+    )
+    .await;
     let listener = log.store().listeners().await.expect("listeners").remove(0);
 
+    let message = |id: &str, n: &Value| json!({ "eventId": id, "data": { "n": n } });
     let arrival = |id: &str, n: Value| {
         let data = json!({ "n": n }).as_object().expect("an object").clone();
         Ok(Arrival {
             id: id.to_owned(),
             occurred_at: None,
             data,
+            message: message(id, &n),
         })
     };
     // An index can't hold an id this long, which only Postgres knows.
@@ -162,7 +171,14 @@ async fn a_batch_is_stored_without_the_events_that_cant_be() {
     let long: String = (0..1000).map(hash).collect();
     let unreadable = Skipped {
         id: None,
+        reason: "it's malformed: k3y".to_owned(),
+        message: json!({ "data": { "k3y": ["Bearer k3y"] } }),
+    };
+    // The listeners replace NUL, so this stands for whatever Postgres refuses.
+    let unstorable = Skipped {
+        id: Some("5".to_owned()),
         reason: "it's malformed".to_owned(),
+        message: json!("\0"),
     };
     let batch = Batch {
         events: vec![
@@ -171,12 +187,17 @@ async fn a_batch_is_stored_without_the_events_that_cant_be() {
             arrival("2", json!("two")),
             arrival(&long, json!(3)),
             arrival("4", json!(4)),
+            Err(unstorable),
         ],
         cursor: Some(Some("c4".to_owned())),
         gap: false,
     };
-    let stored = log.store().receive(&listener, batch).await;
-    assert!(stored.expect("stored"));
+    // After a restart, the server sends it all again.
+    let restarted = open_store("swb_skip_log").await.expect("the same log");
+    for store in [log.store(), &restarted] {
+        let stored = store.receive(&listener, batch.clone(), Some("k3y"));
+        assert!(stored.await.expect("stored"));
+    }
     eventually(
         &log,
         "SELECT n FROM up.a.b ORDER BY _position",
@@ -188,9 +209,41 @@ async fn a_batch_is_stored_without_the_events_that_cant_be() {
         .remove(0);
     assert_eq!(
         (&row["cursor"], &row["skipped_id"]),
-        (&json!("c4"), &json!(long))
+        (&json!("c4"), &json!("5"))
     );
-    let reason = row["skip_reason"].as_str().expect("a reason");
-    assert!(reason.starts_with("index row"), "{reason}");
+    assert_eq!(row["skip_reason"], "it's malformed");
     assert!(!row["last_skip"].is_null());
+
+    // Each is in the log once, without the token.
+    let skips = run(
+        &log,
+        "SELECT kind, name, code, error, event, event_id, payload, _appended_by FROM system.error \
+         ORDER BY _position",
+    )
+    .await;
+    let expected = [
+        (
+            Value::Null,
+            "it's malformed: <hidden>",
+            json!({ "data": { "<hidden>": ["Bearer <hidden>"] } }),
+        ),
+        (json!("2"), "`n` is BIGINT", message("2", &json!("two"))),
+        (json!(long), "index row", message(&long, &json!(3))),
+        (
+            json!("5"),
+            "it's malformed, and its payload can't be kept: ",
+            Value::Null,
+        ),
+    ];
+    assert_eq!(skips.len(), expected.len(), "{skips:?}");
+    for (skip, (id, reason, payload)) in skips.iter().zip(expected) {
+        assert_eq!((&skip["event_id"], &skip["payload"]), (&id, &payload));
+        let given = skip["error"].as_str().expect("an error");
+        assert!(given.starts_with(reason), "{given}");
+        let what = ["kind", "name", "code", "event"].map(|column| &skip[column]);
+        assert_eq!(what, ["mcp_server", "up", "event_skipped", "up.a.b"]);
+        assert_eq!(skip["_appended_by"], "switchboard");
+    }
+    let waiting = "SELECT lag FROM system.keys WHERE subscription = 'skips'";
+    eventually(&log, waiting, &[json!(4)]).await;
 }

@@ -223,7 +223,7 @@ DETACH MCP SERVER pagerduty;           -- stop listening; history stays
 - **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe. `_appended_by` names the subscription, because an `eventId` is unique only within one.
 - **The layer owns the cursors.** Each listener's upstream cursor is stored in the same transaction as the batch it appended, so a restart resumes exactly where it stopped. A new listener starts from now. If the server says it skipped events, `last_gap` in `system.mcp_servers` says when.
 - **Failures don't lose events.** A listener that can't reach its server is `retrying`. One the server refuses for good is `stopped`, with the reason in `error` and its cursor where it was. A `REFRESH` or a restart tries again.
-- **An event that can't be stored is skipped.** One that doesn't fit its columns, for example, doesn't hold up the ones after it: the rest of its batch is stored, and the cursor moves past it in the same transaction. In `system.mcp_servers`, `last_skip`, `skipped_id` and `skip_reason` say when that last happened, to which event, and why.
+- **An event that can't be stored is skipped.** One that doesn't fit its columns, for example, doesn't hold up the ones after it: the rest of its batch is stored, and the cursor moves past it in the same transaction. That transaction also inserts a `system.error` with the code `event_skipped` and the whole message as `payload`. One that the server sends again is there once. The server's token is replaced by `<hidden>`, in case the message quotes it. In `system.mcp_servers`, `last_skip`, `skipped_id` and `skip_reason` have the last one.
 - **Credentials stay out of the log.** The service's own configuration holds each server's token and the public URL that webhooks need.
 
 These listeners are the only outbound connections the layer makes. Producers that aren't MCP servers just `INSERT`.
@@ -616,11 +616,13 @@ CREATE EVENT system.error VERSION 1 (
 
 | `kind` | `code` | what happened |
 | --- | --- | --- |
+| `mcp_server` | `event_skipped` | the server sent an event that couldn't be stored |
 | `subscription` | `query_failed` | the query failed on an event, or a `NOT NULL` option got NULL from it, so it was skipped |
 
 - **It's in the transaction of what it describes,** such as the skip, so neither is there without the other.
 - **Recording never stops anything.** A payload that can't be stored is NULL, and `error` says so.
 - **A failure on a `system.error` isn't recorded,** because that could go on for ever.
+- **It holds no credentials.** A token that a server quotes is replaced by `<hidden>`.
 - **A statement that's refused isn't one.** Whoever ran it gets the error.
 
 | view | one row per | adds |
