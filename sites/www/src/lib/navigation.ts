@@ -36,6 +36,7 @@ export const sections: Section[] = [
           { id: "guide/review-pull-requests", label: "Review pull requests" },
           { id: "guide/daily-report", label: "Daily reports" },
           { id: "guide/live-agent-cards", label: "Live agent cards" },
+          { id: "guide/task-queue", label: "Task queue" },
           { id: "guide/running-the-server", label: "Running the server" },
         ],
       },

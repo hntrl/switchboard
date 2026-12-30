@@ -1,0 +1,68 @@
+body {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem;
+  color: #16181d;
+  font-family: system-ui, sans-serif;
+}
+
+h1 {
+  margin: 0 0 2rem;
+  font-size: 2.5rem;
+}
+
+#tasks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#tasks li {
+  display: grid;
+  grid-template-columns: 1fr 4rem 8rem;
+  gap: 1rem;
+  align-items: baseline;
+  padding: 0.875rem 1rem;
+  border-left: 4px solid #e0e3e9;
+  border-bottom: 1px solid #e0e3e9;
+}
+
+#tasks h2,
+#tasks p {
+  margin: 0;
+  font-size: 1.125rem;
+}
+
+#tasks h2 {
+  font-weight: 500;
+}
+
+.agent {
+  font-weight: 700;
+}
+
+.state {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+#tasks .claimed {
+  border-left-color: #f0a92e;
+}
+
+#tasks .lapsed {
+  border-left-color: #c4320a;
+}
+
+.lapsed .state {
+  color: #c4320a;
+}
+
+#tasks .completed {
+  border-left-color: #2f8f5b;
+}
+
+.open .state,
+.completed :is(h2, .agent, .state) {
+  color: #545a68;
+}
