@@ -33,11 +33,17 @@ Postgres.
 cargo xtask sdks claude      # from the repo root
 ```
 
-tests/stand-in.ts stands in for the `claude` binary, and tests/model.ts for the model behind it,
-which reads its script from the prompt. tests/chain.test.ts runs this worker and workers/codex
-together: a failed check is fixed by Codex, and Claude reviews the fix. After changing the worker
-or the SDK's version, run both on the real binaries. They still use the scripted models, so they
-need no API key:
+The suite replays transcripts of the real `claude` binary, so it needs neither that nor an API key.
+tests/transcripts/ has one per test: how the worker started Claude, what each one said, and what the
+model was asked. A replay fails when the worker starts Claude another way or tells it something else.
+It makes Claude's calls to the layer again, with the token it's given. What differs each time, like a
+path or a token, is a name in the file. sdks/ts/tests/transcript.ts does both.
+
+tests/chain.test.ts runs this worker and workers/codex together: a failed check is fixed by Codex,
+and Claude reviews the fix. Its other transcript is in workers/codex.
+
+After changing the worker, a test or the SDK's version, record the transcripts again and commit
+them. This runs the real binaries, on models that read their script from the prompt (tests/model.ts):
 
 ```sh
 pnpm --filter "@switchboard/claude..." install

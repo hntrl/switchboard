@@ -33,7 +33,7 @@ test("a failed check is fixed by Codex, reviewed by Claude, and checked again", 
     await Promise.all(running);
   });
   const layer = await connect(t, "chain");
-  const [fixer, reviewer] = [await codexHarness(t), await claudeHarness(t)];
+  const [fixer, reviewer] = [await codexHarness(t, "chain"), await claudeHarness(t, "chain")];
   await layer.runStatement(
     `CREATE EVENT ci.check.failed VERSION 1 (repo TEXT, number INT, name TEXT);
      CREATE EVENT ci.check.passed VERSION 1 (repo TEXT, number INT, name TEXT);
