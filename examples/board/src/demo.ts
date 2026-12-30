@@ -2,11 +2,10 @@
  * Agents that share out the bugs of a small project through the board, and fix them in a copy of it.
  * Without `--model` their model is a script, so no key is needed.
  */
+import { initChatModel } from "langchain";
 import process, { argv, stdin } from "node:process";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-
-import { initChatModel } from "langchain";
 
 import { QUEUES, type Role, workOnNext } from "./agents.ts";
 import { answering } from "./answers.ts";

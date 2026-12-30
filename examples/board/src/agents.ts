@@ -1,6 +1,6 @@
 /** Deep agents that take tasks from the board, and work on the sample project. */
+import { type BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { HumanMessage } from "@langchain/core/messages";
-import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { type StructuredToolInterface, tool } from "@langchain/core/tools";
 import { GraphRecursionError } from "@langchain/langgraph";
 import { FilesystemBackend, createDeepAgent } from "deepagents";

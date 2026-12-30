@@ -2,12 +2,11 @@
  * The page's own server. A web page can only follow queries, so this one writes for it. It acts as
  * whoever started it, so it only listens on this machine and only answers its own page.
  */
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { StatementFailed } from "@switchboard/sdk";
+import { type IncomingMessage, type ServerResponse } from "node:http";
 import { json } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
-
-import { StatementFailed } from "@switchboard/sdk";
-import type { Plugin } from "vite";
+import { type Plugin } from "vite";
 import { z } from "zod";
 
 import { Board, Refused, setUp } from "./board.ts";

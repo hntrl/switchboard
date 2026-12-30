@@ -1,19 +1,18 @@
+import { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import { Switchboard } from "@switchboard/sdk";
+import { start, until } from "@switchboard/sdk/testing";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
 import { type ServerResponse, createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo } from "node:net";
 import { env, execPath } from "node:process";
 import { json } from "node:stream/consumers";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-
-import { BaseChatModel } from "@langchain/core/language_models/chat_models";
-import { AIMessage, type BaseMessage } from "@langchain/core/messages";
-import { Switchboard } from "@switchboard/sdk";
-import { start, until } from "@switchboard/sdk/testing";
 
 import { QUEUES, type Role, workOnNext } from "../src/agents.ts";
 import { answering } from "../src/answers.ts";

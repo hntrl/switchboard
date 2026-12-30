@@ -1,15 +1,15 @@
 /** Answers people who write on the board. It's apart from the tasks, so a busy agent answers too. */
-import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { type BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { HumanMessage } from "@langchain/core/messages";
 import { FilesystemBackend, createDeepAgent } from "deepagents";
 import { z } from "zod";
 
 import { type Role, planning, runTests } from "./agents.ts";
-import type { Board } from "./board.ts";
-import type { Project } from "./project.ts";
+import { type Board } from "./board.ts";
+import { type Project } from "./project.ts";
 import { type View, inChannel, nameOf } from "./rows.ts";
 import { SCRIPTED_ANSWER } from "./scripted.ts";
-import type { Watcher } from "./watch.ts";
+import { type Watcher } from "./watch.ts";
 
 /** An agent's name has a slash in it, so agents don't answer each other. */
 const QUERY = `SELECT _position AS id, coalesce(thread, _position) AS thread, mentions

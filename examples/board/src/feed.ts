@@ -1,5 +1,5 @@
 /** What happens on the board, as it happens. */
-import type { Switchboard } from "@switchboard/sdk";
+import { type Switchboard } from "@switchboard/sdk";
 import { z } from "zod";
 
 const Event = z.object({

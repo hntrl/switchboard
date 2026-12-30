@@ -1,8 +1,7 @@
 /** Where the board is, and who you are on it. */
+import { Switchboard } from "@switchboard/sdk";
 import { userInfo } from "node:os";
 import { env } from "node:process";
-
-import { Switchboard } from "@switchboard/sdk";
 
 export function connect(url = env["SWITCHBOARD_URL"]): Switchboard {
   return new Switchboard(url);

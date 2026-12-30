@@ -2,14 +2,13 @@
  * A model that's a script, so the agents run without a key. Their fixes were written beforehand.
  * Everything else is as with a real model: the tools change files, run tests and use the board.
  */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import {
   BaseChatModel,
   type BaseChatModelCallOptions,
 } from "@langchain/core/language_models/chat_models";
 import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
-import type { ChatResult } from "@langchain/core/outputs";
+import { type ChatResult } from "@langchain/core/outputs";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { type Role, pass } from "./agents.ts";
 import { type TestRun, count } from "./project.ts";

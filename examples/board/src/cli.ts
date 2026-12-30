@@ -1,8 +1,7 @@
+import { StatementFailed } from "@switchboard/sdk";
 import { argv, exit, stdin, stdout } from "node:process";
 import { text as readAll } from "node:stream/consumers";
 import { parseArgs } from "node:util";
-
-import { StatementFailed } from "@switchboard/sdk";
 
 import { Board, Refused, setUp } from "./board.ts";
 import { connect, whoami } from "./connect.ts";

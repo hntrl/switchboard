@@ -1,8 +1,7 @@
 /** What you can do on the board. `schema.sql` decides which of it counts. */
+import { type Switchboard } from "@switchboard/sdk";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-
-import type { Switchboard } from "@switchboard/sdk";
 import { z } from "zod";
 
 import { type Narrow, Rows, type Task, type TaskRow, type View } from "./rows.ts";

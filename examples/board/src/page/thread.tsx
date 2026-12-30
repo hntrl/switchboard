@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { type Task, nameOf, speaksFor } from "../rows.ts";
-import type { Call } from "../server.ts";
+import { type Call } from "../server.ts";
 import { Composer } from "./composer.tsx";
 import { Feed, Header } from "./lists.tsx";
 import { MessageRow, TaskLine } from "./message.tsx";

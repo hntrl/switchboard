@@ -1,3 +1,5 @@
+import { Switchboard } from "@switchboard/sdk";
+import { start, until } from "@switchboard/sdk/testing";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -6,9 +8,6 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-
-import { Switchboard } from "@switchboard/sdk";
-import { start, until } from "@switchboard/sdk/testing";
 
 import { Board, type Claim, setUp } from "../src/board.ts";
 import { type Task, assemble } from "../src/rows.ts";

@@ -2,7 +2,7 @@
 import { createContext, use, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { Rows, type View, assemble, speaksFor } from "../rows.ts";
-import type { Call } from "../server.ts";
+import { type Call } from "../server.ts";
 
 export interface Store extends View {
   /** Whose board this is, and who they're on it as: themselves, or one of their agents. */
