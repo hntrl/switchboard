@@ -86,7 +86,9 @@ function TaskPanel({ task }: { task: Task }) {
   return (
     <section className="task-panel">
       <TaskLine task={task} />
-      <p className="about">{nameOf(owner)}'s task</p>
+      <p className="about">
+        {nameOf(owner)}'s task{state === "blocked" && ". Unblock it to say yes, go ahead."}
+      </p>
       {noted && (
         <input
           className="field"

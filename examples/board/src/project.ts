@@ -49,9 +49,14 @@ export class Project {
     return this.#git("diff", "HEAD", "--", `src/${test.replace(".test", "")}`, "test");
   }
 
-  /** Commits everything, and returns the commit's id. */
-  async commit(message: string): Promise<string> {
-    await this.#git("add", "--all");
+  /**
+   * Commits everything but the files that the tests in `without` are for, and returns the commit's
+   * id. If that leaves nothing, it's `undefined`.
+   */
+  async commit(message: string, without: string[] = []): Promise<string | undefined> {
+    const left = without.map((test) => `:!src/${test.replace(".test", "")}`);
+    await this.#git("add", "--all", "--", ".", ...left);
+    if (!(await this.#git("diff", "--cached", "--name-only"))) return undefined;
     await this.#git("commit", "--quiet", "--message", message);
     return (await this.#git("rev-parse", "--short", "HEAD")).trim();
   }

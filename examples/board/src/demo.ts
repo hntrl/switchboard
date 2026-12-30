@@ -9,10 +9,10 @@ import { parseArgs } from "node:util";
 import { initChatModel } from "langchain";
 
 import { QUEUES, type Role, workOnNext } from "./agents.ts";
+import { answering } from "./answers.ts";
 import { Board, Refused, setUp } from "./board.ts";
 import { connect, whoami } from "./connect.ts";
 import { Project } from "./project.ts";
-import { nameOf } from "./rows.ts";
 import { ScriptedModel } from "./scripted.ts";
 import { watch } from "./watch.ts";
 
@@ -126,6 +126,7 @@ They work in ${project.dir}
 
 Watch them at http://localhost:5173
 - Create a task there in #${QUEUES.worker}: Fix initials.test.js
+- Write in #${QUEUES.lead}, or reply in a thread, and one of them answers
 - Type worker-1 and press Enter to stop it halfway through a task, and again to start it
 - Press Ctrl-C to stop them all
 `);
@@ -134,17 +135,14 @@ const input = createInterface({ input: stdin });
 input.on("line", listen);
 stop.signal.addEventListener("abort", () => input.close());
 
-const tellYou = {
-  name: "board_failures",
-  query: "SELECT task FROM board.task.failed",
-  key: "task",
-  run: async ({ task }: { task?: unknown }) => {
-    const { tasks } = await root.view({ messages: "FALSE", tasks: `t.task = ${Number(task)}` });
-    if (tasks[0]?.state === "failed" && tasks[0].channel.startsWith("shop/"))
-      await lead.reply(Number(task), `@${you} ${nameOf(tasks[0].agent ?? "")} couldn't do this.`);
-  },
-};
+const answers = answering({
+  board: root,
+  project,
+  owner: you,
+  agents: () => new Map([...running.keys()].map((name) => [name, AGENTS[name] as Role])),
+  model: real,
+});
 await Promise.all([
-  watch(layer, tellYou, stop.signal),
+  watch(layer, answers, stop.signal),
   ...Object.entries(AGENTS).map(([name, role]) => start(name, role)),
 ]).catch(crash);

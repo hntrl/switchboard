@@ -20,6 +20,14 @@ interface Fix {
   to: string;
 }
 
+/** What it says to a person, as it can't have a conversation. */
+export const SCRIPTED_ANSWER = `I'm scripted, so I can't talk about this. Here's what works:
+
+- To have one of the shop's bugs fixed, create a task such as \`Fix initials.test.js\`.
+- If a task is blocked, unblock it to say yes.
+
+For real answers, start the demo with \`--model\`, as the guide says.`;
+
 const FIXES: Record<string, Fix> = {
   cart: {
     cause: "`reduce` has no first value, so it throws when there's nothing to add up.",
@@ -58,7 +66,7 @@ const FIXES: Record<string, Fix> = {
   },
 };
 
-/** The next tool to call, given what the ones before it returned. After the last, it's `undefined`. */
+/** The next tool to call, given what the ones before it returned. The last one ends the task. */
 type Step = [tool: string, args: Record<string, unknown>] | undefined;
 
 const SCRIPTS: Record<Role, (about: string, results: string[]) => Step> = {
@@ -67,15 +75,13 @@ const SCRIPTS: Record<Role, (about: string, results: string[]) => Step> = {
     if (!file) {
       const known = Object.keys(FIXES).map((name) => `\`${name}.js\``);
       const reason = `I'm scripted, so I can only fix the bugs in ${known.join(", ")}.`;
-      return results.length === 0 ? ["fail", { reason }] : undefined;
+      return ["ask", { question: reason }];
     }
     const { cause, from, to } = FIXES[file] as Fix;
     const test = `${file}.test.js`;
     const path = `/src/${file}.js`;
     if (results[0] && pass(runs(results[0])))
-      return results.length === 1
-        ? ["complete", { test, result: "They passed already." }]
-        : undefined;
+      return ["complete", { test, result: "They passed already." }];
     const name = results[0] && runs(results[0])[0]?.failed[0]?.name;
     const steps: Step[] = [
       ["run_tests", { test }],
@@ -103,27 +109,18 @@ const SCRIPTS: Record<Role, (about: string, results: string[]) => Step> = {
       ["reply", { text: `${numbers}\n\n\`\`\`diff\n${lines(changes)}\n\`\`\`` }],
       good
         ? ["complete", { test, result: "Approved." }]
-        : ["fail", { reason: `The fix isn't right. ${numbers}` }],
+        : ["ask", { question: `The fix isn't right. ${numbers}` }],
     ];
     return steps[results.length];
   },
 
   lead(about, results) {
-    if (about.includes("Shall I commit"))
-      return (
-        [
-          ["commit", { message: "Fix the shop's bugs" }],
-          ["complete", { result: results[0] }],
-        ] satisfies Step[]
-      )[results.length];
+    if (about.includes("Commit the fixes")) return ["commit", { message: "Fix the shop's bugs" }];
+    if (!about.includes("tests to pass"))
+      return ["ask", { question: "I'm scripted, so I only plan the fixes that I started with." }];
     if (results.length === 0) return ["run_tests", {}];
     const all = runs(results[0] ?? "[]");
     const failing = all.filter(({ failed }) => failed.length > 0);
-    if (about.includes("Commit the fixes")) {
-      const left = failing.map(({ test }) => `\`${test}\` still fails. `).join("");
-      const question = `${count(all)}. ${left}Shall I commit the fixes?`;
-      return results.length === 1 ? ["ask", { question }] : undefined;
-    }
     const mine = failing.filter(({ test }) => !about.includes(test));
     const steps: Step[] = [
       ...mine.map(({ test, failed }): Step => {

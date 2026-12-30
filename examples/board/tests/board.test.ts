@@ -284,7 +284,7 @@ test("a watcher gets what happened while it was away", async (t) => {
         name: "bugs",
         query: "SELECT message FROM board.message.labeled WHERE key = 'kind' AND value = 'bug'",
         key: "message",
-        run: async ({ message }) => void seen.push(message),
+        run: async (events) => void seen.push(...events.map(({ message }) => message)),
       },
       stop.signal,
     );

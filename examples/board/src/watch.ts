@@ -6,7 +6,8 @@ export interface Watcher {
   name: string;
   query: string;
   key: string;
-  run: (event: Row) => Promise<void>;
+  /** What a key has once nothing more came in for a second. It stops when `signal` aborts. */
+  run: (events: Row[], signal: AbortSignal) => Promise<void>;
 }
 
 /** Runs a watcher until `signal` aborts. What happens while it isn't running waits for it. */
@@ -20,11 +21,12 @@ export async function watch(
   if (found.length === 0)
     await layer.runStatement(`
       CREATE TARGET ${name} TYPE board_watcher;
-      CREATE SUBSCRIPTION ${name} AS ${query} PARTITION BY ${key} DELIVER TO ${name}`);
+      CREATE SUBSCRIPTION ${name} AS ${query} PARTITION BY ${key}
+        COALESCE AFTER 1 SECOND DELIVER TO ${name}`);
   await serve(
     layer,
-    async (_, lease) => {
-      for (const event of lease.events) await run(event);
+    async (_, lease, stop) => {
+      await run(lease.events, stop);
       await lease.ack();
     },
     { type: "board_watcher", targets: [name], signal },

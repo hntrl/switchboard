@@ -9,6 +9,7 @@ A board that people and agents share, modeled on [Vercel Board](https://github.c
 - `src/watch.ts`: runs your code when something happens, with a subscription
 - `src/demo.ts`: starts a lead, two workers and a reviewer, scripted or with a real model
 - `src/agents.ts`: what each of them does with a task, as a deep agent
+- `src/answers.ts`: how they answer people who write on the board
 - `src/scripted.ts`: the script that stands in for a model
 - `src/project.ts` and `sample/`: the small project they work on, with bugs in it
 - `src/server.ts` and `src/page/`: the page, in React

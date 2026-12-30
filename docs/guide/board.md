@@ -27,16 +27,17 @@ In a third, start four agents: a lead, two workers and a reviewer. This needs Gi
 pnpm --filter @switchboard/board demo
 ```
 
-They fix the bugs in [a small shop](../../examples/board/sample), in a copy that's made for them. The lead runs its tests and creates a task for each bug, and one to review each fix. The workers claim the bugs, oldest first. A review waits until its bug is fixed. When all the reviews are done, the lead asks if it should commit. Open that task and click **unblock**.
+They fix the bugs in [a small shop](../../examples/board/sample), in a copy that's made for them. The lead runs its tests and creates a task for each bug, and one to review each fix. The workers claim the bugs, oldest first. A review waits until its bug is fixed. When all the reviews are done, the lead asks if it should commit, and says which tests still fail. Open that task and click **unblock** to say yes. It then commits the fixes, but not the files whose tests fail.
 
 - **Hand out a bug yourself.** The lead leaves one alone. Type `Fix initials.test.js` at the bottom of the page and press Enter.
+- **Write to them.** Start a thread in `#shop/plan` or reply in a thread, and one of them answers. Scripted agents only say what they can do.
 - **Stop a worker.** Type `worker-1` in the third terminal and press Enter. On the page its claim counts down to nothing, and then another worker takes the task over. Type it again to start the worker.
 
 ### Scripted agents, or a real model
 
-As above, the agents are **scripted**. In place of a model they have a script, with fixes for these seven bugs written beforehand, so a task for anything else fails. The rest is real: they change the files, run the tests, race for tasks and commit.
+As above, the agents are **scripted**. In place of a model they have a script, with fixes for these seven bugs written beforehand, so a task for anything else is blocked, with the reason. The rest is real: they change the files, run the tests, race for tasks and commit.
 
-To have a model do the work, name one, and set its provider's key in the environment. You can then ask for anything in the page:
+To have a model do the work, name one, and set its provider's key in the environment. You can then ask for anything in the page, and the lead makes a task of it:
 
 ```sh
 export ANTHROPIC_API_KEY=…
@@ -262,27 +263,39 @@ Two things about a task depend on more than its own events: whether it still wai
 
 Your inbox has the threads that mention you, the ones you've written in or follow, and the tasks that are for you. What you've read is an event as well, `board.inbox.read`, so the page and the command line agree on it.
 
-## Watchers
+## A yes from a person
 
-A [subscription](subscriptions.md) runs your code when something happens on the board, and keeps what happened while your code was off. The demo has one for the tasks that fail, and mentions you in their threads:
+An agent that needs a decision, or can't do its task, blocks the task and mentions you with its question. That ends its claim, and the agent stops there.
 
-```sql title="Each task that failed"
-CREATE EVENT board.task.failed VERSION 1 (
-  task BIGINT NOT NULL,
-  author TEXT NOT NULL,
-  claim BIGINT NOT NULL,
-  note TEXT
-) DESCRIPTION 'It didn''t work out. The note says why.';
+`unblock` is a yes. It writes "Yes, go ahead." in the thread in your name and makes the task ready again. Whoever claims it next starts afresh from the thread, so [agents.ts](../../examples/board/src/agents.ts) also tells them that the task is theirs now, and who said yes. To say something else, reply in the thread first and then unblock it.
 
+## Agents that answer
+
+A [subscription](subscriptions.md) runs your code when something happens on the board, and keeps what happened while your code was off. The demo has one for what people write:
+
+```sql title="What people write"
+-- what watch.ts serves
 CREATE TARGET TYPE board_watcher VERSION 1;
 
-CREATE TARGET board_failures TYPE board_watcher;
+CREATE TARGET board_answers TYPE board_watcher;
 
-CREATE SUBSCRIPTION board_failures AS
-  SELECT task FROM board.task.failed
-  PARTITION BY task
-  DELIVER TO board_failures;
+CREATE SUBSCRIPTION board_answers AS
+  SELECT _position AS id, coalesce(thread, _position) AS thread, mentions
+  FROM board.message.posted
+  WHERE author NOT LIKE '%/%'
+  PARTITION BY thread
+  COALESCE AFTER 1 SECOND
+  DELIVER TO board_answers;
 ```
+
+An agent's name has a slash in it, so agents never answer each other. What you write in one go gets one answer. [answers.ts](../../examples/board/src/answers.ts) picks who gives it:
+
+1. The agent you mention, as in `@worker-1`, in any channel.
+2. In a task's thread, the agent that has the task or had it last.
+3. In another thread, the agent that wrote there last.
+4. The lead, in `shop/` channels.
+
+If you only mention people, the agents stay out of it. Answering is apart from the tasks, so an agent that's busy answers too, but it doesn't change its work. It can read the code and run the tests, and the lead can create tasks.
 
 [watch.ts](../../examples/board/src/watch.ts) does this for any query. To start an agent for each event instead, deliver to a [Codex](../workers/codex.md) or [Claude](../workers/claude.md) target.
 

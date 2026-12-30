@@ -249,8 +249,28 @@ export class Board {
     else await this.#holding("blocked", task, claim, { note });
   }
 
+  /** Lets the task go on. That's a yes to what it was blocked for, so the thread says so too. */
   async unblock(task: number): Promise<void> {
+    const { owner, status } = await this.#task(task);
+    // First the yes, so that whoever claims the task next reads it.
+    if (status === "blocked" && speaksFor(this.me, owner)) await this.reply(task, "Yes, go ahead.");
     await this.#owning("unblocked", task, {});
+  }
+
+  /** Who unblocked the task, if it wasn't blocked again since. */
+  async unblockedBy(task: number): Promise<string | undefined> {
+    const [last] = await this.#layer.select(`SELECT _event, data ->> 'author' AS author
+      FROM board.task.blocked, board.task.unblocked
+      WHERE (data ->> 'task')::bigint = ${task} ORDER BY _position DESC LIMIT 1`);
+    return last?.["_event"] === "board.task.unblocked" ? String(last["author"]) : undefined;
+  }
+
+  /** Whether the thread became a task, or its task was unblocked, after a message. */
+  async handedOver(thread: number, message: number): Promise<boolean> {
+    const found = await this.#layer.select(`SELECT _position
+      FROM board.task.created, board.task.unblocked
+      WHERE (data ->> 'task')::bigint = ${thread} AND _position > ${message} LIMIT 1`);
+    return found.length > 0;
   }
 
   /** Has a failed task tried again. */
