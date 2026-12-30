@@ -73,7 +73,15 @@ CREATE SUBSCRIPTION comments_on_101 AS
 
 ## When a run fails
 
-Once a run has started, its events count as delivered. If it fails later, Switchboard doesn't start it again: that's up to the harness, or to you. The session keeps what happened, and the key's next event goes on in it. The worker logs the error.
+Once a run has started, its events count as delivered. If it fails later, Switchboard doesn't start it again: that's up to the harness, or to you. The session keeps what happened, and the key's next event goes on in it. The worker logs the error, and `system.deliveries` has it for 7 days:
+
+```sql title="Which runs failed after they started?"
+SELECT subscription, key, acked_at, ended_at, error
+FROM system.deliveries
+WHERE outcome = 'failed' AND acked_at IS NOT NULL;
+```
+
+LangGraph keeps its own runs, so look there for how one of those went.
 
 A run can still be started twice, when a worker dies just as it starts one. The prompt then says which attempt it is and that part of the work may be done. A repeated insert is safe when the agent sets the same `_id`, since every run for a key writes under the same name. For side effects outside the log, see [Do it at most once](subscriptions.md#do-it-at-most-once).
 

@@ -407,7 +407,7 @@ impl Catalog {
             Const::Array(texts.map(|item| text(item)).collect())
         };
         match view {
-            View::McpServers | View::Keys => Vec::new(),
+            View::McpServers | View::Keys | View::Deliveries => Vec::new(),
             View::Events => {
                 let row = |event: &Arc<EventType>| {
                     let version = event.latest();

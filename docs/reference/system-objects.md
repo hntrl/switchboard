@@ -20,7 +20,7 @@ Every event has these, whatever its type:
 
 ## Views
 
-Views show how things are now. You can only read them.
+Views show how things are now, and `system.deliveries` the last days too. You can only read them.
 
 | shorthand | the same as |
 | --- | --- |
@@ -30,6 +30,7 @@ Views show how things are now. You can only read them.
 | `SHOW TARGETS` | `SELECT * FROM system.targets` |
 | `SHOW SUBSCRIPTIONS` | `SELECT * FROM system.subscriptions` |
 | `SHOW KEYS` | `SELECT * FROM system.keys` |
+| `SHOW DELIVERIES` | `SELECT * FROM system.deliveries` |
 | `SHOW PROJECTIONS` | `SELECT * FROM system.projections` |
 
 Use the long form to pick columns or filter:
@@ -94,6 +95,39 @@ One row for each key of each subscription.
 | `retry_at` | when that event is tried again, if the key is [waiting to](worker-protocol.md#failed-attempts) |
 | `leased_by`, `leased_until` | the worker that has it, and until when |
 
+### system.deliveries
+
+One row for each time a worker took a key. A delivery is kept until 7 days after it ends.
+
+| column | |
+| --- | --- |
+| `subscription`, `key` | the key, [as text](sql/subscriptions.md#keys-as-text) |
+| `started_at` | when the worker took it |
+| `positions` | where its events are in the log |
+| `attempt` | 1 on the first try |
+| `target`, `worker` | whom it was for, and the worker that took it |
+| `acked_at` | when the harness had the events. The run goes on after that |
+| `ended_at`, `outcome` | when and how it ended. NULL while it's going |
+| `error` | what the worker said went wrong |
+
+| `outcome` | |
+| --- | --- |
+| `done` | it was acked, and the run ended without an error |
+| `failed` | the worker gave an error. If `acked_at` is NULL, the events are delivered again. Otherwise the run failed later, and they aren't |
+| `released` | the worker gave it back before the ack, such as when it was stopping |
+| `expired` | its lease or its run ran out, such as when the worker died |
+| `dropped` | its subscription was dropped before the ack |
+
+The LangGraph worker is done as soon as LangGraph has the run, so for its deliveries `done` doesn't say how the run went.
+
+```sql title="What went wrong lately?"
+SELECT started_at, subscription, key, attempt, acked_at, error
+FROM system.deliveries
+WHERE outcome IN ('failed', 'expired')
+ORDER BY started_at DESC
+LIMIT 20;
+```
+
 ### system.projections
 
 | column | |
@@ -135,4 +169,4 @@ LIMIT 20;
 
 `_appended_by` is whoever ran the statement, except for `system.cron.ticked`, `system.key.parked` and `system.query.failed`, which are by `switchboard`.
 
-There's no event for a delivery that worked, or for a key that was resumed. `system.keys` has the current state.
+There's no event for a delivery that worked, or for a key that was resumed. `system.keys` has the current state, and `system.deliveries` what was delivered in the last 7 days.

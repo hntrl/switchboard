@@ -176,6 +176,12 @@ test("the key goes on after the ack, and the run keeps its token", async (t) => 
   assert.deepEqual((await key(layer))?.lag, 0);
   const late = await callTool(layer.mcp({ token: tokens[0] ?? "" }), "SELECT 1 FROM job.done");
   assert.equal(late.isError, true, "the token ended with the run");
+  const ended = "SELECT outcome, error FROM system.deliveries ORDER BY started_at";
+  const error = "Error: a run that fails isn't delivered again";
+  assert.deepEqual(await layer.select(ended), [
+    { outcome: "failed", error },
+    { outcome: "done", error: null },
+  ]);
 });
 
 test("a long delivery keeps its lease", async (t) => {

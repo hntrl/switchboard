@@ -586,8 +586,8 @@ impl<'a, 'b> Grammar<'a, 'b> {
         let name = format!("system.{}", words.join("_").to_lowercase());
         if !View::ALL.iter().any(|view| view.name() == name) {
             return Err(self.unexpected(
-                "EVENTS, TARGETS, TARGET TYPES, SUBSCRIPTIONS, KEYS, PROJECTIONS or \
-                     MCP SERVERS",
+                "EVENTS, TARGETS, TARGET TYPES, SUBSCRIPTIONS, KEYS, DELIVERIES, PROJECTIONS \
+                 or MCP SERVERS",
             ));
         }
         for _ in words {

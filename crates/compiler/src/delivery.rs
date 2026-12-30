@@ -124,6 +124,20 @@ pub fn view(view: View, rows: &[Vec<Const>]) -> String {
              lease IS NOT NULL AND leased_until > statement_timestamp() AS is_leased \
              FROM subscription_keys) AS held) AS keys"
         ),
+        // One that ran out may not be recorded as ended yet.
+        View::Deliveries => format!(
+            "SELECT {columns} FROM (SELECT subscription, key, started_at, positions, attempt, \
+             target, worker, acked_at, \
+             coalesce(ended_at, CASE WHEN ran_out THEN until END) AS ended_at, \
+             CASE WHEN NOT ran_out THEN outcome WHEN held.error IS NULL THEN 'expired' \
+             ELSE 'failed' END AS outcome, \
+             coalesce(made.error, held.error) AS error \
+             FROM deliveries AS made LEFT JOIN (SELECT lease, error, leased_until AS until \
+             FROM subscription_keys WHERE lease IS NOT NULL \
+             UNION ALL SELECT lease, NULL, ends_at FROM runs) AS held USING (lease), \
+             LATERAL (SELECT coalesce(until <= statement_timestamp(), FALSE) AS ran_out) AS now) \
+             AS deliveries"
+        ),
         View::Projections => format!(
             "SELECT {columns} FROM (SELECT known.*, live.position, \
              (SELECT coalesce(max(position), 0) FROM events) - live.position AS lag, \

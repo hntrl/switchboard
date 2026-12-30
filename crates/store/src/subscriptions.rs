@@ -34,7 +34,9 @@ const BATCH: i64 = 100;
 /// definition last changed: its schedule, if it has one, ticks for times after that. A key's
 /// `next` is the first of its `subscription_events`, and its `position` is the last event it got
 /// past. After a failed attempt it isn't leased before `retry_at`. `runs` has the deliveries
-/// that were acked and are still going.
+/// that were acked and are still going. `deliveries` has a row for every lease, for
+/// `system.deliveries` to show: nothing else reads it. Its indexes are constraints, because
+/// CREATE INDEX locks a table that has the index already, and a call may be using it.
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS subscriptions (
   name text PRIMARY KEY,
@@ -77,6 +79,22 @@ CREATE TABLE IF NOT EXISTS runs (
   options jsonb NOT NULL,
   events text[] NOT NULL,
   ends_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deliveries (
+  lease text PRIMARY KEY,
+  subscription text NOT NULL,
+  key text NOT NULL,
+  started_at timestamptz NOT NULL,
+  positions bigint[] NOT NULL,
+  attempt int NOT NULL,
+  target text NOT NULL,
+  worker text NOT NULL,
+  acked_at timestamptz,
+  ended_at timestamptz,
+  outcome text,
+  error text,
+  UNIQUE (subscription, key, started_at),
+  UNIQUE (ended_at, lease)
 );
 CREATE TABLE IF NOT EXISTS workers (
   target text NOT NULL,
@@ -156,7 +174,10 @@ impl Store {
             (Change::Unsubscribed(_), _) => {
                 for sql in [
                     "DELETE FROM subscriptions WHERE name = $1",
-                    "DELETE FROM subscription_keys WHERE subscription = $1",
+                    "WITH gone AS (DELETE FROM subscription_keys WHERE subscription = $1 \
+                     RETURNING lease) UPDATE deliveries \
+                     SET ended_at = clock_timestamp(), outcome = 'dropped' \
+                     FROM gone WHERE deliveries.lease = gone.lease",
                     "DELETE FROM subscription_events WHERE subscription = $1",
                 ] {
                     writer.tx.execute(sql, &[&name]).await?;

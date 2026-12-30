@@ -46,7 +46,7 @@ pub enum Relation {
     View {
         view: View,
         /// What the catalog says: a row of the view's leading columns for each resource. The
-        /// store has the others, and every column of `system.mcp_servers` and `system.keys`.
+        /// store has the others, and every column of the views it has no part in.
         rows: Vec<Vec<Const>>,
     },
     Projection(Box<Projection>),
@@ -156,19 +156,23 @@ pub enum View {
     Subscriptions,
     /// One row per key of each subscription.
     Keys,
+    /// One row per time a key was leased.
+    Deliveries,
     Projections,
 }
 
 const TEXTS: Type = Type::Array(crate::types::Scalar::Text);
+const BIGINTS: Type = Type::Array(crate::types::Scalar::BigInt);
 
 impl View {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::McpServers,
         Self::Events,
         Self::TargetTypes,
         Self::Targets,
         Self::Subscriptions,
         Self::Keys,
+        Self::Deliveries,
         Self::Projections,
     ];
 
@@ -179,6 +183,7 @@ impl View {
             Self::Targets => "system.targets",
             Self::Subscriptions => "system.subscriptions",
             Self::Keys => "system.keys",
+            Self::Deliveries => "system.deliveries",
             Self::Events => "system.events",
             Self::Projections => "system.projections",
         }
@@ -247,6 +252,19 @@ impl View {
                 ("retry_at", Type::Timestamptz),
                 ("status", Type::Text),
             ],
+            Self::Deliveries => &[
+                ("subscription", Type::Text),
+                ("key", Type::Text),
+                ("started_at", Type::Timestamptz),
+                ("positions", BIGINTS),
+                ("attempt", Type::Int),
+                ("target", Type::Text),
+                ("worker", Type::Text),
+                ("acked_at", Type::Timestamptz),
+                ("ended_at", Type::Timestamptz),
+                ("outcome", Type::Text),
+                ("error", Type::Text),
+            ],
         }
     }
 
@@ -254,6 +272,7 @@ impl View {
     pub fn key(self) -> &'static [(&'static str, Type)] {
         match self {
             Self::McpServers | Self::Keys => &self.columns()[..2],
+            Self::Deliveries => &self.columns()[..3],
             _ => &self.columns()[..1],
         }
     }

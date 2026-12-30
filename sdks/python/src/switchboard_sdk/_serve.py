@@ -205,7 +205,7 @@ class _Tunnel:
                     acked = True
 
                 extending = asyncio.create_task(self._extend(lease, held))
-                problem = "the delivery ended without an ack"
+                problem = None
                 try:
                     try:
                         await self.deliver(subscription, Delivery(**vars(lease), ack=ack))
@@ -213,8 +213,9 @@ class _Tunnel:
                         logger.warning("%s failed", name, exc_info=True)
                         problem = f"{type(error).__name__}: {error}"
                     if acked:
-                        await self._give_back(lease)
+                        await self._give_back(lease, problem)
                     else:
+                        problem = problem or "the delivery ended without an ack"
                         await self._insist(partial(self.layer.release, lease, problem))
                 except LeaseEnded:
                     pass  # There's nothing left to release.
@@ -254,8 +255,8 @@ class _Tunnel:
             except httpx.HTTPError:
                 await asyncio.sleep(RECHECK)
 
-    async def _give_back(self, lease: Lease) -> None:
+    async def _give_back(self, lease: Lease, problem: str | None = None) -> None:
         try:
-            await self.layer.release(lease)
+            await self.layer.release(lease, problem)
         except (httpx.HTTPError, Refused):
             pass  # It expires by itself.

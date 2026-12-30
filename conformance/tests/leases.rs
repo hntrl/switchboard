@@ -440,6 +440,7 @@ async fn check(world: &World) -> Result<(), String> {
         return Err(format!("{} events end at {head}", all.len()));
     }
 
+    check_recorded(world).await?;
     let mut lanes: BTreeMap<(&str, String), Vec<Delivery>> = BTreeMap::new();
     for delivery in world.deliveries.lock().expect("no panics").drain(..) {
         let lane = lanes.entry((delivery.subscription, delivery.key.clone()));
@@ -475,6 +476,61 @@ async fn check(world: &World) -> Result<(), String> {
             check_parked(world).await
         }
     }
+}
+
+/// Checks that `deliveries` has what every worker saw, says how each one ended, and shows no key
+/// going to two at a time. `system.deliveries` hides leases, so this reads the table.
+async fn check_recorded(world: &World) -> Result<(), String> {
+    // The last runs to go unreleased take a lease's time to run out.
+    sleep(Duration::from_secs_f64(LEASE)).await;
+    let store = world.log().0.store().clone();
+    store.expire().await.expect("expires");
+    let (tables, connection) = world.config.connect(NoTls).await.expect("a connection");
+    tokio::spawn(connection);
+    let sql = "SELECT FROM (SELECT coalesce(acked_at, ended_at) AS freed_at, \
+               lead(started_at) OVER (PARTITION BY subscription, key ORDER BY started_at) \
+               AS next FROM deliveries) AS lane WHERE freed_at > next";
+    let overlaps = tables.query(sql, &[]).await.expect("runs").len();
+    if overlaps > 0 {
+        return Err(format!(
+            "{overlaps} deliveries started before the last was over"
+        ));
+    }
+    let sql = "SELECT lease, subscription, key, worker, attempt::int8, positions, \
+               acked_at IS NOT NULL, outcome, error FROM deliveries";
+    let rows = tables.query(sql, &[]).await.expect("runs");
+    let mut recorded = BTreeMap::new();
+    for row in &rows {
+        let Some(outcome) = row.get::<_, Option<&str>>(7) else {
+            return Err(format!("never ended: {row:?}"));
+        };
+        let ended: (bool, &str, Option<&str>) = (row.get(6), outcome, row.get(8));
+        recorded.insert(row.get::<_, &str>(0), (row, ended));
+    }
+    for seen in world.deliveries.lock().expect("no panics").iter() {
+        let Some((row, ended)) = recorded.get(seen.lease.as_str()) else {
+            return Err(format!("not recorded: {seen:#?}"));
+        };
+        let is_same = row.get::<_, &str>(1) == seen.subscription
+            && row.get::<_, &str>(2) == seen.key
+            && row.get::<_, &str>(3) == seen.worker
+            && row.get::<_, i64>(4) == seen.attempt
+            && row.get::<_, Vec<i64>>(5) == seen.positions;
+        let fits = match (seen.end, ended) {
+            // Nobody asked for more, or the answer was that it had ended.
+            (End::None | End::Released, (false, "expired", None)) => true,
+            (End::Released, (false, "released", None)) => seen.failed.is_none(),
+            (End::Released, (false, "failed", Some("poison"))) => seen.failed.is_some(),
+            (End::Acked | End::MaybeAcked, (true, "expired", None)) => true,
+            (End::Acked, (true, "failed", Some("the run died"))) => true,
+            (End::MaybeAcked, (false, "expired", None)) => true,
+            _ => false,
+        };
+        if !is_same || !fits {
+            return Err(format!("recorded as {row:?} {ended:?}: {seen:#?}"));
+        }
+    }
+    Ok(())
 }
 
 /// Checks that each event a query fails on was recorded once for each subscription.

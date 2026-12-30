@@ -157,7 +157,7 @@ create_agg   = "CREATE" "AGGREGATE" name "(" name source { "," source } ")"
                "(" "STATE" "=" type "," "INIT" "=" value "," "STEP" "=" string ")" ;
 
 show         = "SHOW" ( "EVENTS" | "TARGETS" | "TARGET" "TYPES" | "SUBSCRIPTIONS" | "KEYS"
-                      | "PROJECTIONS" | "MCP" "SERVERS" ) ;
+                      | "DELIVERIES" | "PROJECTIONS" | "MCP" "SERVERS" ) ;
 
 insert       = "INSERT" "INTO" event [ "IN" "RESPONSE" "TO" "(" string { "," string } ")" ]
                "(" column { "," column } ")" "VALUES" row { "," row } ;
@@ -334,7 +334,7 @@ Workers consume through a small non-SQL protocol, wrapped by the worker SDK. The
 | `subscriptions/take (subscription, limit, lease, wait)` | returns the head event (or coalesced batch) of up to `limit` unleased keys, and locks those keys. Blocks up to `wait` |
 | `subscriptions/ack (lease)` | advances the key past the delivered events and unlocks it. The run's token goes on. Inserts no event |
 | `subscriptions/extend (lease, duration)` | pushes the deadline out: the lease's before the ack, and the token's after it |
-| `subscriptions/release (lease, error)` | before the ack, unlocks without advancing. With an `error`, it counts as a failed attempt. After the ack, ends the token |
+| `subscriptions/release (lease, error)` | before the ack, unlocks without advancing. With an `error`, it counts as a failed attempt. After the ack, ends the token, and an `error` says why the run failed |
 | expiry | before the ack, unlocks without advancing, and counts as a failed attempt. After it, ends the token |
 
 Each call is one JSON-RPC request, POSTed to `/worker`. The `Switchboard-Caller` header names the worker, and `leased_by` shows it, so each process needs its own. Times are in seconds: `lease` and `duration` up to a day, and `wait` up to 30. `limit` goes up to 100.
@@ -578,7 +578,7 @@ An allowed origin gets live reads only, never `run_statement` or the worker prot
 
 ## System objects
 
-There are two kinds. **System events** are ordinary events in the reserved `system.` namespace, and only the layer writes them. **System views** are read-only state derived from the log.
+There are two kinds. **System events** are ordinary events in the reserved `system.` namespace, and only the layer writes them. **System views** are read-only state, derived from the log except for what workers did: leases, attempts and deliveries.
 
 ```sql
 -- catalog: one per DDL statement
@@ -617,10 +617,21 @@ CREATE EVENT system.query.failed VERSION 1 (
 | `system.projections` | projection | `position, lag, status` (`running`, `rebuilding`, `stopped`), `error`. While it's rebuilding, `position` is that of the rows it's read from |
 | `system.mcp_servers` | listener | `server, event, cursor, last_append, status` (`starting`, `listening`, `retrying`, `stopped`), `error, last_gap` |
 | `system.keys` | (subscription, key) | `position, lag, leased_by, leased_until, attempts, retry_at, status` (`idle`, `leased`, `parked`) |
+| `system.deliveries` | time a key was leased | `positions, attempt, target, worker, started_at, acked_at, ended_at, outcome` (`done`, `failed`, `released`, `expired`, `dropped`), `error` |
 
 `position` in `system.keys` is the last event the key got past, `lag` counts the ones waiting, and `attempts` counts the failed deliveries of the next one. `retry_at` is when that's tried again, and NULL if the key isn't waiting to. `SHOW TARGETS` is `SELECT * FROM system.targets`, and the other views have the same shorthand.
 
-Workers write no events of their own. The worker protocol changes only lease state, which `system.keys` shows.
+**A delivery** starts when a worker takes a key. It ends when the worker releases it, when its lease runs out, or, after the ack, when its run does. `outcome` says how:
+
+- **`done`:** released after the ack, without an `error`.
+- **`failed`:** released with an `error`. Without an `acked_at` that's a failed attempt, and with one it's a run that failed later, which isn't delivered again.
+- **`released`:** given back before the ack, without an `error`.
+- **`expired`:** it ran out. The worker died, lost its connection, or acked and never released.
+- **`dropped`:** its subscription was dropped before the ack.
+
+Until then `ended_at` and `outcome` are NULL. A delivery is kept for 7 days after it ends. Nothing depends on it, and unlike the catalog and projections it can't be worked out again from the log.
+
+Workers write no events of their own. The worker protocol changes only leases, which `system.keys` shows as they are now, and `system.deliveries` as they were.
 
 ## Where it runs
 
