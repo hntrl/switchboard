@@ -1,7 +1,6 @@
 /**
  * The homepage's examples, in order: a card for each, which the reader steps through. To add one, write
- * it up in docs/ and list it here. Code and results are the blocks with those titles on the page, so the
- * docs' tests cover them.
+ * it up in docs/ and list it here. A step shows one thing, and what an example says is what its page says.
  */
 export interface Example {
   title: string;
@@ -13,62 +12,35 @@ export interface Example {
 export interface Step {
   /** One short line about it. */
   text: string;
-  show: Part[];
+  show: Show;
 }
 
-/**
- * What someone says, code that `by` runs, a result, or something of its own: the servers and customers of
- * the ARR example, the first few GitHub events of the review, or the merges and the report of the last one.
- */
-export type Part =
-  | { by: string; says: string }
-  | { by: string; code: string }
-  | { result: string }
-  | { events: number }
-  | { delivered: boolean }
-  | "servers"
-  | "customers"
-  | "report";
-
-const arr = {
-  by: "You",
-  says: "ARR is Stripe subscriptions times twelve, plus Salesforce contracts. Once a customer signs a contract, only count that.",
-};
-const review = {
-  by: "You",
-  says: "When Codex opens a pull request or pushes to one, have Claude review it.",
-};
-const report = { by: "You", says: "Write me a report each day of what merged." };
+export type Show =
+  /** What someone asks for. */
+  | { says: string }
+  /** The block with this title on the example's page, so the docs' tests cover it. */
+  | { code: string }
+  /** A few things, and then what an agent is doing about them. */
+  | { list: string[]; working?: string }
+  | { question: string; answer: string }
+  | { title: string; body: string };
 
 export const examples: Example[] = [
   {
     title: "Calculate ARR",
     page: "guide/shared-definitions",
     steps: [
+      { text: "Attach Stripe and Salesforce.", show: { list: ["Stripe", "Salesforce"] } },
       {
-        text: "Your customers are in two systems, so attach both.",
-        show: ["servers"],
+        text: "Tell your agent how to count.",
+        show: {
+          says: "ARR is Stripe subscriptions times twelve, plus Salesforce contracts. Once a customer signs a contract, only count that.",
+        },
       },
-      { text: "Tell your agent how to count them.", show: [arr, "customers"] },
+      { text: "It saves the rule as a projection.", show: { code: "How ARR is calculated" } },
       {
-        text: "Your agent saves the rule as a projection.",
-        show: [arr, { by: "Your agent writes", code: "How ARR is calculated" }],
-      },
-      {
-        text: "Weeks later, any agent can look it up. Dune has signed a contract since.",
-        show: [
-          { by: "You", says: "What's our ARR?" },
-          { by: "Any agent runs", code: "What's our ARR?" },
-          { result: "ARR" },
-        ],
-      },
-      {
-        text: "Every question gets the same rule. Dune counts once, for its contract.",
-        show: [
-          { by: "Your co-worker", says: "Who is it from?" },
-          { by: "Their agent runs", code: "Who is it from?" },
-          { result: "ARR by customer" },
-        ],
+        text: "Now any agent can answer.",
+        show: { question: "What's our ARR?", answer: "$50,400" },
       },
     ],
   },
@@ -76,19 +48,14 @@ export const examples: Example[] = [
     title: "Claude reviews Codex",
     page: "guide/review-pull-requests",
     steps: [
-      { text: "You only ask once.", show: [review] },
       {
-        text: "Your agent sends what Codex does on GitHub to Claude.",
-        show: [review, { by: "Your agent writes", code: "Claude reviews Codex" }],
+        text: "Ask once.",
+        show: { says: "When Codex opens a pull request or pushes to one, have Claude review it." },
       },
+      { text: "Your agent writes a subscription.", show: { code: "Claude reviews Codex" } },
       {
-        text: "Ada opens a pull request. She isn't Codex, so nothing starts.",
-        show: [{ events: 1 }],
-      },
-      { text: "Codex opens one too. That goes to Claude, which starts.", show: [{ events: 2 }] },
-      {
-        text: "Claude's own review isn't from Codex, so it doesn't start another.",
-        show: [{ events: 3 }],
+        text: "From then on, Claude starts by itself.",
+        show: { list: ["Codex opened #102"], working: "Claude is reviewing #102" },
       },
     ],
   },
@@ -96,17 +63,19 @@ export const examples: Example[] = [
     title: "Get a daily report",
     page: "guide/daily-report",
     steps: [
-      { text: "You only ask once.", show: [report] },
+      { text: "Ask once.", show: { says: "Write me a report each day of what merged." } },
+      { text: "Your agent writes a subscription.", show: { code: "A report for each day" } },
       {
-        text: "Your agent collects what merges, with a batch for each day.",
-        show: [report, { by: "Your agent writes", code: "A report for each day" }],
+        text: "Monday's merges are collected.",
+        show: { list: ["Faster exports", "Dark mode", "Fix Safari sign-in"] },
       },
-      { text: "Monday's merges come in, and wait.", show: [{ delivered: false }] },
       {
-        text: "A day after the last one, Monday's are delivered together.",
-        show: [{ delivered: true }],
+        text: "A day after the last one, you get the report.",
+        show: {
+          title: "Monday, December 28",
+          body: "Three pull requests merged. Exports are faster and the app has a dark mode. Signing in works in Safari again.",
+        },
       },
-      { text: "You get Monday's report.", show: ["report"] },
     ],
   },
 ];
