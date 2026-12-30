@@ -27,12 +27,6 @@ SELECT run, seconds, branch FROM ci.run_finished
 statement error UPCAST
 ALTER EVENT ci.run_finished ADD VERSION 3 (run INT NOT NULL, minutes DOUBLE PRECISION NOT NULL, branch TEXT)
 
-# Upcasts are checked against the events already stored: run 2 has no seconds.
-statement error NULL on 1 stored
-ALTER EVENT ci.run_finished ADD VERSION 3 (
-  run INT NOT NULL, minutes DOUBLE PRECISION NOT NULL, branch TEXT
-) UPCAST FROM 2 AS SELECT run, seconds / 60.0 AS minutes, branch
-
 statement ok
 ALTER EVENT ci.run_finished ADD VERSION 3 (
   run INT NOT NULL, minutes DOUBLE PRECISION NOT NULL, branch TEXT
@@ -64,3 +58,66 @@ SELECT minutes FROM ci.run_finished WHERE minutes > 1
 
 statement error version
 SELECT * FROM ci.run_finished@9
+
+# Stored events are upcast only as they're read. `b` can't be, and `c` leaves `n` NULL.
+statement ok
+CREATE EVENT x.noted VERSION 1 (k TEXT, n TEXT)
+
+statement ok
+INSERT INTO x.noted (k, n) VALUES ('a', '1'), ('b', 'two'), ('c', NULL), ('d', '4')
+
+statement ok
+ALTER EVENT x.noted ADD VERSION 2 (k TEXT, n INT NOT NULL) UPCAST FROM 1 AS SELECT k, n::INT AS n
+
+statement error `x.noted` version 1 can't be upcast to version 2 at the event 10: invalid input syntax for type integer: "two"
+SELECT * FROM x.noted
+
+statement error version 2 at the event 11: `n` is NOT NULL, and would be NULL
+SELECT n FROM x.noted WHERE k = 'c'
+
+# A read that doesn't reach them, or doesn't use the column, still works.
+query TI
+SELECT k, n FROM x.noted WHERE k = 'a' OR k = 'd'
+----
+a 1
+d 4
+
+query I
+SELECT count(*) AS total FROM x.noted
+----
+4
+
+query T
+SELECT n FROM x.noted@1 WHERE k = 'b'
+----
+two
+
+statement error can't be upcast to version 2 at the event 10
+SELECT sum(n) AS total FROM x.* GROUP BY _event
+
+statement ok
+INSERT INTO x.noted (k, n) VALUES ('e', 5)
+
+# So does a later version that leaves the column out.
+statement ok
+ALTER EVENT x.noted ADD VERSION 3 (k TEXT, is_new BOOLEAN) UPCAST FROM 2 AS SELECT k, k = 'e' AS is_new
+
+query TB
+SELECT k, is_new FROM x.noted
+----
+a false
+b false
+c false
+d false
+e true
+
+# A read through two upcasts says where it began and where it was going.
+statement ok
+ALTER EVENT x.noted ADD VERSION 4 (k INT) UPCAST FROM 3 AS SELECT k::INT AS k
+
+statement error `x.noted` version 2 can't be upcast to version 4 at the event 14: invalid input syntax for type integer: "e"
+SELECT k FROM x.noted WHERE _version = 2
+
+# What the statement alone shows is still refused.
+statement error division by zero
+ALTER EVENT x.noted ADD VERSION 5 (k INT) UPCAST FROM 4 AS SELECT 1 / 0 AS k

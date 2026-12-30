@@ -345,9 +345,9 @@ impl Scope {
                     let got = format!("`||` joins text, got {}", sides[0].0.ty);
                     return Err(Diagnostic::new(got, at));
                 }
-                // As in Postgres, a number or a boolean beside text is written out.
+                // As in Postgres, a value beside text is written out.
                 let [left, right] = sides.map(|(side, at)| match side.ty {
-                    Type::Int | Type::BigInt | Type::Boolean => cast(side, Type::Text, at),
+                    ty if ty != Type::Text && ty.casts_to(Type::Text) => cast(side, Type::Text, at),
                     _ => coerce(side, Type::Text, at),
                 });
                 new(left?, right?, Type::Text)

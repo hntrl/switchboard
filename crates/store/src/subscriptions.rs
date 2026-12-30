@@ -283,7 +283,7 @@ impl Store {
             return Ok(true);
         }
         let query = self.query(tx, name).await?;
-        let sql = compiler::route(&query);
+        let sql = compiler::route(&query, false);
         if attempt(tx, &[sql], &[&name, &read, &head]).await?.is_some() {
             return Ok(false);
         }
@@ -323,8 +323,8 @@ impl Store {
             return Ok(false);
         }
         let query = self.query(&writer.tx, name).await?;
-        let sql = compiler::route(&query);
-        for (position, error) in run_past(&writer.tx, &query, sql, name, (read, to)).await? {
+        let failures = run_past(&writer.tx, &query, compiler::route, name, (read, to));
+        for (position, error) in failures.await? {
             record_failure(writer, name, None, position, &error).await?;
         }
         has_read(&writer.tx, name, to).await?;
@@ -352,26 +352,32 @@ async fn has_read(tx: &Transaction<'_>, name: &str, position: i64) -> Result<()>
     Ok(())
 }
 
-/// Runs `sql`, which queues events for the subscription `name`, on the ones after `range.0` up
+/// Runs `queue`, which queues events for the subscription `name`, on the ones after `range.0` up
 /// to `range.1`, except those it fails on. Returns their positions, in order, each with why.
 async fn run_past(
     tx: &Transaction<'_>,
     query: &bound::Subscription,
-    sql: String,
+    queue: fn(&bound::Subscription, bool) -> String,
     name: &str,
     range: (i64, i64),
 ) -> Result<Vec<(i64, String)>> {
-    let statement = [sql];
+    let statement = [queue(query, false)];
+    let explained = [queue(query, true)];
     let mut failures = Vec::new();
     let mut ranges = vec![range];
     while let Some((after, to)) = ranges.pop() {
         let problem = attempt(tx, &statement, &[&name, &after, &to]).await?;
-        let Some(problem) = problem else { continue };
+        if problem.is_none() {
+            continue;
+        }
         if to - after > 1 {
             let middle = after + (to - after) / 2;
             ranges.extend([(middle, to), (after, middle)]);
             continue;
         }
+        let Some(problem) = attempt(tx, &explained, &[&name, &after, &to]).await? else {
+            continue;
+        };
         // One such as `1 / 0` fails without reading anything.
         let sql = compiler::reads_event(query);
         if tx.query_opt(&sql, &[&to]).await?.is_some() {
@@ -471,8 +477,7 @@ async fn requeue(writer: &mut Writer<'_>, query: &bound::Subscription, name: &st
         waiting.iter().map(|row| (row.get(0), row.get(1))).collect();
     let sql = "SELECT position FROM subscriptions WHERE name = $1";
     let read: i64 = tx.query_one(sql, &[&name]).await?.get(0);
-    let sql = compiler::reroute(query);
-    let failures = run_past(tx, query, sql, name, (first - 1, read)).await?;
+    let failures = run_past(tx, query, compiler::reroute, name, (first - 1, read)).await?;
     // A key that no longer stops at the same event starts over.
     tx.execute(
         "UPDATE subscription_keys AS held \

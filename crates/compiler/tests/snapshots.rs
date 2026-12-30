@@ -53,14 +53,14 @@ fn compile(catalog: &mut Catalog, statement: &Statement) -> Vec<String> {
                     .iter()
                     .map(|key| compiler::create_unique_index("unique_1_1", &event, key))
                     .collect(),
-                Change::Altered(event) => vec![compiler::verify_upcast(&event)],
+                Change::Altered(event) => vec![compiler::plan_upcast(&event)],
                 Change::Dropped(_) => vec![compiler::drop_index("unique_1_1")],
                 Change::Subscribed(subscription) => {
                     let bound = subscription.bind(catalog).expect("binds");
                     vec![
-                        compiler::route(&bound),
-                        compiler::reroute(&bound),
-                        compiler::deliver(&bound),
+                        compiler::route(&bound, false),
+                        compiler::reroute(&bound, false),
+                        compiler::deliver(&bound, false),
                     ]
                 }
                 Change::Projected(projection) => {
