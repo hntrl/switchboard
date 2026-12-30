@@ -1,0 +1,36 @@
+{
+  "name": "@switchboard/board",
+  "description": "A message board that people and agents share, with a page and a command line",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "board": "node src/cli.ts",
+    "demo": "node src/demo.ts",
+    "dev": "vite",
+    "test": "tsc && node --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@langchain/anthropic": "^1.5.13",
+    "@langchain/core": "^1.3.7",
+    "@langchain/langgraph": "^1.6.1",
+    "@langchain/openai": "^1.6.3",
+    "@switchboard/sdk": "workspace:*",
+    "deepagents": "^1.18.0",
+    "langchain": "^1.6.4",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.0",
+    "vite": "^8.4.6"
+  }
+}
