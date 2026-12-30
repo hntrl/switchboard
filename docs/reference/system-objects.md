@@ -128,14 +128,13 @@ LIMIT 20;
 | `system.event.dropped`, and `.dropped` for a target type, target, subscription or projection | `name` |
 | `system.mcp_server.detached` | `name` |
 | `system.cron.ticked` | `schedule`, `time_zone`, `scheduled_at` |
-| `system.key.parked` | `subscription`, `key`, `positions`, `error`, `attempts` |
-| `system.error` | `kind`, `name`, `outcome`, `code`, `error`, `position`, `event`, `event_id`, `key`, `payload` |
+| `system.error` | `kind`, `name`, `outcome`, `code`, `error`, `position`, `event`, `event_id`, `key`, `payload`, `positions`, `attempts`, `parked` |
 
 `system.cron.ticked` is a time that the schedule of [`FROM CRON(…)`](sql/subscriptions.md#cron) came up. There's one for each schedule, time zone and time, and only while a subscription uses the schedule. `scheduled_at` and `_occurred_at` are that time, and `_recorded_at` is when it was written.
 
-`_appended_by` is whoever ran the statement, except for `system.cron.ticked`, `system.key.parked` and `system.error`, which are by `switchboard`.
+`_appended_by` is whoever ran the statement, except for `system.cron.ticked` and `system.error`, which are by `switchboard`.
 
-There's no event for a delivery that worked, or for a key that was resumed. `system.keys` has the current state.
+There's no event for a delivery that worked, for a projection that recovered, or for a key that was resumed. The views have the current state.
 
 ### system.error
 
@@ -152,16 +151,27 @@ LIMIT 20;
 | --- | --- | --- |
 | `mcp_server` | `event_skipped` | the server sent an event that [couldn't be stored](../guide/mcp-servers.md#check-that-its-listening) |
 | `subscription` | `event_skipped` | the query [failed on an event](sql/subscriptions.md#events-the-query-fails-on), or a `NOT NULL` option got NULL from it |
+| `subscription` | `delivery_failed` | an [attempt failed](worker-protocol.md#failed-attempts): the worker said so, or its lease ran out |
+| `projection` | `stopped` | the query [failed on an event](sql/projections.md#when-one-stops) |
+| `projection` | `retrying` | it couldn't be brought up to date for another reason, such as a full disk. Switchboard goes on trying |
+| `service` | `retrying` | Switchboard couldn't do one of its own jobs, such as while Postgres was down. It's written once that's over |
+
+There's one for each failure, not for each retry: an outage is recorded when it starts, and again only if the error changes or it fails after it had worked. Each attempt at a delivery has its own.
 
 | column | |
 | --- | --- |
-| `name` | the server or subscription |
+| `name` | the server, subscription or projection. For a `service`, the job: `leases`, `cron` or `projections` |
 | `code` | why it failed, as a [SQLSTATE](#error-codes) |
 | `error` | the message |
 | `event` | the type of the event it failed on |
 | `position` | where that event is, if it's in the log |
-| `key` | its key, unless the `WHERE` or `PARTITION BY` failed |
+| `key` | the subscription's key, unless the `WHERE` or `PARTITION BY` failed |
 | `event_id`, `payload` | the sender's id for it and the whole message, if it isn't in the log |
+| `positions` | the events of a delivery that failed |
+| `attempts` | how often that delivery has failed so far |
+| `parked` | whether that was its last attempt, so the key parked |
+
+`_occurred_at` is when an outage of a `service` began. For the others it's NULL, as `_recorded_at` is close enough.
 
 `payload` is NULL if it can't be stored either, and `error` says so. If the server quotes its own token, that's replaced by `<hidden>`.
 
@@ -171,6 +181,8 @@ LIMIT 20;
 
 | code | condition | what it means here | what to do |
 | --- | --- | --- | --- |
+| `08001` | `sqlclient_unable_to_establish_sqlconnection` | Switchboard can't connect to Postgres | nothing, if it recovers |
+| `08006` | `connection_failure` | the connection to Postgres broke | nothing, if it recovers |
 | `08P01` | `protocol_violation` | an MCP server sent an event that isn't in the protocol's shape, such as one without an `eventId` | tell whoever runs the server. `payload` has what it sent |
 | `22003` | `numeric_value_out_of_range` | a number doesn't fit its type | cast to a wider type, such as `BIGINT`, or fix it at the sender |
 | `22004` | `null_value_not_allowed` | an array has NULL in it | fix it at the sender |
@@ -180,10 +192,12 @@ LIMIT 20;
 | `22P02` | `invalid_text_representation` | a value of the wrong type: a cast that failed, or an event that doesn't fit its columns | fix it at the sender, or change the cast. If the MCP server's schema changed, `REFRESH` it |
 | `22P05` | `untranslatable_character` | JSON with `\u0000` in it, which Postgres can't store | remove it at the sender |
 | `23502` | `not_null_violation` | NULL in a column or option that's `NOT NULL` | give it a value: `coalesce(k, 'none')`, or a default for the option |
+| `38000` | `external_routine_exception` | a worker couldn't start a run. `error` is what it said | fix the target or the harness. If it `parked`, `RESUME KEY` then tries again |
 | `54000` | `program_limit_exceeded` | a value over one of Postgres's size limits, such as an id too long to index | send a shorter one |
+| `SB001` | `lease_expired` | a worker took events and neither accepted nor released them in time, so it probably died | check that the worker is running, and its logs |
 
-Any other that starts with `22` (bad data) or `54` (a size limit) comes straight from Postgres, and means what its list says. A failure that no Postgres code fits will get one that starts with `SB`. There are none yet.
+Any other comes straight from Postgres, and means what its list says: `22` is bad data, `53` a lack of disk or memory, `54` a size limit and `57` a Postgres that's stopping or starting. The ones that start with `SB` are Switchboard's own, for what no Postgres code fits.
 
 Errors you get back from a statement don't have these codes. A worker or an MCP client gets a [JSON-RPC code](worker-protocol.md#errors).
 
-You can subscribe to these like any event. If your query fails on one, it's skipped without another, so that can't go on for ever.
+You can subscribe to these like any event. If your query or its delivery fails on one, that isn't recorded, so it can't go on for ever. `system.keys` shows whether such a key parked.

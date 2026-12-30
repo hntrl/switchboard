@@ -375,7 +375,7 @@ A token is the `Switchboard-Token` header of a request to `/mcp`. It outlives th
 
 After a failed attempt, the key waits before its events are delivered again, for as long as the subscription's `RETRY AFTER` says. The layer keeps the time, so every worker holds to it, and `retry_at` in `system.keys` shows it. Other keys don't wait. A `release` without an `error` isn't a failed attempt, so the key is free at once. `SKIP EVENT` ends the wait, and a parked key that's resumed starts over without one.
 
-A key that uses up `MAX ATTEMPTS` **parks**, and the layer inserts `system.key.parked`. A supervisor is just a subscription on that event. Recovery:
+Each failed attempt inserts a `system.error` with the outcome `delivery_failed`, the worker's error and the events' `positions`. A key that uses up `MAX ATTEMPTS` **parks**, and the last of them has `parked` set to TRUE. A supervisor is just a subscription on those. Recovery:
 
 ```sql
 RESUME KEY call_notes '42';               -- retry from where it stopped
@@ -542,7 +542,7 @@ CREATE AGGREGATE pr_lifecycle(e github.*) (
 
 - **One position per projection, not per group.** Every row reflects the same `_position`, so `AS OF POSITION` is a consistent snapshot, and joins between projections line up. A `SELECT` over projections that are at different positions reads everything as of the first of them.
 - **Changing one is a rebuild.** `ALTER PROJECTION … AS SELECT` bumps the version. A new projector rebuilds from `0` alongside the old one and swaps in once it has caught up (blue/green). Until then, reads get the old rows and columns. A change to the events or projections it reads rebuilds it too, if that could change its rows.
-- **Failure.** A fold that errors, or an event that can't be upcast, stops the projection at that position, with `status` and `error` shown in `system.projections`. The fix is `ALTER PROJECTION` with a query that handles the bad data. There is no skip, because a projection that skipped an event couldn't be rebuilt to the same result.
+- **Failure.** A fold that errors, or an event that can't be upcast, stops the projection at that position, with `status` and `error` shown in `system.projections`, and a `system.error` in the log. The fix is `ALTER PROJECTION` with a query that handles the bad data. There is no skip, because a projection that skipped an event couldn't be rebuilt to the same result.
 - **Perfect memory.** Every row has a `_sources` column holding the positions it was folded from, so `SELECT * FROM log WHERE _position = ANY(row._sources)` returns the exact raw events. `AS OF POSITION` shows what could have been known at any earlier point.
 - **`AS OF POSITION` rereads the log.** It works the rows out from the events up to `n`, by today's definitions, so it's slower than reading the rows kept. A position the log hasn't got to is an error.
 - **`MIN_POSITION` waits.** The read waits until the projections in it have read up to `n`, so a writer sees its own events. After 30 seconds, or if one has stopped, it's an error.
@@ -606,30 +606,31 @@ CREATE EVENT system.cron.ticked VERSION 1 (
   schedule TEXT NOT NULL, time_zone TEXT NOT NULL, scheduled_at TIMESTAMPTZ NOT NULL
 );
 
--- subscription keys
-CREATE EVENT system.key.parked VERSION 1 (
-  subscription TEXT NOT NULL, key TEXT NOT NULL, positions BIGINT[] NOT NULL, error TEXT, attempts INT
-);
-
 -- something failed while the layer was working by itself
 CREATE EVENT system.error VERSION 1 (
   kind TEXT NOT NULL, name TEXT NOT NULL, outcome TEXT NOT NULL,
   code TEXT NOT NULL, error TEXT NOT NULL,
-  position BIGINT, event TEXT, event_id TEXT, key TEXT, payload JSONB
+  position BIGINT, event TEXT, event_id TEXT, key TEXT, payload JSONB,
+  positions BIGINT[], attempts INT, parked BOOLEAN
 );
 ```
 
-**What fails on the way is recorded as `system.error`.** `kind` and `name` say what failed, `outcome` is what came of it, `code` says why, for queries to go by, and `error` is the message, for people. The other columns are the event it failed on, as far as they apply: `position` if it's in the log, or `event_id` (the sender's id) and `payload` (the whole message) if it isn't.
+**What fails on the way is recorded as `system.error`.** `kind` and `name` say what failed, `outcome` is what came of it, `code` says why, for queries to go by, and `error` is the message, for people. The other columns are the event it failed on, as far as they apply: `position` if it's in the log, or `event_id` (the sender's id) and `payload` (the whole message) if it isn't. A delivery that failed has the `positions` of its events, the `attempts` that failed so far, and whether that `parked` the key.
 
 | `kind` | `outcome` | what happened |
 | --- | --- | --- |
 | `mcp_server` | `event_skipped` | the server sent an event that couldn't be stored |
 | `subscription` | `event_skipped` | the query failed on an event, or a `NOT NULL` option got NULL from it |
+| `subscription` | `delivery_failed` | an attempt failed: the worker said so, or its lease ran out |
+| `projection` | `stopped` | the query failed on an event |
+| `projection` | `retrying` | it couldn't be read forward for another reason. The layer goes on trying |
+| `service` | `retrying` | the layer couldn't do one of its own jobs, such as while Postgres was down. `name` is the job: `leases`, `cron` or `projections` |
 
 - **`code` is a SQLSTATE,** the one Postgres raised or would have: `22P02` for a cast of text that isn't a number, `23502` for NULL in a `NOT NULL`. An event from an MCP server that isn't in the protocol's shape is `08P01`. A failure that no standard code fits gets one of our own, starting with `SB`, a class the SQL standard leaves to implementations. A published code never changes its meaning. The reference lists them.
-- **It's in the transaction of what it describes,** such as the skip, so neither is there without the other.
-- **Recording never stops anything.** A payload that can't be stored is NULL, and `error` says so.
-- **A failure on a `system.error` isn't recorded,** because that could go on for ever.
+- **There's one for each failure, not for each retry.** An outage is recorded when it starts, and again only if it fails in a new way or after it worked. Each attempt at a delivery is a failure of its own.
+- **It's in the transaction of what it describes,** such as the skip, so neither is there without the other. If the failure undid that transaction, or Postgres was down, it's written right after, and `_occurred_at` says when an outage of the layer's own began.
+- **Recording never stops anything.** What failed is retried, skipped or stopped as it would be without the record. A payload that can't be stored is NULL, and `error` says so.
+- **A failure on a `system.error` isn't recorded,** because that could go on for ever. So a supervisor whose own deliveries fail is only in `system.keys`.
 - **It holds no credentials.** A token that a server quotes is replaced by `<hidden>`.
 - **A statement that's refused isn't one.** Whoever ran it gets the error.
 
@@ -658,7 +659,7 @@ The layer holds no harness credentials and never calls a harness: workers dial i
 | Postgres | the base dialect, `CREATE AGGREGATE`, foreign data wrappers as the model for target types and targets, and the v0 store |
 | Event sourcing (EventStoreDB, Marten) | upcasters, projectors with checkpoints, blue/green rebuilds |
 | SQS, Redis Streams, JetStream | take / ack leases, redelivery on expiry, attempt limits |
-| Erlang/OTP | a key as a mailbox, spawn on first message, let-it-crash, supervisors as subscriptions on `system.key.parked` |
+| Erlang/OTP | a key as a mailbox, spawn on first message, let-it-crash, supervisors as subscriptions on `system.error` |
 | GitHub Actions runners | stable identities served by machines that come and go |
 | Datomic, XTDB | `AS OF POSITION` |
 | DCB | conditional appends, deferred in favor of `UNIQUE` |

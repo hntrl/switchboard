@@ -240,7 +240,7 @@ test("a rejection is a failed attempt, and parks the key", async (t) => {
     await until(async () => (await key(layer, "b"))?.lag === 0);
   });
   assert.deepEqual(attempts, [1, 2]);
-  const [parked] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'");
+  const [parked] = await layer.select("SELECT error FROM system.error WHERE parked = TRUE");
   assert.match(JSON.stringify(parked), /TypeError: no such file/);
 });
 
@@ -256,7 +256,7 @@ test("ending without an ack is a failed attempt", async (t) => {
       await until(async () => (await key(layer))?.status === "parked");
     },
   );
-  const [parked] = await layer.select("SELECT data FROM log WHERE _event = 'system.key.parked'");
+  const [parked] = await layer.select("SELECT error FROM system.error WHERE parked = TRUE");
   assert.match(JSON.stringify(parked), /without an ack/);
 });
 

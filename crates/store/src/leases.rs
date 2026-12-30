@@ -1,26 +1,25 @@
 //! Leases: a key goes to one worker at a time, until it acks or its lease ends.
 //!
-//! Nothing here writes to the log except parking a key, and skipping an event that the
-//! subscription's query fails on or that leaves a required option NULL.
+//! Nothing here writes to the log except recording a failed attempt, and skipping an event that
+//! the subscription's query fails on or that leaves a required option NULL.
 
 use std::time::Duration;
 
 use deadpool_postgres::Transaction;
 use jiff::Timestamp;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use switchboard_compiler as compiler;
-use switchboard_dialect::Diagnostic;
 use switchboard_dialect::ast::{Retry, Run};
 use switchboard_dialect::bound;
 use switchboard_dialect::catalog::{Catalog, Subscription};
+use switchboard_dialect::{Diagnostic, SqlState};
 use tokio_postgres::types::ToSql;
 
 use crate::error::{Error, Result};
-use crate::events::{NewEvent, Writer};
+use crate::events::Writer;
+use crate::failures::{self, Delivery, Failure};
 use crate::statements::{self, MAX_ROWS};
 use crate::{LAYER, Store, subscriptions};
-
-const PARKED: &str = "system.key.parked";
 
 /// How long after its last call a worker is forgotten. `system.targets` counts one as online
 /// for less.
@@ -343,8 +342,9 @@ impl Store {
         Ok(())
     }
 
-    /// Ends the leases and tokens that ran out, and parks the keys that are out of attempts. The
-    /// others wait before the next one, as their subscription's `RETRY AFTER` says.
+    /// Ends the leases and tokens that ran out, and records each failed attempt. It parks the keys
+    /// that are out of attempts. The others wait before the next one, as their subscription's
+    /// `RETRY AFTER` says.
     pub async fn expire(&self) -> Result<()> {
         const EXPIRED: &str = "lease IS NOT NULL AND leased_until <= clock_timestamp()";
         let mut client = self.connection().await?;
@@ -368,45 +368,46 @@ impl Store {
             let (name, key, attempts): (String, String, i32) = (row.get(0), row.get(1), row.get(2));
             let definition = folded.catalog.subscription(&name.as_str().into())?;
             // An ALTER since then can leave nothing to park.
-            let sql = "SELECT coalesce(array_agg(position ORDER BY position), '{}') \
-                       FROM subscription_events \
+            let sql = "SELECT coalesce(array_agg(position ORDER BY position), '{}'), \
+                       coalesce(array_agg(event ORDER BY position), '{}') \
+                       FROM subscription_events JOIN events USING (position) \
                        WHERE subscription = $1 AND key = $2 AND position <= $3";
             let stopped_at = writer
                 .tx
                 .query_one(sql, &[&name, &key, &row.get::<_, i64>(4)])
                 .await?;
             let positions: Vec<i64> = stopped_at.get(0);
-            if attempts.unsigned_abs() < definition.max_attempts || positions.is_empty() {
-                let sql = "UPDATE subscription_keys \
-                           SET retry_at = leased_until + $3 * interval '1 second' \
-                           WHERE subscription = $1 AND key = $2";
-                let wait = wait(definition.retry, attempts);
-                writer.tx.execute(sql, &[&name, &key, &wait]).await?;
-                continue;
-            }
-            let sql = "UPDATE subscription_keys SET parked = TRUE, retry_at = NULL \
+            let events: Vec<String> = stopped_at.get(1);
+            let only = match (&positions[..], &events[..]) {
+                ([position], [event]) => Some((*position, event.as_str())),
+                _ => None,
+            };
+            let parked =
+                attempts.unsigned_abs() >= definition.max_attempts && !positions.is_empty();
+            let sql = "UPDATE subscription_keys SET parked = $3, \
+                       retry_at = CASE WHEN NOT $3 THEN leased_until + $4 * interval '1 second' END \
                        WHERE subscription = $1 AND key = $2";
-            writer.tx.execute(sql, &[&name, &key]).await?;
-            let error: Option<String> = row.get(3);
-            let data = json!({
-                "subscription": name,
-                "key": key,
-                "positions": positions,
-                "error": error.unwrap_or_else(|| "the lease ran out".to_owned()),
-                "attempts": attempts,
-            });
-            let Value::Object(data) = data else {
-                unreachable!("built as an object above");
+            let wait = wait(definition.retry, attempts);
+            let tx = &writer.tx;
+            tx.execute(sql, &[&name, &key, &parked, &wait]).await?;
+            let given: Option<String> = row.get(3);
+            let (code, error) = match &given {
+                Some(error) => (SqlState::EXTERNAL_ROUTINE_EXCEPTION, error.as_str()),
+                None => (SqlState::LEASE_EXPIRED, "the lease ran out"),
             };
-            let event = NewEvent {
-                event: PARKED,
-                version: 1,
-                id: None,
-                data,
-                occurred_at: None,
-                in_response_to: &[],
+            let failure = Failure {
+                position: only.map(|(position, _)| position),
+                event: only.map(|(_, event)| event),
+                key: Some(&key),
+                delivery: Some(Delivery {
+                    positions: &positions,
+                    events: &events,
+                    attempts,
+                    parked,
+                }),
+                ..Failure::new("subscription", &name, "delivery_failed", &code, error)
             };
-            writer.append(event).await?;
+            failures::record(&mut writer, None, failure).await?;
         }
         let sql = format!("DELETE FROM workers WHERE seen_at < clock_timestamp() - {FORGET_AFTER}");
         writer.tx.execute(&sql, &[]).await?;
