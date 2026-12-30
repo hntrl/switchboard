@@ -142,6 +142,6 @@ An aggregate can't be changed or dropped, so give a new version a new name.
 SELECT name, status, position, lag, error FROM system.projections;
 ```
 
-A projection that's `stopped` met an event its query fails on, such as a cast of text that isn't a number, or one its type's `UPCAST` fails on. It stays there until you `ALTER` it to a query that handles that event. It never skips one, because then it couldn't be rebuilt to the same result.
+A projection that's `stopped` met an event its query fails on, such as a cast of text that isn't a number, or one its type's `UPCAST` fails on. It stays there until you `ALTER` it to a query that handles that event. It never skips one, because then it couldn't be rebuilt to the same result. The log has a [`system.error`](../reference/system-objects.md#systemerror) with the event's `position`, which you can subscribe to.
 
 [The reference](../reference/sql/projections.md) has every limit on what a projection can contain.

@@ -10,7 +10,8 @@
   },
   "exports": {
     ".": "./dist/src/index.js",
-    "./testing": "./dist/tests/testing.js"
+    "./testing": "./dist/tests/testing.js",
+    "./transcript": "./dist/tests/transcript.js"
   },
   "files": [
     "dist/src"

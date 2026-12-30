@@ -1,6 +1,6 @@
 # ATTACH MCP SERVER, as far as it goes without a server.
 
-query TTTTTTTTT
+query TTTTTTTTTTT
 SELECT * FROM system.mcp_servers
 ----
 

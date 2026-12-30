@@ -1,10 +1,9 @@
+import { type Switchboard, serve } from "@switchboard/sdk";
+import { connect, events, until } from "@switchboard/sdk/testing";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-
-import { type Switchboard, serve } from "@switchboard/sdk";
-import { connect, events, until } from "@switchboard/sdk/testing";
 
 import { TARGET_TYPE, Worker } from "../src/index.js";
 import { type Harness, harness } from "./harness.js";
@@ -106,7 +105,7 @@ test("a run that fails once it's started isn't tried again", async (t) => {
   const next = await until(() => turns[1]);
   assert.deepEqual(events(next.prompts[1]), [{ pr: 1, name: "test" }], "the next one goes on");
   await settled(layer, 1);
-  const parked = await layer.select("SELECT error FROM system.key.parked");
+  const parked = await layer.select("SELECT error FROM system.error WHERE parked = TRUE");
   assert.deepEqual(parked, []);
 });
 
@@ -120,7 +119,7 @@ test("a target it can't serve is a failed attempt", async (t) => {
   );
   await fail(layer, 1, "lint");
   const parked = await until(async () => {
-    const rows = await layer.select("SELECT error FROM system.key.parked");
+    const rows = await layer.select("SELECT error FROM system.error WHERE parked = TRUE");
     return rows.length === 2 && rows.map((row) => String(row.error));
   });
   assert.ok(parked.some((error) => error.includes("nowhere/none")));

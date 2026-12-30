@@ -60,7 +60,7 @@ system.target.altered {"name":"fixer","type":"codex","options":{"repo_path":"/b"
 system.subscription.created {"name":"fix","query":"SELECT * FROM job.queued WHERE number > 1","origin":null,"options":{"prompt":"go"},"deliver_to":"fixer","origin_key":null,"retry_after":"00:00:01","retry_up_to":"00:01:00","max_attempts":5,"partition_by":["repo"],"from_position":null,"coalesce_after":"00:00:05","option_columns":{}}
 
 statement error only the layer
-INSERT INTO system.key.parked (subscription, key) VALUES ('fix', 'a')
+INSERT INTO system.error (kind, name) VALUES ('subscription', 'fix')
 
 statement error would break the subscription `fix`
 DROP EVENT job.queued

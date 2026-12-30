@@ -12,6 +12,7 @@ use crate::catalog::{Catalog, EventType, writable};
 use crate::diagnostic::{Diagnostic, Result};
 use crate::lower::is_name;
 use crate::print::{event_name, ident};
+use crate::sqlstate::SqlState;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct McpServer {
@@ -263,11 +264,13 @@ fn chosen<'a>(listen: &Listen, offers: &'a [Offer]) -> Result<&'a Offer> {
     let offer = offers.iter().find(|offer| offer.name == wrote.value);
     let offer = offer.ok_or_else(|| {
         let printed = event_name(&wrote.value);
-        Diagnostic::new(format!("the MCP server offers no `{printed}`"), wrote.at).did_you_mean(
-            &wrote.value,
-            offers.iter().map(|offer| offer.name.as_str()),
-            event_name,
-        )
+        Diagnostic::new(format!("the MCP server offers no `{printed}`"), wrote.at)
+            .code(SqlState::UNDEFINED_OBJECT)
+            .did_you_mean(
+                &wrote.value,
+                offers.iter().map(|offer| offer.name.as_str()),
+                event_name,
+            )
     })?;
     require(offer, &listen.arguments, wrote.at)?;
     for (n, (name, _)) in listen.arguments.iter().enumerate() {

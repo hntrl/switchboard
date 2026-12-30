@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crate::sqlstate::SqlState;
+
 /// Where a diagnostic points, 1-based like `sqlparser`'s locations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Location {
@@ -22,6 +24,7 @@ impl Location {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
+    pub code: SqlState,
     pub message: String,
     pub at: Option<Location>,
     pub hint: Option<String>,
@@ -32,10 +35,17 @@ pub type Result<T, E = Diagnostic> = std::result::Result<T, E>;
 impl Diagnostic {
     pub fn new(message: impl Into<String>, at: Option<Location>) -> Self {
         Self {
+            code: SqlState::REFUSED,
             message: message.into(),
             at,
             hint: None,
         }
+    }
+
+    #[must_use]
+    pub fn code(mut self, code: SqlState) -> Self {
+        self.code = code;
+        self
     }
 
     #[must_use]

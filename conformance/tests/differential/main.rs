@@ -73,18 +73,21 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
                 options: Map::new(),
             });
         }
-        if !matches!(statement[0], Statement::Select(_)) {
-            undone(store, caller, &statement[0])
-                .await
-                .map_err(|e| format!("{history}-- {caller}\n{text};\n\n{e}"))?;
-        }
-        let expected = log.execute(caller, &statement[0]);
         // As the server's projector would.
         while store
             .project()
             .await
             .map_err(|e| format!("{history}\n{e:?}"))?
         {}
+        stopped(store, &mut log)
+            .await
+            .map_err(|e| format!("{history}\n{e}"))?;
+        if !matches!(statement[0], Statement::Select(_)) {
+            undone(store, caller, &statement[0])
+                .await
+                .map_err(|e| format!("{history}-- {caller}\n{text};\n\n{e}"))?;
+        }
+        let expected = log.execute(caller, &statement[0]);
         let actual = store.execute(caller, &statement[0]).await;
         let difference = match (&expected, &actual) {
             (Ok(expected), Ok(actual)) => {
@@ -126,6 +129,29 @@ async fn undone(store: &Store, caller: &str, statement: &Statement) -> Result<()
         Err(failure) if matches!(failure.error, Error::Rejected(_)) => Ok(()),
         ran => Err(format!("a call that has to fail: {ran:?}")),
     }
+}
+
+/// Tells `log` about the projections that stopped since it last heard.
+async fn stopped(store: &Store, log: &mut Log) -> Result<(), String> {
+    let text = format!(
+        "SELECT _id, data FROM log WHERE _event = 'system.error' AND _position > {} \
+         ORDER BY _position",
+        log.head()
+    );
+    let select = parse(&text).map_err(|e| e.to_string())?;
+    let Ok(Outcome::Rows { rows, .. }) = store.execute("ann", &select[0]).await else {
+        return Err(format!("{text} fails"));
+    };
+    for row in rows {
+        let (Some(Value::String(id)), Some(Value::Object(data))) =
+            (row.get("_id"), row.get("data"))
+        else {
+            return Err(format!("not an event: {row:?}"));
+        };
+        log.stopped(id.clone(), data.clone())
+            .map_err(|e| format!("{e:?}\n{data:?}"))?;
+    }
+    Ok(())
 }
 
 fn difference(expected: &reference::Outcome, actual: &Outcome) -> Option<String> {
