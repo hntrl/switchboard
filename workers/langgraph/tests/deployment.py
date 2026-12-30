@@ -17,6 +17,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from record import record
+
 ASSISTANTS = {"call-notes": "24e96b63-a2fc-5deb-9a2d-0504ea6d06d2"}
 
 
@@ -25,7 +27,7 @@ class Deployment:
         self.threads: dict[str, dict[str, Any]] = {}
         self.runs: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.ended: dict[str, Event] = {}
-        self.lanes: dict[str, Queue[tuple[dict[str, Any], Any]]] = {}
+        self.lanes: dict[str, Queue[tuple[dict[str, Any], Any, Any]]] = {}
 
     def create_thread(self, body: dict[str, Any]) -> tuple[int, Any]:
         id = body["thread_id"]
@@ -58,14 +60,14 @@ class Deployment:
         }
         self.runs[thread].insert(0, run)
         self.ended[run["run_id"]] = Event()
-        self.lanes[thread].put((run, body["input"]))
+        self.lanes[thread].put((run, body["input"], body["context"]))
         return 200, dict(run)
 
     def work(self, id: str) -> None:
         """Runs a thread's runs in turn, as graph.py would."""
         thread = self.threads[id]
         while True:
-            run, given = self.lanes[id].get()
+            run, given, context = self.lanes[id].get()
             run["status"] = "running"
             values = thread["values"] or {}
             events = values.get("events", []) + given.get("events", [])
@@ -74,6 +76,8 @@ class Deployment:
             does = events[-1].get("does") if events else None
             if does == "wait":
                 time.sleep(2)
+            if does == "record":
+                record(events[-1], context)
             if does == "ask":
                 thread["status"] = "interrupted"
             if does == "fail":
@@ -99,7 +103,8 @@ class Deployment:
             fields = query.get("select")
             listed = self.runs[thread][: int(query.get("limit", ["10"])[0])]
             return 200, [{k: v for k, v in r.items() if not fields or k in fields} for r in listed]
-        assert join
+        if not join:
+            return 200, next(run for run in self.runs[thread] if run["run_id"] == id)
         self.ended[id].wait()
         return 200, self.threads[thread]["values"]
 

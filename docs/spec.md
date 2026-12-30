@@ -347,7 +347,7 @@ Delivery is at-least-once: ack after the harness accepts, never before. A worker
 
 ### Lease tokens and `DELIVER TO CURRENT`
 
-Every lease carries a **token**, which belongs to the run it starts and lasts until that run ends. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. The agent inside Codex, Claude or Pi then talks to the layer on its own connection, and that gives two things:
+Every lease carries a **token**, which belongs to the run it starts and lasts until that run ends. The worker passes it into the harness run by mounting the layer's `run_statement` tool for that run with the token attached. A LangGraph run gets the token in its context instead, for the graph's own MCP client to send. The agent then talks to the layer on its own connection, and that gives two things:
 
 - **Provenance.** The mounted tool adds `IN RESPONSE TO (leased event ids)` to the agent's inserts, after any ids the agent names itself, and `_appended_by` is the run's target. Every delivery of a key has the same name, so an `_id` the agent repeats on a redelivery is a duplicate. The layer's insert path never looks at leases.
 - **`DELIVER TO CURRENT`.** This resolves the token to the run's own target, key and options, so later events come back to the same session:
