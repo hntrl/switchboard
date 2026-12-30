@@ -100,4 +100,4 @@ If the connection drops, open another one with the last `cursor` you got.
 | `-32020` | `Mcp-Name` is missing or doesn't match `name` |
 | `-32023` | there's no such event type |
 | `-32026` | the event type changed while you were streaming it. List the types again |
-| `-32603` | something failed on the server |
+| `-32603` | something failed on the server, such as an event that [can't be upcast](sql/events.md#events-that-cant-be-upcast). To get past that one, use its position as the `cursor` |

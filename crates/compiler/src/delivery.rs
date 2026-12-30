@@ -10,7 +10,8 @@ use crate::{Reads, output, outputs, quoted, record, relation};
 const MAX_KEY: usize = 512;
 
 /// Queues the events after `$2`, up to `$3`, that match subscription `$1`, each under its key.
-pub fn route(subscription: &Subscription) -> String {
+/// `explains` is as in [`Reads::explained`], here and below.
+pub fn route(subscription: &Subscription, explains: bool) -> String {
     format!(
         "WITH matched AS ({}), queued AS (\
          INSERT INTO subscription_events (subscription, key, position) \
@@ -19,19 +20,19 @@ pub fn route(subscription: &Subscription) -> String {
          SELECT $1, key, min(position), max(recorded_at) FROM matched GROUP BY key \
          ON CONFLICT (subscription, key) DO UPDATE \
          SET next = coalesce(held.next, excluded.next), last_event = excluded.last_event",
-        matched(subscription)
+        matched(subscription, explains)
     )
 }
 
 /// Queues, for subscription `$1`, the matching events that each key with some waiting has not
 /// got past. They're all after `$2` and up to `$3`.
-pub fn reroute(subscription: &Subscription) -> String {
+pub fn reroute(subscription: &Subscription, explains: bool) -> String {
     format!(
         "INSERT INTO subscription_events (subscription, key, position) \
          SELECT $1, matched.key, matched.position FROM ({}) AS matched \
          JOIN subscription_keys AS held ON held.subscription = $1 AND held.key = matched.key \
          WHERE matched.position >= held.next",
-        matched(subscription)
+        matched(subscription, explains)
     )
 }
 
@@ -44,13 +45,16 @@ pub fn reads_event(subscription: &Subscription) -> String {
     )
 }
 
-fn matched(subscription: &Subscription) -> String {
+fn matched(subscription: &Subscription, explains: bool) -> String {
     let query = &subscription.query;
     let filter = match &query.filter {
         Some(filter) => format!(" WHERE {}", expr(filter)),
         None => String::new(),
     };
-    let read = Reads::only("e._position > $2::int8 AND e._position <= $3::int8");
+    let read = Reads {
+        explains,
+        ..Reads::only("e._position > $2::int8 AND e._position <= $3::int8")
+    };
     format!(
         "SELECT e._position AS position, e._recorded_at AS recorded_at, {} AS key \
          FROM ({}) AS e{filter}",
@@ -78,8 +82,12 @@ fn key(parts: &[Expr]) -> String {
 
 /// What the subscription selects from the events at `$1::int8[]`, in order, and then the options
 /// that get their value from the event.
-pub fn deliver(subscription: &Subscription) -> String {
+pub fn deliver(subscription: &Subscription, explains: bool) -> String {
     let query = &subscription.query;
+    let read = Reads {
+        explains,
+        ..Reads::default()
+    };
     format!(
         "SELECT {}, {} AS options FROM ({}) AS e WHERE e._position = ANY($1::int8[]) \
          ORDER BY e._position",
@@ -90,7 +98,7 @@ pub fn deliver(subscription: &Subscription) -> String {
                 .iter()
                 .map(|(name, value)| (name, value))
         ),
-        relation(&query.relation, &Reads::default())
+        relation(&query.relation, &read)
     )
 }
 

@@ -80,7 +80,11 @@ impl Type {
     pub fn casts_to(self, to: Self) -> bool {
         self == to
             || (self.is_number() && to.is_number())
-            || (matches!(self, Self::Int | Self::BigInt | Self::Boolean) && to == Self::Text)
+            || (to == Self::Text
+                && matches!(
+                    self,
+                    Self::Int | Self::BigInt | Self::Boolean | Self::Timestamptz | Self::Interval
+                ))
             || (self == Self::Text
                 && (to.is_number() || matches!(to, Self::Boolean | Self::Timestamptz)))
     }
@@ -134,7 +138,7 @@ impl Const {
                 )
             }),
             Type::Interval => interval(text).map(Self::Interval).ok_or_else(|| {
-                format!("'{text}' isn't an interval: write '5 minutes' or '1 hour 30 minutes'")
+                format!("'{text}' isn't an interval: write '5 minutes', '1 hour 30 minutes' or '01:30:00'")
             }),
             Type::Jsonb => match serde_json::from_str(text) {
                 Ok(json) if has_nul(&json) => Err("JSON strings can't contain \\u0000".to_owned()),
@@ -179,8 +183,9 @@ impl Const {
         }
     }
 
-    /// How the value is stored in an event's `data`. One value has one spelling, which is
-    /// what `UNIQUE` compares. `NULL` isn't stored.
+    /// How the value is stored in an event's `data`, and shown. One value has one spelling,
+    /// which is what `UNIQUE` compares. Times and intervals are spelled as Postgres does, with
+    /// 24 hours always a day. `NULL` isn't stored.
     pub fn to_json(&self) -> Option<Json> {
         Some(match self {
             Self::Null | Self::Json(Json::Null) => return None,
@@ -189,8 +194,10 @@ impl Const {
             // Adding zero turns -0.0 into 0.0.
             Self::Double(value) => (*value + 0.0).into(),
             Self::Text(value) => value.as_str().into(),
-            Self::Timestamptz(value) => format!("{value:.6}").into(),
-            Self::Interval(seconds) => format!("PT{seconds}S").into(),
+            Self::Timestamptz(value) => {
+                value.strftime("%Y-%m-%d %H:%M:%S%.f+00").to_string().into()
+            }
+            Self::Interval(seconds) => interval_text(*seconds).into(),
             Self::Json(value) => value.clone(),
             Self::Array(values) => values.iter().map(Self::to_json).collect(),
         })
@@ -223,13 +230,36 @@ fn timestamptz(text: &str) -> Option<Timestamp> {
     (at.to_zoned_datetime(TimeZone::UTC).year() >= 1).then_some(at)
 }
 
-/// `<n> <unit> [<n> <unit> …]`, in seconds.
+fn interval_text(seconds: i64) -> String {
+    let (days, rest) = (seconds / 86400, seconds % 86400);
+    let time = format!("{:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60);
+    let day = if days == 1 { "day" } else { "days" };
+    match (days, rest) {
+        (0, _) => time,
+        (_, 0) => format!("{days} {day}"),
+        _ => format!("{days} {day} {time}"),
+    }
+}
+
+/// `[<n> <unit> …] [<hours>:<minutes>:<seconds>]`, in seconds.
 fn interval(text: &str) -> Option<i64> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if words.is_empty() || words.len() % 2 != 0 {
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    let mut total: i64 = 0;
+    if let Some(time) = words.pop_if(|word| word.contains(':')) {
+        let parts: Vec<u32> = time
+            .split(':')
+            .map(|part| part.parse().ok())
+            .collect::<Option<_>>()?;
+        let [hours, minutes @ ..60, seconds @ ..60] = parts[..] else {
+            return None;
+        };
+        total = i64::from(hours) * 3600 + i64::from(minutes * 60 + seconds);
+    } else if words.is_empty() {
         return None;
     }
-    let mut total: i64 = 0;
+    if words.len() % 2 != 0 {
+        return None;
+    }
     for pair in words.chunks(2) {
         let unit = match pair[1].to_ascii_lowercase().trim_end_matches('s') {
             "second" => 1,

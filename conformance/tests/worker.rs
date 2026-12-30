@@ -454,6 +454,47 @@ async fn an_event_its_query_cant_select_is_skipped() {
 }
 
 #[tokio::test]
+async fn an_event_that_cant_be_upcast_is_skipped() {
+    let service = service("swb_worker_upcast", "").await;
+    for n in [0, 5] {
+        service.queue("a", n).await;
+    }
+    let version = "ALTER EVENT job.queued ADD VERSION 2 (k TEXT, n INT, share INT NOT NULL)
+         UPCAST FROM 1 AS SELECT *, 10 / n AS share";
+    service.sql(version).await;
+    let alter = |filter: &str| {
+        format!(
+            "ALTER SUBSCRIPTION s AS SELECT k, share FROM job.queued {filter}
+             PARTITION BY k DELIVER TO pool"
+        )
+    };
+    let at = "SELECT _position AS at FROM job.queued ORDER BY at LIMIT 1";
+    let at = service.sql(at).await[0]["at"].clone();
+    let error = format!(
+        "`job.queued` version 1 can't be upcast to version 2 at the event {at}: division by zero"
+    );
+    let failed = "SELECT subscription, position, key, error FROM system.query.failed";
+    let row = |subscription: &str, key: Value| json!({ "subscription": subscription, "position": at, "key": key, "error": error });
+
+    // It has a key, and can't be delivered.
+    service.sql(&alter("")).await;
+    let lease = service.take(1, 5.0).await.remove(0);
+    assert_eq!(lease["events"], json!([{ "k": "a", "share": 2 }]));
+    assert_eq!(service.sql(failed).await, [row("s", json!("a"))]);
+    service.on("subscriptions/ack", &lease).await.expect("acks");
+
+    // The WHERE already needs what the upcast works out.
+    let other = alter("WHERE share > 0")
+        .replace("ALTER SUBSCRIPTION s", "CREATE SUBSCRIPTION early")
+        + " FROM POSITION 0";
+    service.sql(&other).await;
+    let keys = "SELECT key, lag FROM system.keys WHERE subscription = 'early'";
+    assert_eq!(service.sql(keys).await, [json!({ "key": "a", "lag": 1 })]);
+    let rows = [row("s", json!("a")), row("early", Value::Null)];
+    assert_eq!(service.sql(failed).await, rows);
+}
+
+#[tokio::test]
 async fn bad_calls_are_refused() {
     let service = service("swb_worker_refuse", "").await;
     for (method, params) in [

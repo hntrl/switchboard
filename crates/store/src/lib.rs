@@ -29,8 +29,10 @@ pub use listeners::{Arrival, Batch, Listener, Status};
 pub use live::Live;
 pub use statements::{MAX_ROWS, Outcome};
 
-/// What the compiled SQL expects: UTC, and quotes as the only special character in a string.
-const SESSION: &str = "-c TimeZone=UTC -c standard_conforming_strings=on";
+/// What the compiled SQL expects: UTC, one way to print times and intervals, and quotes as the
+/// only special character in a string.
+const SESSION: &str = "-c TimeZone=UTC -c DateStyle=ISO -c IntervalStyle=postgres \
+                       -c standard_conforming_strings=on";
 
 /// Who appends what the layer records by itself.
 const LAYER: &str = "switchboard";
