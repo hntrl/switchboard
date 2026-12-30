@@ -81,13 +81,13 @@ In order: `cargo fmt --check`, clippy on all targets with `-D warnings`, `cargo 
 
 ## Randomized suites
 
-**Differential.** Generated logs and queries run on the store and on the reference interpreter (reference/), which must agree. A failure prints the statements and `SWITCHBOARD_SEED=<n>`; replay it with `cargo xtask repro <n>`. After changing the compiler, the store or the binder, run more than the gate does:
+**Differential.** Generated logs and queries run on the store and on the reference interpreter (reference/), which must agree. The gate runs the same 20 seeds each time, and `SWITCHBOARD_CASES=<n>` runs that many new ones instead. A failure prints the statements and `SWITCHBOARD_SEED=<n>`; replay it with `cargo xtask repro <n>`. After changing the compiler, the store or the binder, run new ones:
 
 ```sh
 SWITCHBOARD_CASES=500 cargo test -p switchboard-conformance --test differential -- --nocapture
 ```
 
-**Lease faults.** Workers that die, stall, and ack late consume a subscription while the server crashes and leases run out. The checker then reads the log and what was delivered: each key in order, one holder at a time, nothing lost. It takes the same variables, and `cargo xtask repro` replays it. Run more cases after changing leases or the worker protocol:
+**Lease faults.** Workers that die, stall, and ack late consume a subscription while the server crashes and leases run out. The checker then reads the log and what was delivered: each key in order, one holder at a time, nothing lost. The gate runs three fixed seeds, which fix the faults but not how the tasks interleave. It takes the same variables, and `cargo xtask repro` replays it. Run new seeds after changing leases or the worker protocol:
 
 ```sh
 SWITCHBOARD_CASES=30 cargo test -p switchboard-conformance --test leases -- --nocapture

@@ -25,7 +25,7 @@ use tower::ServiceExt;
 
 const DATABASE: &str = "swb_leases";
 const SEED: &str = "SWITCHBOARD_SEED";
-/// How many logs one run builds. `SWITCHBOARD_CASES` asks for more.
+/// Runs this many new seeds instead of the fixed ones.
 const CASES: &str = "SWITCHBOARD_CASES";
 
 const WRITERS: u64 = 3;
@@ -61,12 +61,12 @@ async fn leases_hold_through_faults() {
             .ok()
             .map(|n| n.parse::<u64>().expect(name))
     };
-    let seeds: Vec<u64> = match number(SEED) {
-        Some(seed) => vec![seed],
+    let seeds: Vec<u64> = match (number(SEED), number(CASES)) {
+        (Some(seed), _) => vec![seed],
         // Short enough to type.
-        None => (0..number(CASES).unwrap_or(3))
-            .map(|_| fastrand::u64(..1 << 32))
-            .collect(),
+        (None, Some(cases)) => (0..cases).map(|_| fastrand::u64(..1 << 32)).collect(),
+        // The same ones each time, so the gate only fails on what changed.
+        (None, None) => (0..3).collect(),
     };
     for seed in seeds {
         if let Err(problem) = case(seed).await {
