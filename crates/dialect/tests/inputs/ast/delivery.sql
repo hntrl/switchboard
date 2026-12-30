@@ -39,3 +39,6 @@ DROP SUBSCRIPTION fix_ci;
 DROP TARGET fixer;
 
 DROP TARGET TYPE codex;
+
+CREATE SUBSCRIPTION morning AS SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles')
+  DELIVER TO fixer;

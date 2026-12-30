@@ -47,7 +47,7 @@ CREATE SUBSCRIPTION daily_report AS
 
 ## When it arrives
 
-A day's report starts one day after the last merge of that day. If Monday's last merge is at 17:40, the report agent gets all of Monday's at 17:40 on Tuesday. The time changes with the last merge, so don't count on the same time each day.
+A day's report starts one day after the last merge of that day. If Monday's last merge is at 17:40, the report agent gets all of Monday's at 17:40 on Tuesday. The time changes with the last merge. For a report at a set time, [subscribe to a schedule](subscriptions.md#deliver-at-a-set-time) and have the agent read what merged.
 
 - A day without merges has no report.
 - If no worker is running then, the merges wait until one is.

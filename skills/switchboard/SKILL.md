@@ -19,6 +19,7 @@ to use instead.
 | `INSERT INTO agent.<id>.<thing> …` for a result | waiting on a `delivery.completed` event | there's no result event. The agent writes what matters as its own events |
 | `CREATE EVENT` before inserting | inserting into an undefined event | nothing is inferred from a first insert |
 | `UNIQUE (…)` on the event definition | read, then insert if missing | when two writers race, the second insert fails and names the existing event |
+| `FROM CRON('0 9 * * 1-5', 'America/Los_Angeles')` | an outside timer that inserts events | a subscription can start on a schedule of its own |
 | `RESUME KEY` / `SKIP EVENT` | `UPDATE system.keys …` | the log is append-only, and `system.keys` is a read-only view |
 | `FROM x@1` to pin a version | assuming `FROM x` returns events as written | `FROM x` reads the latest version and upcasts older events |
 | `'5 minutes'` compared with a column | `INTERVAL '5 minutes'` | a string takes the type of what it's compared with |
@@ -171,6 +172,18 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
   wait. `retry_at` in `system.keys` says when it's due.
 - After `MAX ATTEMPTS` failures the key parks and `system.key.parked` says why. Then
   `RESUME KEY x '<key>'` tries again, or `SKIP EVENT x '<key>' AT <_position>` moves past it.
+
+To start an agent at set times, read a schedule instead of events:
+
+```sql
+CREATE SUBSCRIPTION morning_triage AS
+  SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles')
+  DELIVER TO triage;
+```
+
+- `CRON` takes minute, hour, day of month, month and day of week, then an IANA time zone (`UTC` if
+  left out). It's a subscription's only source, starts with the next time, and delivers a
+  `system.cron.ticked` with `schedule`, `time_zone` and `scheduled_at`. To see past ones, read that.
 
 ## Keep state with a projection
 

@@ -27,7 +27,7 @@ CREATE SUBSCRIPTION fix_checks AS
 INSERT INTO ci.check.failed (repo, number, name) VALUES ('acme/app', 101, 'unit tests');
 ```
 
-The query is `SELECT … FROM … [WHERE …]`, over events only. It can't read projections or views, join or group. The clauses after it can be in any order:
+The query is `SELECT … FROM … [WHERE …]`, over events, or [a schedule](#cron). It can't read projections or views, join or group. The clauses after it can be in any order:
 
 | clause | | default |
 | --- | --- | --- |
@@ -42,6 +42,37 @@ The query is `SELECT … FROM … [WHERE …]`, over events only. It can't read 
 A duration is a whole number of `SECONDS`, `MINUTES`, `HOURS` or `DAYS`. `1 SECOND` works too.
 
 `UP TO` is optional, and can't be shorter than the first wait. Without it, the wait grows to a minute, or stays at `d` if that's longer. `RETRY AFTER 0 SECONDS` tries again at once.
+
+### CRON
+
+```sql title="Every weekday at 9:00 in Los Angeles"
+CREATE SUBSCRIPTION morning_check AS
+  SELECT * FROM CRON('0 9 * * 1-5', 'America/Los_Angeles')
+  DELIVER TO ci_fixer
+  WITH (prompt = 'Look for flaky checks, and fix the worst one.');
+```
+
+`CRON(schedule, time zone)` has an event for each time the schedule comes up. It's the only source of its subscription, and nothing else can read it. The time zone is an IANA name, and `UTC` if you leave it out.
+
+The schedule is five fields with spaces between them:
+
+| field | values |
+| --- | --- |
+| minute | `0` to `59` |
+| hour | `0` to `23` |
+| day of month | `1` to `31` |
+| month | `1` to `12`, or `JAN` to `DEC` |
+| day of week | `0` to `7`, or `SUN` to `SAT`. `0` and `7` are both Sunday |
+
+- Each field is `*` for all of them, a value, a range such as `9-17`, or a step such as `*/15` or `9-17/2`. Commas make a list of any of these.
+- If both the day of month and the day of week are set, a day that matches either one counts: `0 9 1 * MON` is the first of the month and every Monday.
+- There are no seconds, no `@daily`, and no `L`, `W`, `#` or `?`.
+
+Each time is one [`system.cron.ticked`](../system-objects.md#events) event with the columns `schedule`, `time_zone` and `scheduled_at`. All the subscriptions with the same schedule and time zone share it.
+
+- **A new subscription** starts with the next time. So does one you alter to another schedule.
+- **If Switchboard was down** when the schedule came up, there's an event for the last time it missed, as soon as it's back. There are none for the times before that.
+- **When clocks change,** `30 2 * * *` still comes up once that day: when the clocks jump if they skip 2:30, and the first time if they repeat it. That goes for any schedule without a `*` or a step in its minute and hour. One that has them follows the clock, so `30 * * * *` comes up every hour.
 
 ### WITH
 

@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use deadpool_postgres::{ClientWrapper, Transaction};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use switchboard_compiler as compiler;
 use switchboard_dialect::ast::{self, Source, Statement};
@@ -29,14 +30,16 @@ const FAILED: &str = "system.query.failed";
 /// How many events are read in one transaction once the query has failed on one of them.
 const BATCH: i64 = 100;
 
-/// `subscriptions.position` is the last event that was read. A key's `next` is the first of
-/// its `subscription_events`, and its `position` is the last event it got past. After a failed
-/// attempt it isn't leased before `retry_at`. `runs` has the
-/// deliveries that were acked and are still going.
+/// `subscriptions.position` is the last event that was read, and `defined_at` is when its
+/// definition last changed: its schedule, if it has one, ticks for times after that. A key's
+/// `next` is the first of its `subscription_events`, and its `position` is the last event it got
+/// past. After a failed attempt it isn't leased before `retry_at`. `runs` has the deliveries
+/// that were acked and are still going.
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS subscriptions (
   name text PRIMARY KEY,
-  position bigint NOT NULL
+  position bigint NOT NULL,
+  defined_at timestamptz NOT NULL
 );
 CREATE TABLE IF NOT EXISTS subscription_keys (
   subscription text NOT NULL,
@@ -106,6 +109,11 @@ impl Store {
             }
             _ => unreachable!("Store::execute sends only these"),
         };
+        let now = Timestamp::now();
+        if let Change::Subscribed(_) = change {
+            // They come before the definition, so it starts with the next ones.
+            self.append_due(&mut writer, now).await?;
+        }
         let current = folded.catalog.subscription(&name.as_str().into());
         let altered = match (&change, current) {
             (Change::Subscribed(new), Ok(old)) if new.query != old.query => {
@@ -133,16 +141,17 @@ impl Store {
             })
             .await?;
         match (&change, altered) {
-            (Change::Subscribed(new), Some(_)) => {
-                requeue(&mut writer, &new.bind(&folded.catalog)?, &name).await?;
-            }
-            (Change::Subscribed(new), None) => {
+            (Change::Subscribed(new), altered) => {
                 let from = new.from_position.map(|n| n.saturating_sub(1).cast_signed());
-                // An ALTER keeps the row it finds.
-                let sql = "INSERT INTO subscriptions (name, position) VALUES ($1, $2) \
-                           ON CONFLICT (name) DO NOTHING";
+                // An ALTER keeps the position it finds.
+                let sql = "INSERT INTO subscriptions (name, position, defined_at) \
+                           VALUES ($1, $2, $3) \
+                           ON CONFLICT (name) DO UPDATE SET defined_at = excluded.defined_at";
                 let from = from.unwrap_or(recorded.position);
-                writer.tx.execute(sql, &[&name, &from]).await?;
+                writer.tx.execute(sql, &[&name, &from, &now]).await?;
+                if altered.is_some() {
+                    requeue(&mut writer, &new.bind(&folded.catalog)?, &name).await?;
+                }
             }
             (Change::Unsubscribed(_), _) => {
                 for sql in [
