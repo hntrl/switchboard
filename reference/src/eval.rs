@@ -319,6 +319,9 @@ fn cast(value: Const, to: Type) -> Result<Const> {
             return integer(Some(value.round_ties_even() as i64), to);
         }
         Const::Text(text) => text,
+        Const::Timestamptz(_) | Const::Interval(_) if to == Type::Text => {
+            return Ok(from_json(&value.to_json().expect("not NULL"), Type::Text));
+        }
         other => return Err(fails(format!("{other:?} as {to}"))),
     };
     // Postgres reads more spellings than these, so anything else may work.
@@ -511,11 +514,9 @@ pub fn from_json(value: &Value, ty: Type) -> Const {
         (Value::Number(value), Type::Int | Type::BigInt) => value.as_i64().map(Const::Int),
         (Value::Number(value), Type::Double) => value.as_f64().map(Const::Double),
         (Value::String(text), Type::Text) => Some(Const::Text(text.clone())),
-        (Value::String(text), Type::Timestamptz) => Const::from_text(text, ty).ok(),
-        (Value::String(text), Type::Interval) => text
-            .strip_prefix("PT")
-            .and_then(|text| text.strip_suffix('S')?.parse().ok())
-            .map(Const::Interval),
+        (Value::String(text), Type::Timestamptz | Type::Interval) => {
+            Const::from_text(text, ty).ok()
+        }
         (Value::Array(items), Type::Array(item)) => {
             let items = items.iter().map(|value| from_json(value, item.into()));
             Some(Const::Array(items.collect()))

@@ -4,7 +4,7 @@ use switchboard_dialect::ast::{BinaryOp, Function};
 use switchboard_dialect::bound::{Expr, ExprKind};
 use switchboard_dialect::types::{Const, Type};
 
-use crate::{literal, output, quoted, type_name};
+use crate::{literal, output, quoted, to_text, type_name};
 
 pub fn expr(bound: &Expr) -> String {
     match &*bound.kind {
@@ -58,6 +58,7 @@ pub fn expr(bound: &Expr) -> String {
                 .collect();
             format!("(CASE{branches} ELSE {} END)", expr(otherwise))
         }
+        ExprKind::Cast(inner) if bound.ty == Type::Text => to_text(&expr(inner), inner.ty),
         ExprKind::Cast(inner) => format!("({})::{}", expr(inner), type_name(bound.ty)),
         ExprKind::Call { function, args } => call(*function, args),
         ExprKind::JsonbSet {

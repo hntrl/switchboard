@@ -59,6 +59,7 @@ event, count the columns: `SELECT count(minutes) AS n FROM agent.example.run_fin
 
 - List the columns. Values are literals: strings, numbers, `TRUE`, `FALSE`, `NULL`, `ARRAY['a']`.
   Timestamps are strings like `'2026-01-31T09:30:00Z'`, and JSON is a string like `'{"a": 1}'`.
+  Results print times and intervals as Postgres does: `2026-01-31 09:30:00+00`, `1 day 02:00:00`.
 - To make a retry safe, set `_id` yourself. Inserting the same `_id` again adds nothing and
   returns the first event, marked `duplicate`.
 - To say what caused it, put `IN RESPONSE TO ('<_id>')` before the columns.

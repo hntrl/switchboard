@@ -2,7 +2,8 @@
 //! everything here is built from `switchboard_dialect::bound`, and [`literal`] and
 //! [`quoted`] are the only ways text gets in.
 //!
-//! The SQL runs against the store's tables and expects its session's `TimeZone` to be UTC.
+//! The SQL runs against the store's tables and expects a session with `TimeZone` UTC,
+//! `DateStyle` ISO and `IntervalStyle` postgres.
 
 mod delivery;
 mod expr;
@@ -185,12 +186,19 @@ fn output(value: &Expr) -> String {
 }
 
 fn to_json(sql: &str, ty: Type) -> String {
-    let sql = match ty {
-        Type::Timestamptz => format!(r#"to_char({sql}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#),
-        Type::Interval => format!("'PT' || trim_scale(extract(epoch FROM {sql})) || 'S'"),
-        _ => sql.to_owned(),
-    };
-    format!("to_jsonb({sql})")
+    match ty {
+        Type::Timestamptz | Type::Interval => format!("to_jsonb({})", to_text(sql, ty)),
+        _ => format!("to_jsonb({sql})"),
+    }
+}
+
+/// `sql` as text. An interval is equal to others that Postgres prints in other ways, so this
+/// makes every 24 hours a day.
+fn to_text(sql: &str, ty: Type) -> String {
+    match ty {
+        Type::Interval => format!("justify_hours({sql})::text"),
+        _ => format!("({sql})::text"),
+    }
 }
 
 /// `columns` of `e` as one JSON object, without the ones that are NULL. [`read`] reads one.

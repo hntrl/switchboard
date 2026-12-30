@@ -731,6 +731,7 @@ impl Generator {
                 "'2026-01-02T03:04:05Z'",
                 "'2026-01-02T03:04:05.123456789-08:00'",
                 "'1969-12-31T23:59:59.5Z'",
+                "'2026-12-29 18:05:34.980349+00'",
             ],
             "INTERVAL" => &[
                 "'0 seconds'",
@@ -738,6 +739,7 @@ impl Generator {
                 "'1 day'",
                 "'24 hours'",
                 "'90 minutes'",
+                "'1 day 02:00:05'",
             ],
             "JSONB" => &[
                 r#"'{"a": 1, "bb": [1, 2.5, null], "c": {"a": "x"}}'"#,
@@ -808,7 +810,7 @@ impl Generator {
                 format!("round({})", self.expr(ty, scope, depth))
             }
             "TEXT" if self.chance(50) => {
-                let from = self.pick(&["INT", "BIGINT", "BOOLEAN"]);
+                let from = self.pick(&["INT", "BIGINT", "BOOLEAN", "TIMESTAMPTZ", "INTERVAL"]);
                 format!("({})::TEXT", self.expr(from, scope, depth))
             }
             "TEXT" => format!("({} ->> {})", self.expr("JSONB", scope, depth), self.key()),
@@ -837,7 +839,7 @@ impl Generator {
         let text = self.expr("TEXT", scope, depth);
         match self.rng.u32(0..5) {
             0 | 1 => {
-                let ty = self.pick(&["TEXT", "INT", "BOOLEAN"]);
+                let ty = self.pick(&["TEXT", "INT", "BOOLEAN", "TIMESTAMPTZ", "INTERVAL"]);
                 format!("({text} || {})", self.expr(ty, scope, depth))
             }
             2 => {
