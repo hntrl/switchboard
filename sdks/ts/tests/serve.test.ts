@@ -33,7 +33,7 @@ async function connect(t: TestContext, database: string): Promise<Switchboard> {
 
 const subscribe = (name: string, target = "box", clauses = "") =>
   `CREATE SUBSCRIPTION ${name} AS SELECT k, n FROM job.queued PARTITION BY k
-   MAX ATTEMPTS 2 DELIVER TO ${target} ${clauses}`;
+   MAX ATTEMPTS 2 RETRY AFTER 0 SECONDS DELIVER TO ${target} ${clauses}`;
 
 const queue = (layer: Switchboard, k: string, n: number) =>
   layer.runStatement(`INSERT INTO job.queued (k, n) VALUES ('${k}', ${n})`);

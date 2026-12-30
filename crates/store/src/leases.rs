@@ -9,7 +9,7 @@ use deadpool_postgres::Transaction;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use switchboard_compiler as compiler;
-use switchboard_dialect::ast::Run;
+use switchboard_dialect::ast::{Retry, Run};
 use switchboard_dialect::bound;
 use switchboard_dialect::catalog::{Catalog, Subscription};
 use tokio_postgres::types::ToSql;
@@ -20,9 +20,6 @@ use crate::statements::{self, MAX_ROWS};
 use crate::{LAYER, Store, subscriptions};
 
 const PARKED: &str = "system.key.parked";
-
-/// The longest wait between two attempts at a delivery.
-const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// How long after its last call a worker is forgotten. `system.targets` counts one as online
 /// for less.
@@ -346,7 +343,7 @@ impl Store {
     }
 
     /// Ends the leases and tokens that ran out, and parks the keys that are out of attempts. The
-    /// others wait before the next one, twice as long each time.
+    /// others wait before the next one, as their subscription's `RETRY AFTER` says.
     pub async fn expire(&self) -> Result<()> {
         const EXPIRED: &str = "lease IS NOT NULL AND leased_until <= clock_timestamp()";
         let mut client = self.connection().await?;
@@ -360,17 +357,13 @@ impl Store {
         let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
         let folded = self.catalog.current(&writer.tx).await?;
         let sql = format!(
-            "UPDATE subscription_keys AS held SET lease = NULL, attempts = attempts + 1, \
-             retry_at = leased_until \
-             + least($1 * power(2, least(attempts, 30)), $2) * interval '1 second' \
+            "UPDATE subscription_keys AS held SET lease = NULL, attempts = attempts + 1 \
              FROM (SELECT subscription, key FROM subscription_keys WHERE {EXPIRED} \
              FOR UPDATE SKIP LOCKED) AS expired \
              WHERE held.subscription = expired.subscription AND held.key = expired.key \
              RETURNING held.subscription, held.key, attempts, error, leased_through"
         );
-        let wait: &[&(dyn ToSql + Sync)] =
-            &[&self.first_wait.as_secs_f64(), &LONGEST_WAIT.as_secs_f64()];
-        for row in writer.tx.query(&sql, wait).await? {
+        for row in writer.tx.query(&sql, &[]).await? {
             let (name, key, attempts): (String, String, i32) = (row.get(0), row.get(1), row.get(2));
             let definition = folded.catalog.subscription(&name.as_str().into())?;
             // An ALTER since then can leave nothing to park.
@@ -383,6 +376,11 @@ impl Store {
                 .await?;
             let positions: Vec<i64> = stopped_at.get(0);
             if attempts.unsigned_abs() < definition.max_attempts || positions.is_empty() {
+                let sql = "UPDATE subscription_keys \
+                           SET retry_at = leased_until + $3 * interval '1 second' \
+                           WHERE subscription = $1 AND key = $2";
+                let wait = wait(definition.retry, attempts);
+                writer.tx.execute(sql, &[&name, &key, &wait]).await?;
                 continue;
             }
             let sql = "UPDATE subscription_keys SET parked = TRUE, retry_at = NULL \
@@ -413,6 +411,13 @@ impl Store {
         writer.tx.execute(&sql, &[]).await?;
         self.commit(writer).await
     }
+}
+
+/// How many seconds a key waits once `attempts` have failed.
+fn wait(retry: Retry, attempts: i32) -> f64 {
+    // More doublings than these change nothing, as `up_to` fits in 32 bits.
+    let doubled = f64::from(retry.after) * 2f64.powi((attempts - 1).min(32));
+    doubled.min(retry.up_to.into())
 }
 
 /// Where the events of a key's next delivery are.

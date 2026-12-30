@@ -32,7 +32,7 @@ async function serving(t: TestContext, name: string): Promise<Harness & { layer:
 
 const subscribe = (prompt: string) =>
   `CREATE SUBSCRIPTION fix AS SELECT pr, name FROM check.failed PARTITION BY pr
-   MAX ATTEMPTS 2 DELIVER TO fixer WITH (prompt = '${prompt.replaceAll("'", "''")}')`;
+   MAX ATTEMPTS 2 RETRY AFTER 0 SECONDS DELIVER TO fixer WITH (prompt = '${prompt.replaceAll("'", "''")}')`;
 
 const fail = (layer: Switchboard, pr: number, name: string) =>
   layer.runStatement(`INSERT INTO check.failed (pr, name) VALUES (${pr}, '${name}')`);

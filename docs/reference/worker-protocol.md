@@ -78,7 +78,7 @@ After an `ack`, `release` ends the run's token and nothing else, with or without
 
 ### Failed attempts
 
-A `release` with an `error` is a failed attempt, and so is a lease that runs out before its `ack`. The server spaces the attempts out, so a worker doesn't have to: the key can't be taken for 1 second after the first, then 2, 4, 8 and so on, up to 60. Other keys go on, and `retry_at` in [`system.keys`](system-objects.md#systemkeys) says when it's due. After `MAX ATTEMPTS`, the key parks.
+A `release` with an `error` is a failed attempt, and so is a lease that runs out before its `ack`. The server spaces the attempts out, so a worker doesn't have to: the key can't be taken until the wait in the subscription's [`RETRY AFTER`](sql/subscriptions.md#create-subscription) is over. Other keys go on, and `retry_at` in [`system.keys`](system-objects.md#systemkeys) says when it's due. After `MAX ATTEMPTS`, the key parks.
 
 ## Errors
 

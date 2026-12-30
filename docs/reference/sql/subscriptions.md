@@ -19,6 +19,7 @@ CREATE SUBSCRIPTION fix_checks AS
   PARTITION BY repo, number
   COALESCE AFTER 30 SECONDS
   MAX ATTEMPTS 3
+  RETRY AFTER 10 SECONDS UP TO 5 MINUTES
   DELIVER TO ci_fixer
   WITH (prompt = 'Fix the failed checks and push.')
   FROM POSITION 0;
@@ -33,11 +34,14 @@ The query is `SELECT … FROM … [WHERE …]`, over events only. It can't read 
 | `DELIVER TO name` | the target, or [`CURRENT`](#deliver-to-current) | required |
 | `PARTITION BY a, b` | the key. Events with the same values are delivered in order, one delivery at a time | one key for everything |
 | `COALESCE AFTER d` | wait until a key has been quiet for `d`, then deliver up to 1000 events at once | each event by itself |
-| `MAX ATTEMPTS n` | failed deliveries before the key parks. It [waits longer](../worker-protocol.md#failed-attempts) after each one | 5 |
+| `MAX ATTEMPTS n` | failed deliveries before the key parks | 5 |
+| `RETRY AFTER d UP TO e` | how long a key waits after a failed delivery: `d`, then twice as long each time, up to `e` | `RETRY AFTER 1 SECOND UP TO 1 MINUTE` |
 | `WITH (name = value)` | the target type's subscription options, [each a constant or a column](#with) | the type's defaults |
 | `FROM POSITION n` | where to start. `0` is the whole log | from now on |
 
-A duration is a whole number of `SECONDS`, `MINUTES`, `HOURS` or `DAYS`.
+A duration is a whole number of `SECONDS`, `MINUTES`, `HOURS` or `DAYS`. `1 SECOND` works too.
+
+`UP TO` is optional, and can't be shorter than the first wait. Without it, the wait grows to a minute, or stays at `d` if that's longer. `RETRY AFTER 0 SECONDS` tries again at once.
 
 ### WITH
 
