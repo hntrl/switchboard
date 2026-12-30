@@ -5,8 +5,8 @@ use std::process::Command;
 use std::{env, fs};
 
 use anyhow::{Context, Result, ensure};
+use aws_lc_rs::digest::{SHA256, digest};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
-use ring::digest::{SHA256, digest};
 
 /// A release of <https://github.com/theseus-rs/postgresql-binaries>: Postgres's version, then
 /// the build of it.

@@ -1,7 +1,7 @@
 //! Attaches MCP servers, and runs a listener for each event type they were attached for.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -113,21 +113,11 @@ fn refusal_lasts(error: &rpc::Error) -> bool {
 
 impl Listeners {
     pub fn new(store: Arc<Store>, config: Config) -> Self {
-        static TLS: Once = Once::new();
-        TLS.call_once(|| {
-            #[expect(
-                deprecated,
-                reason = "aws-lc-rs has post-quantum keys, and needs cmake"
-            )]
-            let ring = rustls::crypto::ring::default_provider();
-            // It fails only if the process already chose one, which is as good.
-            let _ = ring.install_default();
-        });
         let http = reqwest::Client::builder()
             // A redirect could take the token to another server.
             .redirect(Policy::none())
             .build()
-            .expect("the TLS provider is installed");
+            .expect("the client's settings are valid");
         Self {
             store,
             http,
