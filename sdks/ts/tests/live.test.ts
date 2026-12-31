@@ -20,8 +20,13 @@ const SETUP = `
   CREATE EVENT run.finished VERSION 1 (id INT NOT NULL);
   CREATE PROJECTION runs AS
     SELECT id, latest_by_position(_event) AS last FROM run.* GROUP BY id;
-  INSERT INTO run.started (id) VALUES (1);
-  SELECT id FROM runs WITH (MIN_POSITION = 4)`;
+  INSERT INTO run.started (id) VALUES (1)`;
+
+/** Defines everything, and waits until the projection has the first run. */
+async function setUp(layer: Switchboard) {
+  await layer.runStatement(SETUP);
+  await layer.select("SELECT id FROM runs WITH (MIN_POSITION = 4)");
+}
 
 const begin = (layer: Switchboard, id: number) =>
   layer.runStatement(`INSERT INTO run.started (id) VALUES (${id})`);
@@ -42,21 +47,20 @@ function follow(t: TestContext, layer: Switchboard, sql: string): Row[][] {
 
 test("a live read yields the rows now, and when they change", async (t) => {
   const layer = new Switchboard(await start(t, "live"));
-  await layer.runStatement(SETUP);
+  await setUp(layer);
   const results = follow(t, layer, RUNNING);
   await until(() => results.length === 1);
   await begin(layer, 2);
   await until(() => results.length === 2);
-  await layer.runStatement(`
-    INSERT INTO run.finished (id) VALUES (1), (2);
-    SELECT id FROM runs WITH (MIN_POSITION = 7)`);
+  await layer.runStatement("INSERT INTO run.finished (id) VALUES (1), (2)");
+  await layer.select("SELECT id FROM runs WITH (MIN_POSITION = 7)");
   await until(() => results.at(-1)?.[0]?.n === 0);
   assert.deepEqual(results.slice(0, 2), [[{ n: 1 }], [{ n: 2 }]]);
 });
 
 test("a live read ends when it's told to, and throws when it's refused", async (t) => {
   const layer = new Switchboard(await start(t, "live_ends"));
-  await layer.runStatement(SETUP);
+  await setUp(layer);
   for await (const rows of layer.live(RUNNING)) {
     assert.deepEqual(rows, [{ n: 1 }]);
     break;
@@ -75,7 +79,7 @@ test("a live read ends when it's told to, and throws when it's refused", async (
 test("a live read that drops connects again, and yields the rows as they are then", async (t) => {
   const url = await start(t, "live_drops");
   const layer = new Switchboard(url);
-  await layer.runStatement(SETUP);
+  await setUp(layer);
   const line = await proxy(t, url);
   const results = follow(t, new Switchboard(line.url), RUNNING);
   await until(() => results.length === 1);
@@ -169,7 +173,7 @@ test("a web page follows a count, and can't call anything else", { skip }, async
   const { origin, show, tried, painted } = await open(t, browser);
   const url = await start(t, "live_page", [origin]);
   const layer = new Switchboard(url);
-  await layer.runStatement(SETUP);
+  await setUp(layer);
   await show(url);
   await until(() => painted.length === 1);
   assert.deepEqual(tried, ["/mcp blocked", "/worker blocked", "/live answered"]);

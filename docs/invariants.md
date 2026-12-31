@@ -64,6 +64,7 @@ All of these run inside `cargo xtask gate`.
 | `WITH (…)` on a subscription holds only target-type options, and the layer knows none of them | the catalog checks it against `SUBSCRIPTION OPTIONS`; conformance `subscriptions/define.slt` |
 | Only the layer writes `system.*` | the binder refuses DDL and inserts on `system.*`; conformance `log/insert.slt` and `events/define.slt` |
 | Positions have no gaps and appear in order | one writer at a time, under an advisory lock held until commit (`events::Writer`) |
+| A call takes effect as a whole or not at all, and nobody hears of one that was undone | `Store::run` holds its one transaction and wakes others after the commit, and the cached catalog keeps only what's committed; the conformance `calls` test, and the differential suite undoes every change once before it makes it |
 | The log survives a server or a Postgres that is killed, and neither one outlives the other | the server's `daemon` test: signals, crashes, orphans and stale pid files |
 | One server at a time has a data directory | a lock on it, held until the process ends; the server's `daemon` test |
 | A schedule has one tick for each time, and none from before a subscription reads it | the tick's id is its schedule, zone and time, and `Store::tick` checks it under the writer's lock; the conformance `cron` test, which sets the clock |

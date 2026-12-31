@@ -1,18 +1,22 @@
 //! Runs statements against the log.
 
+use std::collections::HashMap;
+use std::slice;
+
+use deadpool_postgres::Transaction;
 use serde_json::{Map, Value};
 use switchboard_compiler as compiler;
 use switchboard_dialect::ast::{self, Statement};
-use switchboard_dialect::catalog::{Change, EventType, Version};
+use switchboard_dialect::catalog::{Catalog, Change, EventType, Offer, Version};
 use switchboard_dialect::{Diagnostic, bind, bound, event_name};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{IsolationLevel, Row};
 
 use crate::Store;
 use crate::catalog::{self, Folded};
-use crate::error::{Error, Result};
+use crate::error::{Error, Failure, Result};
 use crate::events::{Appended, NewEvent, Writer};
-use crate::projections::{reads, replan};
+use crate::projections::{hold_for, reads, replan};
 
 /// The most rows one SELECT returns.
 pub const MAX_ROWS: u64 = 1000;
@@ -57,15 +61,110 @@ pub enum Outcome {
     },
 }
 
+/// What the MCP server of an ATTACH or a REFRESH offers, by the statement's index in its call.
+pub type Offers = HashMap<usize, Vec<Offer>>;
+
 impl Store {
-    /// Runs one statement in its own transaction, as `caller`.
+    /// Runs one statement, as `caller`.
     pub async fn execute(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
+        let offers = Offers::new();
+        let ran = self.run(caller, slice::from_ref(statement), &offers).await;
+        let mut outcomes = ran.map_err(|failure| failure.error)?;
+        Ok(outcomes.pop().expect("one outcome per statement"))
+    }
+
+    /// Runs `statements` in order, as `caller`, in one transaction. Each sees what the ones
+    /// before it did, and if one fails, nothing any of them did stays.
+    pub async fn run(
+        &self,
+        caller: &str,
+        statements: &[Statement],
+        offers: &Offers,
+    ) -> Result<Vec<Outcome>, Failure> {
+        let selects: Vec<_> = statements
+            .iter()
+            .enumerate()
+            .filter_map(|(n, statement)| match statement {
+                Statement::Select(select) => Some((n, select)),
+                _ => None,
+            })
+            .collect();
+        let failed = |n, error| Failure::at(statements, n, error);
+        if selects.len() == statements.len() {
+            for &(n, select) in &selects {
+                if let Some(position) = select.min_position {
+                    let waited = self.wait_for(select, position.cast_signed()).await;
+                    waited.map_err(|error| failed(n, error))?;
+                }
+            }
+            for &(n, select) in &selects {
+                let routed = self.route_for(select).await;
+                routed.map_err(|error| failed(n, error))?;
+            }
+            // One snapshot, so the catalog matches the events it describes.
+            let mut client = self.connection().await?;
+            let tx = client
+                .build_transaction()
+                .isolation_level(IsolationLevel::RepeatableRead)
+                .read_only(true)
+                .start()
+                .await?;
+            let folded = self.folded(&tx).await?;
+            let mut outcomes = Vec::with_capacity(selects.len());
+            for (n, select) in selects {
+                let read = read(&tx, &folded.catalog, select).await;
+                outcomes.push(read.map_err(|error| failed(n, error))?);
+            }
+            return Ok(outcomes);
+        }
+        // Before the writer's lock, which nothing should wait with.
+        for (n, select) in selects {
+            if let Some(position) = select.min_position {
+                let waited = self.wait_before_writing(select, position.cast_signed());
+                waited.await.map_err(|error| failed(n, error))?;
+            }
+        }
+        let mut client = self.connection().await?;
+        let mut writer = self.begin(client.transaction().await?, caller).await?;
+        let mut outcomes = Vec::with_capacity(statements.len());
+        for (n, statement) in statements.iter().enumerate() {
+            let applied = self.apply(&mut writer, statement, offers.get(&n)).await;
+            outcomes.push(applied.map_err(|error| failed(n, error))?);
+        }
+        self.commit(writer).await?;
+        let frees = |statement: &Statement| {
+            matches!(
+                statement,
+                Statement::ResumeKey { .. } | Statement::SkipEvent { .. }
+            )
+        };
+        if statements.iter().any(frees) {
+            // A parked key that's free again is work for whoever is waiting.
+            self.wake();
+        }
+        Ok(outcomes)
+    }
+
+    /// Runs one statement of a call that writes.
+    async fn apply(
+        &self,
+        writer: &mut Writer<'_>,
+        statement: &Statement,
+        offers: Option<&Vec<Offer>>,
+    ) -> Result<Outcome> {
         match statement {
-            Statement::Select(select) => self.select(select).await,
-            Statement::Insert(insert) => self.insert(caller, insert).await,
+            Statement::Select(select) => {
+                self.route_within(writer, select).await?;
+                // The writer has the log, so nothing has been committed since it began.
+                let committed = *self.appended.borrow();
+                hold_for(&writer.tx, select, committed).await?;
+                let folded = self.folded(&writer.tx).await?;
+                read(&writer.tx, &folded.catalog, select).await
+            }
+            Statement::Insert(insert) => self.insert(writer, insert).await,
             Statement::CreateEvent { .. }
             | Statement::AddVersion { .. }
-            | Statement::DropEvent { .. } => self.change(caller, statement).await,
+            | Statement::DropEvent { .. } => self.change(writer, statement).await,
             Statement::CreateTargetType { .. }
             | Statement::DropTargetType { .. }
             | Statement::CreateTarget { .. }
@@ -73,74 +172,37 @@ impl Store {
             | Statement::DropTarget { .. }
             | Statement::CreateSubscription(_)
             | Statement::AlterSubscription(_)
-            | Statement::DropSubscription { .. } => self.define(caller, statement).await,
+            | Statement::DropSubscription { .. } => self.define(writer, statement).await,
             Statement::CreateProjection { .. }
             | Statement::AlterProjection { .. }
             | Statement::DropProjection { .. }
-            | Statement::CreateAggregate(_) => self.project_as(caller, statement).await,
+            | Statement::CreateAggregate(_) => self.project_as(writer, statement).await,
             Statement::ResumeKey { .. } | Statement::SkipEvent { .. } => {
-                self.recover(statement).await
+                self.recover(writer, statement).await
             }
             Statement::SetMcpToken { .. } | Statement::SetAutoRefresh { .. } => {
-                self.alter_server(caller, statement).await
+                self.alter_server(writer, statement).await
             }
-            Statement::DetachMcpServer { .. } => self.detach(caller, statement).await,
+            Statement::DetachMcpServer { .. } => self.detach(writer, statement).await,
             Statement::AttachMcpServer { server, .. } | Statement::RefreshMcpServer { server } => {
-                Err(Error::Rejected(Diagnostic::new(
-                    "only the service can call an MCP server",
-                    server.at,
-                )))
+                let Some(offers) = offers else {
+                    return Err(Error::Rejected(Diagnostic::new(
+                        "only the service can call an MCP server",
+                        server.at,
+                    )));
+                };
+                self.attach(writer, statement, offers).await
             }
         }
     }
 
     pub(crate) async fn select(&self, select: &ast::Select) -> Result<Outcome> {
-        self.route_for(select).await?;
-        if let Some(position) = select.min_position {
-            self.wait_for(select, position.cast_signed()).await?;
-        }
-        let mut client = self.connection().await?;
-        let mut explains = false;
-        loop {
-            // One snapshot, so the catalog matches the events it describes.
-            let tx = client
-                .build_transaction()
-                .isolation_level(IsolationLevel::RepeatableRead)
-                .read_only(true)
-                .start()
-                .await?;
-            let catalog = self.catalog.current(&tx).await?;
-            let bound = bind::select(&catalog.catalog, select)?;
-            let mut reads = reads(&tx, select).await?;
-            if explains {
-                reads = reads.explained();
-            }
-            let sql = compiler::select(&bound, &reads, MAX_ROWS + 1);
-            let found = match tx.query(&sql, &[]).await.map_err(Error::from) {
-                Ok(found) => found,
-                // Again, to say which event an upcast fails on.
-                Err(Error::Rejected(_))
-                    if !explains
-                        && compiler::select(&bound, &reads.explained(), MAX_ROWS + 1) != sql =>
-                {
-                    explains = true;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            let mut rows = rows(&bound, &found)?;
-            let truncated = rows.len() as u64 > MAX_ROWS;
-            if truncated {
-                rows.pop();
-            }
-            return Ok(Outcome::Rows { rows, truncated });
-        }
+        // It names no caller, as a SELECT appends nothing.
+        self.execute("", &Statement::Select(select.clone())).await
     }
 
-    async fn insert(&self, caller: &str, insert: &ast::Insert) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let catalog = self.catalog.current(&writer.tx).await?;
+    async fn insert(&self, writer: &mut Writer<'_>, insert: &ast::Insert) -> Result<Outcome> {
+        let catalog = self.folded(&writer.tx).await?;
         let bound = bind::insert(&catalog.catalog, insert)?;
         let version = bound.event.latest();
         let mut appended = Vec::with_capacity(bound.rows.len());
@@ -152,8 +214,8 @@ impl Store {
                 continue;
             }
             let data = Value::Object(row.data);
-            check(&writer, version, &data).await?;
-            unique(&writer, &bound.event, &data).await?;
+            check(writer, version, &data).await?;
+            unique(writer, &bound.event, &data).await?;
             let Value::Object(data) = data else {
                 unreachable!("built as an object above");
             };
@@ -167,24 +229,49 @@ impl Store {
             };
             appended.push(writer.append(event).await?);
         }
-        self.commit(writer).await?;
         Ok(Outcome::Inserted(appended))
     }
 
-    async fn change(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+    async fn change(&self, writer: &mut Writer<'_>, statement: &Statement) -> Result<Outcome> {
+        let folded = self.folded(&writer.tx).await?;
         let change = folded.catalog.change(statement)?;
-        let (event, position) = define(&mut writer, &folded, statement, &change).await?;
-        replan(&writer, &folded.catalog, [&change], position).await?;
-        self.commit(writer).await?;
+        let (event, position) = define(writer, &folded, statement, &change).await?;
+        replan(writer, &folded.catalog, [&change], position).await?;
         Ok(Outcome::Changed {
             event: event.name.clone(),
             version: event.latest().number,
             position,
         })
     }
+}
+
+/// The rows of `select`, as `tx` sees things.
+async fn read(tx: &Transaction<'_>, catalog: &Catalog, select: &ast::Select) -> Result<Outcome> {
+    let bound = bind::select(catalog, select)?;
+    let reads = reads(tx, select).await?;
+    let sql = compiler::select(&bound, &reads, MAX_ROWS + 1);
+    let explained = compiler::select(&bound, &reads.explained(), MAX_ROWS + 1);
+    let found = if explained == sql {
+        tx.query(&sql, &[]).await?
+    } else {
+        tx.batch_execute("SAVEPOINT read").await?;
+        let found = match tx.query(&sql, &[]).await.map_err(Error::from) {
+            // Again, to say which event an upcast fails on.
+            Err(Error::Rejected(_)) => {
+                tx.batch_execute("ROLLBACK TO SAVEPOINT read").await?;
+                tx.query(&explained, &[]).await?
+            }
+            found => found?,
+        };
+        tx.batch_execute("RELEASE SAVEPOINT read").await?;
+        found
+    };
+    let mut rows = rows(&bound, &found)?;
+    let truncated = rows.len() as u64 > MAX_ROWS;
+    if truncated {
+        rows.pop();
+    }
+    Ok(Outcome::Rows { rows, truncated })
 }
 
 /// What `select` found, by output name.

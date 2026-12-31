@@ -44,6 +44,8 @@ A projection is updated just after the event is added, so it can be a moment beh
 SELECT number, last_event FROM prs WITH (MIN_POSITION = 5);
 ```
 
+Do that in the call after the insert. One that does both reads the projection as it was before.
+
 ## Show it on a web page
 
 A page can follow a query with the [TypeScript SDK](../workers/typescript-sdk.md#live). It gets the rows now, and again each time they change:
@@ -134,7 +136,7 @@ An aggregate can't be changed or dropped, so give a new version a new name.
 
 ## Change it, or fix it
 
-`ALTER PROJECTION` builds the new result from the start of the log. Until that's done the projection is `rebuilding`, and reading it is an error that says how far it is. The same goes for a new one, and for any that read the one you changed. Add `WITH (MIN_POSITION = n)` to wait up to 30 seconds for it instead, with the `_position` that the `ALTER` returned.
+`ALTER PROJECTION` builds the new result from the start of the log. Until that's done the projection is `rebuilding`, and reading it is an error that says how far it is. The same goes for a new one, and for any that read the one you changed. Add `WITH (MIN_POSITION = n)` to wait up to 30 seconds for it instead, with the `_position` that the `ALTER` returned. Do that in the next call.
 
 ```sql title="How far along is each one?"
 SELECT name, status, position, lag, error FROM system.projections;

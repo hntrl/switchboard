@@ -84,6 +84,8 @@ A position the log hasn't got to is an error. A projection is worked out again f
 
 Waits until the projections in the query have read the log up to `n`, and aren't [rebuilding](projections.md#while-one-is-rebuilding). Use it to see something you just inserted. After 30 seconds, or if a projection has stopped, it's an error.
 
+Send it in the call after the insert. A call that writes reads projections as they were before it, so there a position that the log hadn't got to is an error at once.
+
 ## JOIN
 
 A query can have one join, inner or `LEFT`:

@@ -9,7 +9,7 @@ use switchboard_conformance::fresh_store;
 use switchboard_dialect::ast::{DeliverTo, Run, Statement};
 use switchboard_dialect::parse;
 use switchboard_reference::{self as reference, GENERATED, Log, json_equal};
-use switchboard_store::{Error, Outcome, Store};
+use switchboard_store::{Error, Offers, Outcome, Store};
 
 const SEED: &str = "SWITCHBOARD_SEED";
 /// Runs this many new seeds instead of the fixed ones.
@@ -84,6 +84,11 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
         stopped(store, &mut log)
             .await
             .map_err(|e| format!("{history}\n{e}"))?;
+        if !matches!(statement[0], Statement::Select(_)) {
+            undone(store, caller, &statement[0])
+                .await
+                .map_err(|e| format!("{history}-- {caller}\n{text};\n\n{e}"))?;
+        }
         let expected = log.execute(caller, &statement[0]);
         let actual = store.execute(caller, &statement[0]).await;
         let difference = match (&expected, &actual) {
@@ -115,6 +120,17 @@ async fn case(store: &Store, seed: u64, tally: &mut Tally) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// Runs `statement` in a call that fails after it. What the log does next shows whether any of
+/// it stayed.
+async fn undone(store: &Store, caller: &str, statement: &Statement) -> Result<(), String> {
+    let fails = parse("DROP EVENT no.such").expect("parses").remove(0);
+    let call = [statement.clone(), fails];
+    match store.run(caller, &call, &Offers::new()).await {
+        Err(failure) if matches!(failure.error, Error::Rejected(_)) => Ok(()),
+        ran => Err(format!("a call that has to fail: {ran:?}")),
+    }
 }
 
 /// Tells `log` about the projections that stopped since it last heard.

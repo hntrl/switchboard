@@ -62,7 +62,8 @@ impl Tools {
     /// SELECT, ATTACH / ALTER / DETACH MCP SERVER, CREATE / ALTER / DROP SUBSCRIPTION, TARGET
     /// and PROJECTION, CREATE AGGREGATE, RESUME KEY, SKIP EVENT and SHOW. It's a small
     /// dialect, not Postgres; the server's instructions describe it. Statements run in order,
-    /// each on its own, and stop at the first error. Returns one result per statement.
+    /// and each sees what the ones before it did. If one fails, nothing in the call takes effect.
+    /// Returns one result per statement.
     #[tool]
     async fn run_statement(
         &self,

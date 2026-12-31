@@ -77,7 +77,7 @@ Call `await lease.ack()` once the events are accepted, and return when the run i
 
 | exception | when |
 | --- | --- |
-| `StatementFailed` | a statement failed. The ones before it took effect |
+| `StatementFailed` | a statement failed, so nothing in its call took effect |
 | `Refused` | the server refused a worker call |
 | `LeaseEnded` | the lease is over, so another worker may have the key. It's a kind of `Refused` |
 

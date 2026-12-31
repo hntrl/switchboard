@@ -95,10 +95,12 @@ impl Build {
 
 impl Store {
     /// Runs a statement about a projection or an aggregate.
-    pub(crate) async fn project_as(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+    pub(crate) async fn project_as(
+        &self,
+        writer: &mut Writer<'_>,
+        statement: &Statement,
+    ) -> Result<Outcome> {
+        let folded = self.folded(&writer.tx).await?;
         let change = folded.catalog.change(statement)?;
         let (event, data) = catalog::projection_event(&change)?;
         let position = writer
@@ -121,10 +123,9 @@ impl Store {
                 writer.tx.batch_execute(&sql).await?;
                 ("aggregate", aggregate.name.clone())
             }
-            _ => unreachable!("Store::execute sends only these"),
+            _ => unreachable!("Store::apply sends only these"),
         };
-        replan(&writer, &folded.catalog, [&change], position).await?;
-        self.commit(writer).await?;
+        replan(writer, &folded.catalog, [&change], position).await?;
         Ok(Outcome::Defined {
             resource,
             name,
@@ -193,7 +194,7 @@ impl Store {
         } else {
             // Again, holding the log first, as whoever changes a projection does.
             tx.rollback().await?;
-            let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
+            let mut writer = self.begin(client.transaction().await?, LAYER).await?;
             moved = move_on(&writer.tx, team).await?;
             for stop in &moved.stopped {
                 let (code, error) = (&stop.problem.code, &stop.problem.message);
@@ -255,6 +256,18 @@ impl Store {
         }
     }
 
+    /// [`Self::wait_for`], for a call that writes: what it adds is committed only once it ends.
+    pub(crate) async fn wait_before_writing(
+        &self,
+        select: &ast::Select,
+        position: i64,
+    ) -> Result<()> {
+        if self.head().await? < position {
+            return Err(too_soon(position));
+        }
+        self.wait_for(select, position).await
+    }
+
     async fn head(&self) -> Result<i64> {
         let sql = "SELECT coalesce(max(position), 0) FROM events";
         Ok(self.connection().await?.query_one(sql, &[]).await?.get(0))
@@ -277,6 +290,56 @@ impl Store {
             None => Ok(Some(build.team)),
         }
     }
+}
+
+fn too_soon(position: i64) -> Error {
+    Error::Rejected(
+        Diagnostic::new(
+            format!(
+                "a call that writes can't wait for {position}: what it adds isn't committed until \
+                 it ends"
+            ),
+            None,
+        )
+        .hint("send this SELECT by itself, in the next call"),
+    )
+}
+
+/// Keeps every projection where it is until `tx` ends, if `select` reads one. It's for a
+/// transaction that writes, whose statements don't share a snapshot, and `committed` is where the
+/// log was when it started. It holds all the teams, as a catalog change does: taking more of them
+/// for a later statement would be out of order.
+pub(crate) async fn hold_for(
+    tx: &Transaction<'_>,
+    select: &ast::Select,
+    committed: i64,
+) -> Result<()> {
+    if select.as_of.is_some() {
+        return Ok(());
+    }
+    let names: Vec<&str> = projections(select).collect();
+    let sql = "SELECT projection FROM projection_builds \
+               WHERE projection = ANY($1) AND NOT is_copy AND ($2::int8 IS NULL OR defined_at > $2)";
+    if tx.query(sql, &[&names, &None::<i64>]).await?.is_empty() {
+        return Ok(());
+    }
+    hold(tx, None).await?;
+    match tx.query(sql, &[&names, &Some(committed)]).await?.first() {
+        Some(row) => Err(unbuilt(row.get(0))),
+        None => Ok(()),
+    }
+}
+
+/// Waiting for it in the same call wouldn't help, and the position of its definition is undone
+/// with this error, so this is another one than [`rebuilding`].
+fn unbuilt(name: &str) -> Error {
+    let problem = format!(
+        "the projection `{name}` can't be read in the call that defines or rebuilds it: it reads \
+         only what's committed"
+    );
+    Error::Rejected(
+        Diagnostic::new(problem, None).hint("send this SELECT by itself, in the next call"),
+    )
 }
 
 fn rebuilding(name: &str, build: &Build) -> Error {

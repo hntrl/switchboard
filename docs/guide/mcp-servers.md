@@ -89,7 +89,7 @@ ALTER MCP SERVER pagerduty AUTO REFRESH ON;
 
 Switchboard then reads the list again when the server says that it changed, and every 10 minutes in case it doesn't. A refresh that can't be made, such as one that drops a column a subscription reads, changes nothing. `refresh_error` in `system.mcp_servers` says why, and so does a [`system.error`](../reference/system-objects.md#systemerror).
 
-The server owns these definitions, so `ALTER EVENT` doesn't work on them. To listen to something else, detach the server and attach it again:
+The server owns these definitions, so `ALTER EVENT` doesn't work on them. To listen to something else, detach the server, and attach it again in the next call:
 
 ```sql title="Stop listening"
 DETACH MCP SERVER pagerduty;
