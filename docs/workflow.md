@@ -52,7 +52,7 @@ The suite is pinned to a commit in tools/xtask, and the first run gets and build
 ## SDKs and workers
 
 ```sh
-cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex`, `claude`, `pi`, `live-agents` or `board` runs one
+cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex`, `claude`, `pi`, `live-agents`, `board` or `sandbox` runs one
 ```
 
 Each test gets a server on its own fresh log. The TypeScript SDK's suite also opens a page in Chrome, or in the browser that `CHROME` names, and leaves that out if there's none. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each TypeScript package is checked with oxfmt and oxlint: `pnpm exec oxlint --fix sdks workers examples` and then `pnpm exec oxfmt sdks workers examples` fix what they can, imports included. The LangGraph worker's suite runs against a stand-in for a deployment, and the Codex and Claude ones replay transcripts recorded from the real binaries. After changing one of these workers, run its suite against the real harness, as workers/*/AGENTS.md says. For Codex and Claude, that also records the transcripts again.

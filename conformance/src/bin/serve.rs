@@ -14,6 +14,7 @@ async fn main() -> Result<()> {
     tokio::spawn(switchboard_server::expire_leases(store.clone()));
     tokio::spawn(switchboard_server::project(store.clone()));
     let log = Arc::new(Listeners::new(store, Config::default()));
+    tokio::spawn(log.clone().run());
     let (url, _serving) = serve(log, 0, args.collect()).await;
     println!("{}", url.trim_end_matches("/mcp"));
     // The suite holds the other end, so the server never outlives it.
