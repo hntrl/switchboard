@@ -7,7 +7,7 @@ SETTINGS = {
     "LANGSMITH_API_KEY": "langsmith-secret",
     "SLACK_APP_TOKEN": "slack-secret",
     "SWITCHBOARD_AGENT_TOKEN": "agent-secret",
-    "SWITCHBOARD_OBSERVER_TOKEN": "observer-secret",
+    "SWITCHBOARD_OPERATOR_TOKEN": "operator-secret",
 }
 
 
@@ -18,7 +18,7 @@ def test_only_what_the_proxy_asks_for_is_in_the_sandbox() -> None:
     # Whoever can read the sandbox sees the rest.
     assert "secret" not in str(options)
     inside = {name for name, value in environment.items() if "secret" in value}
-    assert inside == {"SWITCHBOARD_AGENT_TOKEN", "SWITCHBOARD_OBSERVER_TOKEN"}
+    assert inside == {"SWITCHBOARD_AGENT_TOKEN", "SWITCHBOARD_OPERATOR_TOKEN"}
     added = {rule["match_hosts"][0]: rule["headers"][0]["value"] for rule in rules}
     assert added == {
         "api.github.com": "Bearer github-secret",

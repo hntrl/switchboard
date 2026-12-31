@@ -17,7 +17,7 @@ WRITE = "INSERT INTO note.written (text) VALUES ('hi')"
 
 @pytest.fixture
 async def outside(url: str) -> AsyncIterator[httpx.AsyncClient]:
-    async with served(proxy(url, "agent-token", "observer-token")) as behind:
+    async with served(proxy(url, "agent-token", "operator-token")) as behind:
         async with httpx.AsyncClient(base_url=behind) as http:
             yield http
 
@@ -52,11 +52,20 @@ async def live(http: httpx.AsyncClient, token: str, sql: str) -> Any:
                 return json.loads(line.removeprefix("data:"))["rows"]
 
 
-async def test_the_agent_can_do_anything(url: str, outside: httpx.AsyncClient) -> None:
-    assert (await run(outside, "agent-token", f"{DEFINE}; {WRITE}")).status_code == 200
+async def test_both_can_do_anything_under_their_own_name(
+    url: str, outside: httpx.AsyncClient
+) -> None:
     async with Switchboard(url) as layer:
-        [row] = await layer.select("SELECT _appended_by, text FROM note.written")
-    assert row == {"_appended_by": "agent", "text": "hi"}
+        await layer.run_statement(DEFINE)
+        for name, claimed in (("agent", "operator"), ("operator", "agent")):
+            outside.headers["switchboard-caller"] = claimed
+            answer = await run(outside, f"{name}-token", WRITE)
+            assert not answer.json()["result"]["isError"], answer.text
+            read = f"SELECT _appended_by, text FROM note.written WHERE _appended_by = '{name}'"
+            rows = [{"_appended_by": name, "text": "hi"}]
+            assert await layer.select(read) == rows
+            assert await live(outside, f"{name}-token", read) == rows
+        assert len(await layer.select("SELECT text FROM note.written")) == 2
 
 
 async def test_a_run_writes_as_itself_and_can_come_back(
@@ -81,43 +90,10 @@ async def test_a_run_writes_as_itself_and_can_come_back(
         assert len(await layer.select("SELECT name FROM system.subscriptions")) == 2
 
 
-async def test_the_observer_sees_everything_and_writes_nothing(
-    url: str, outside: httpx.AsyncClient
-) -> None:
-    await run(outside, "agent-token", f"{DEFINE}; {WRITE}")
-    listed = (await call(outside, "observer-token", "events/list")).text
-    assert "note.written" in listed and "system." in listed
-    polled = await call(outside, "observer-token", "events/poll", name="note.written", cursor="0")
-    assert '"text":"hi"' in polled.text
-    read = "SELECT text FROM note.written"
-    assert await live(outside, "observer-token", read) == [{"text": "hi"}]
-
-    refused = await run(outside, "observer-token", WRITE)
-    assert refused.status_code == 403 and "only reads" in refused.text
-    for sql in (WRITE, f"{read}; {WRITE}", "DROP EVENT note.written"):
-        assert isinstance(await live(outside, "observer-token", sql), str)
-    # A body that two parsers could read differently, and a batch.
-    write = {"name": "run_statement", "arguments": {"sql": WRITE}}
-    asked = json.dumps({"jsonrpc": "2.0", "id": 1, "params": write})
-    headers = {
-        "authorization": "Bearer observer-token",
-        "accept": "application/json, text/event-stream",
-        "content-type": "application/json",
-        "mcp-method": "tools/call",
-        "mcp-name": "run_statement",
-    }
-    twice = asked[:-1] + ', "method": "tools/call", "method": "events/list"}'
-    batch = f'[{asked[:-1]}, "method": "tools/call"}}]'
-    for body in (twice, batch, "nonsense"):
-        await outside.post("/mcp", content=body, headers=headers)
-    async with Switchboard(url) as layer:
-        assert len(await layer.select(read)) == 1
-
-
 async def test_nobody_else_gets_in(outside: httpx.AsyncClient) -> None:
-    for token in ("wrong", "agent-tokens"):
-        assert (await run(outside, token, "SHOW EVENTS")).status_code == 401
-        headers = {"authorization": f"Bearer {token}"}
+    for given in ("", "Bearer", "Bearer wrong", "Bearer agent-tokens", "operator-token"):
+        headers = {"authorization": given} if given else {}
+        assert (await outside.post("/mcp", json={}, headers=headers)).status_code == 401
         answer = await outside.get("/live", params={"sql": "SELECT 1"}, headers=headers)
         assert answer.status_code == 401
     # What workers use, and webhooks.
@@ -127,6 +103,6 @@ async def test_nobody_else_gets_in(outside: httpx.AsyncClient) -> None:
 
 
 def test_the_tokens_have_to_differ() -> None:
-    for agent, observer in (("", "a"), ("a", ""), ("a", "a")):
+    for agent, operator in (("", "a"), ("a", ""), ("a", "a")):
         with pytest.raises(ValueError):
-            proxy("http://127.0.0.1:7922", agent, observer)
+            proxy("http://127.0.0.1:7922", agent, operator)

@@ -54,7 +54,7 @@ Ctrl-C or SIGTERM lets calls that are under way finish, for up to 5 seconds, the
 - `Switchboard-Caller` is a name that the client picks. Don't treat it as proof of who wrote something.
 - Don't insert secrets. Events can't be deleted.
 
-To run it in a LangSmith sandbox, with a proxy that has one token for an agent and a read-only one for an observer, see [examples/sandbox](../../examples/sandbox/README.md).
+To run it in a LangSmith sandbox, with a proxy that has one token for an agent and another for an operator with the same access, see [examples/sandbox](../../examples/sandbox/README.md).
 
 The server answers only to a `Host` it knows. That stops web pages from reaching it through a browser, but it isn't access control. If clients connect by a name other than `localhost`, pass it as `--allow-host`.
 

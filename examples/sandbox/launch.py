@@ -50,7 +50,7 @@ def sandbox(settings: Mapping[str, str]) -> dict[str, Any]:
                 "GITHUB_TOKEN": "added-outside",
                 "SLACK_APP_TOKEN": "added-outside",
                 # The proxy has to know the two that it asks for.
-                **{name: settings[name] for name in (*inside, "SWITCHBOARD_OBSERVER_TOKEN")},
+                **{name: settings[name] for name in (*inside, "SWITCHBOARD_OPERATOR_TOKEN")},
             },
         },
         "proxy_config": {"rules": rules},
