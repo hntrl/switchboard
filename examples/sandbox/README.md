@@ -10,7 +10,7 @@ One image with a Switchboard server, its [LangGraph worker](../../docs/workers/l
 
 1. **Deploy the agent**, so that it has an address.
 2. **Create the Slack app** from [slack-app.yaml](slack-app.yaml) at https://api.slack.com/apps, and install it. Under Basic Information, create an app-level token with `connections:write`. Then invite the app to the channels it should read. It has to be an app of its own: one that gets its events at a URL can't also get them over a socket. Without a token everything else still works, and `system.mcp_servers` shows Slack as `retrying`.
-3. **Fill in the settings.** Copy `.env.example` to `.env`. The GitHub token only has to read. The events are about the pull requests that involve its owner.
+3. **Fill in the settings.** Copy `.env.example` to `.env`. The GitHub token only has to read. The events are about the pull requests that involve its owner. If the agent has a login of its own, put the headers it asks for in `AGENT_HEADERS`, such as `'{"x-mda-ingress-secret": "…", "x-mda-user-id": "switchboard"}'`.
 4. **Build the image and start it.** This builds from your last commit, in LangSmith, so you don't need Docker:
 
    ```sh
@@ -25,7 +25,7 @@ One image with a Switchboard server, its [LangGraph worker](../../docs/workers/l
 
    Then [connect your agent](../../docs/guide/getting-started.md#connect-an-agent) as if it ran there.
 
-To change a setting, run step 4 again. It leaves the sandbox and its image as they are. `GITHUB_TOKEN`, `SLACK_APP_TOKEN` and `LANGSMITH_API_KEY` count at once. The rest needs a restart: `langsmith sandbox stop switchboard`, then `start`.
+To change a setting, run step 4 again. It leaves the sandbox and its image as they are. `GITHUB_TOKEN`, `SLACK_APP_TOKEN`, `LANGSMITH_API_KEY` and `AGENT_HEADERS` count at once. The rest needs a restart: `langsmith sandbox stop switchboard`, then `start`.
 
 An organization whose sandboxes have restricted network access has to allow `api.github.com`, `slack.com`, `*.slack.com` and the agent's host.
 
@@ -65,7 +65,7 @@ Each program is started again if it dies, and has its own output in `/data/*.log
 
 ## Who can do what
 
-- **The tokens for GitHub, Slack and the agent aren't in the sandbox.** LangSmith's proxy adds each to requests to its own host. So a target that someone creates with another URL doesn't get the agent's key.
+- **The tokens for GitHub, Slack and the agent aren't in the sandbox.** LangSmith's proxy adds each to requests to its own host. So a target that someone creates with another URL doesn't get the agent's key or headers.
 - **The two tokens that the proxy asks for are**, since it has to compare them.
 - **The agent and the operator can run every statement.** Each can change or drop what the other defined.
 - **Everything the Slack app and the GitHub token can read goes in the log for good**, and events can't be deleted. Choose the channels with that in mind.

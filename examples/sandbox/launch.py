@@ -1,6 +1,7 @@
 """Builds the image and starts it in a LangSmith sandbox. If it's there, gives it new settings."""
 
 import io
+import json
 import os
 import subprocess
 import tarfile
@@ -32,6 +33,9 @@ def sandbox(settings: Mapping[str, str]) -> dict[str, Any]:
         rule("github", "api.github.com", "Authorization", f"Bearer {settings['GITHUB_TOKEN']}"),
         rule("agent", agent, "X-Api-Key", settings["LANGSMITH_API_KEY"]),
     ]
+    # What else the deployment asks for, if it has a login of its own.
+    for header, value in json.loads(settings.get("AGENT_HEADERS") or "{}").items():
+        rules[-1]["headers"].append({"name": header, "type": "opaque", "value": value})
     if slack := settings.get("SLACK_APP_TOKEN"):
         path = "/api/apps.connections.open"
         rules.append(rule("slack", "slack.com", "Authorization", f"Bearer {slack}", path))
