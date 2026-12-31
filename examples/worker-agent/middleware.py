@@ -12,11 +12,10 @@ from langchain.agents.middleware import (
     wrap_model_call,
 )
 from langchain.tools.tool_node import ToolCallRequest
-from langchain_core.messages import SystemMessage, ToolMessage
+from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
 from models import chat_model
-from tools.switchboard import guide
 
 ModelHandler = Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]]
 ToolHandler = Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]]
@@ -38,14 +37,6 @@ async def chosen_model(request: ModelRequest[Any], handler: ModelHandler) -> Mod
     if context and context.model:
         request = request.override(model=await asyncio.to_thread(chat_model, context.model))
     return await handler(request)
-
-
-@wrap_model_call
-async def sql_guide(request: ModelRequest[Any], handler: ModelHandler) -> ModelResponse[Any]:
-    """Adds Switchboard's own SQL guide to the instructions, as the server has it."""
-    system = request.system_message
-    instructions = f"{system.text if system else ''}\n\n{await guide()}"
-    return await handler(request.override(system_message=SystemMessage(instructions)))
 
 
 class NoSubagents(AgentMiddleware[AgentState[Any], Any, Any]):

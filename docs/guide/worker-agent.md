@@ -14,12 +14,12 @@ It's a [Managed Deep Agent](https://docs.langchain.com/langsmith/python/managed-
 | it has | and can't |
 | --- | --- |
 | Switchboard's `run_statement`, with [its run's token](../workers/langgraph.md#write-events-from-a-graph) when a delivery started it | create a target, or change where one points |
-| the traces of its own runs | read another tracing project. Its tool refuses, since the deployment's key could |
-| [the repos you list](#let-it-read-github): it reads their API, and clones them in a sandbox with a shell | read another repo with your token, or see the token |
+| the [LangSmith CLI](https://github.com/langchain-ai/langsmith-cli) in a sandbox with a shell, to read its traces | change a trace. It can read those of the whole workspace |
+| [the repos you list](#let-it-read-github): it reads their API, and clones them in the sandbox | read another repo with your token, or see the token |
 | draft pull requests in those repos, if you switch them on | push to a branch that exists or isn't `agent/…`, merge or comment |
 | `report_issue`, to say that something is in its way | get an answer. [You read it in the traces](#watch-it) |
 
-It gets Switchboard's SQL guide from the server itself. The rest of what it's told is in [instructions.md](../../examples/worker-agent/instructions.md).
+It learns the SQL from [the `switchboard` skill](../../skills/switchboard/SKILL.md). The rest of what it's told is in [instructions.md](../../examples/worker-agent/instructions.md).
 
 > It can change anything in the log that anyone defined. Give it a Switchboard of its own.
 
@@ -35,11 +35,16 @@ You need [uv](https://docs.astral.sh/uv/), and a LangSmith account with the [LLM
    uvx --from managed-deepagents==0.11.7 mda deploy
    ```
 
-4. **Give it the token your proxy asks for**, from a file that you delete afterwards:
+4. **Give it its two keys**, each from a file that you delete afterwards. They're the token your proxy asks for, and a LangSmith [service key](https://docs.langchain.com/langsmith/create-account-api-key) with the role Workspace Viewer, which reads the traces:
 
    ```sh
    uvx --from managed-deepagents==0.11.7 mda connections create worker-agent-switchboard --secret-from-file switchboard.txt
+   uvx --from managed-deepagents==0.11.7 mda connections create worker-agent-langsmith --secret-from-file langsmith.txt
    ```
+
+   It needs both: without the LangSmith key, its sandbox can't be used. Don't give it the deployment's own key or yours, since those can run commands in other sandboxes. The sandbox's [proxy](https://docs.langchain.com/langsmith/sandbox-auth-proxy) adds the key to requests to LangSmith's API, so the agent never sees it.
+
+   If you have custom roles, a narrower one is enough: `projects:read`, `runs:read`, `runs:read-inputs` and `runs:read-outputs`.
 
 5. **Start the worker** next to Switchboard, with a LangSmith API key that can start runs:
 
@@ -105,7 +110,7 @@ Anything else in the sandbox, like `curl`, reaches GitHub without a token. `gh` 
 
 ### Let it open pull requests
 
-This is the one thing it can change. Give the token permission to push and to open pull requests, set `GITHUB_WRITES_FOR` in `.env` to your LangSmith user's id, and deploy again. Only runs that your API key started can do it, so give the worker that key.
+This is the one thing it can change. Give the token permission to push and to open pull requests, set `GITHUB_WRITES_FOR` in `.env` to your LangSmith user's id, and deploy again. Only runs that your API key started can do it, so give the worker that key. `GIT_NAME` and `GIT_EMAIL` say who its commits are by.
 
 The agent commits in the sandbox. Its tool, outside of it, takes the commits, pushes them to a new `agent/…` branch of a listed repo, and opens a draft.
 
@@ -125,7 +130,11 @@ ORDER BY _position DESC
 LIMIT 50;
 ```
 
-Its runs are in the deployment's tracing project. A run that fails isn't started again, so look there when it goes quiet. What it reported is there as well: filter the runs on the name `report_issue`, and the input says what was wrong.
+Its runs are in the deployment's tracing project. A run that fails isn't started again, so look there when it goes quiet. What it reported is there as well, as calls of the tool `report_issue`:
+
+```sh
+langsmith run list --project <its project> --run-type tool --name report_issue --include-io --last-n-minutes 10080 --format json
+```
 
 ## Stop it
 
@@ -147,7 +156,7 @@ Nothing limits how many runs it starts in a day. It can subscribe to a schedule,
 
 ## What hasn't been tried
 
-Its tests use a real Switchboard and the real LangGraph worker, and stand-ins for the model, the deployment, LangSmith and GitHub. It hasn't been deployed yet. So the proxy rule hasn't run in a real sandbox, and the gateway hasn't been called with a deployment's key.
+Its tests use a real Switchboard and the real LangGraph worker, and stand-ins for the model, the deployment, LangSmith and GitHub. It hasn't been deployed yet. So the proxy rules haven't run in a real sandbox, and the gateway hasn't been called with a deployment's key.
 
 ## Next
 

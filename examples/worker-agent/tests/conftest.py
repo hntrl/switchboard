@@ -23,7 +23,6 @@ def connections(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for module in (switchboard, github):
         monkeypatch.setattr(module, "connections", SimpleNamespace(get=get))
-    monkeypatch.setattr(switchboard, "_guide", None)
     # The model is made, and never called. It needs no key but this one.
     monkeypatch.setenv("LANGSMITH_API_KEY", "key")
 

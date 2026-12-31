@@ -44,18 +44,6 @@ async def run_statement(sql: str, runtime: ToolRuntime[Context]) -> str:
     return text
 
 
-_guide: str | None = None
-
-
-async def guide() -> str:
-    """How to write its SQL, which the server says to everyone who connects."""
-    global _guide
-    if _guide is None:
-        async with _connect() as switchboard:
-            _guide = switchboard.instructions or ""
-    return _guide
-
-
 @asynccontextmanager
 async def _connect(token: str | None = None) -> AsyncIterator[Client]:
     url, headers = await asyncio.to_thread(_address)

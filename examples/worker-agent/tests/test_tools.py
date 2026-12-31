@@ -1,10 +1,8 @@
 import asyncio
-import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
 
 import pytest
 from deepagents.backends import LocalShellBackend
@@ -12,33 +10,8 @@ from langchain_core.tools import ToolException
 
 from tools import switchboard
 from tools.github import open_pull_request
-from tools.traces import read_traces
 
 from .stand_ins import GitHub, LangSmith
-
-
-def run_of(project: str) -> dict[str, Any]:
-    return {"id": str(uuid4()), "project_id": project, "name": "agent", "status": "success"}
-
-
-async def test_it_reads_the_traces_of_its_own_project(
-    langsmith: LangSmith, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("LANGSMITH_PROJECT", "worker-agent")
-    langsmith.runs = [run_of(langsmith.project)]
-    [run] = json.loads(await read_traces.ainvoke({}))
-    assert run["name"] == "agent"
-    [query] = langsmith.queries
-    assert query["project_ids"] == [langsmith.project] and query["is_root"]
-
-
-async def test_it_cant_read_another_projects_traces(
-    langsmith: LangSmith, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("LANGSMITH_PROJECT", "worker-agent")
-    langsmith.runs = [run_of(langsmith.project), run_of(str(uuid4()))]
-    with pytest.raises(ToolException, match="another project"):
-        await read_traces.ainvoke({"run_id": langsmith.runs[1]["id"]})
 
 
 async def test_it_renews_the_token_for_the_sandbox(

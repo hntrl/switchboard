@@ -140,31 +140,13 @@ class Deployment:
 
 @dataclass
 class LangSmith:
-    """LangSmith, with the agent's project and what a query for runs gives."""
+    """LangSmith, which gives out the tokens for a sandbox's service."""
 
-    runs: list[dict[str, Any]] = field(default_factory=list)
-    queries: list[dict[str, Any]] = field(default_factory=list)
-    project: str = field(default_factory=lambda: str(uuid4()))
     tokens: int = 0
 
     def app(self) -> Starlette:
         async def info(_: Request) -> Response:
             return JSONResponse({"version": "0.18.0"})
-
-        async def projects(request: Request) -> Response:
-            assert request.query_params["name"] == "worker-agent"
-            project = {
-                "id": self.project,
-                "name": "worker-agent",
-                "tenant_id": str(uuid4()),
-                "reference_dataset_id": None,
-                "start_time": "2026-01-01T00:00:00Z",
-            }
-            return JSONResponse([project])
-
-        async def query(request: Request) -> Response:
-            self.queries.append(await request.json())
-            return JSONResponse({"items": self.runs, "next_cursor": None})
 
         async def service_url(request: Request) -> Response:
             assert request.path_params["name"] == "switchboard"
@@ -182,8 +164,6 @@ class LangSmith:
         return Starlette(
             routes=[
                 Route("/{prefix:path}info", info),
-                Route("/{prefix:path}sessions", projects),
-                Route("/{prefix:path}runs/query", query, methods=["POST"]),
                 Route("/{prefix:path}boxes/{name}/service-url", service_url, methods=["POST"]),
             ]
         )

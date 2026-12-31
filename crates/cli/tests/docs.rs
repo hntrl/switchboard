@@ -73,11 +73,14 @@ fn a_search_result_can_be_read() {
     }
 }
 
-/// The skill's last section, written from the list of pages.
+/// The skill's last section, written from the list of pages. The worker agent has a copy, since
+/// `mda deploy` leaves out links and what's outside its folder.
 #[test]
 fn the_skill_lists_every_page() {
     const HEADING: &str = "## Read more\n";
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/switchboard/SKILL.md");
+    let copy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/worker-agent/skills/switchboard/SKILL.md");
     let skill = std::fs::read_to_string(&path).expect("read SKILL.md");
     let (before, _) = skill.split_once(HEADING).expect("a `Read more` section");
 
@@ -99,10 +102,15 @@ fn the_skill_lists_every_page() {
     }
     if std::env::var_os("UPDATE_SKILL").is_some() {
         std::fs::write(&path, &wanted).expect("write SKILL.md");
+        std::fs::write(&copy, &wanted).expect("write the worker agent's copy");
     } else {
         assert!(
             skill == wanted,
             "SKILL.md doesn't list the pages: UPDATE_SKILL=1 cargo test -p switchboard-cli"
+        );
+        assert!(
+            std::fs::read_to_string(&copy).expect("read the worker agent's copy") == wanted,
+            "the worker agent's SKILL.md is old: UPDATE_SKILL=1 cargo test -p switchboard-cli"
         );
     }
 }

@@ -69,7 +69,7 @@ sites/www publishes docs/spec.md and the pages in docs/guide, docs/reference, do
 
 Every `sql` block in docs/spec.md, skills/switchboard/SKILL.md and the site's pages must parse, which the dialect's drift test checks. A page's `sql` blocks run in order on a fresh log, with the workers' target types already there. A fence can have a title (`sql title="…"`), and `sql error` marks a statement that must not parse.
 
-`swb docs` bundles the same pages, and skills/switchboard/SKILL.md ends with a list of them. After adding, renaming or removing a page, write that list again:
+`swb docs` bundles the same pages, and skills/switchboard/SKILL.md ends with a list of them. The worker agent has a copy of that skill. After adding, renaming or removing a page, or editing the skill, write both again:
 
 ```sh
 UPDATE_SKILL=1 cargo test -p switchboard-cli

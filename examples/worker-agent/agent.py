@@ -1,15 +1,14 @@
-"""The agent: a model, a log, its own traces, and GitHub to read."""
+"""The agent: a model, a log, GitHub to read, and a sandbox with its traces."""
 
 from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 from langchain.agents.middleware import ModelCallLimitMiddleware
 from managed_deepagents import define_deep_agent
 
-from middleware import NoSubagents, chosen_model, sql_guide
+from middleware import NoSubagents, chosen_model
 from models import DEFAULT_MODEL
 from tools.github import open_pull_request, read_github
 from tools.issues import report_issue
 from tools.switchboard import Context, run_statement
-from tools.traces import read_traces
 
 MODEL_CALLS = 100
 """How often a run calls the model before it's ended."""
@@ -17,11 +16,10 @@ MODEL_CALLS = 100
 agent = define_deep_agent(
     name="worker-agent",
     model=DEFAULT_MODEL,
-    tools=[run_statement, read_traces, read_github, open_pull_request, report_issue],
+    tools=[run_statement, read_github, open_pull_request, report_issue],
     middleware=[
         ModelCallLimitMiddleware(run_limit=MODEL_CALLS),
         chosen_model,
-        sql_guide,
         NoSubagents(),
     ],
     context_schema=Context,

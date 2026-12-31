@@ -76,8 +76,7 @@ async def said(model: Any, prompt: str = "Go.") -> list[Any]:
     return list(ended["messages"])
 
 
-@pytest.mark.usefixtures("url")
-async def test_it_has_the_servers_guide_and_no_subagents() -> None:
+async def test_it_has_no_subagents() -> None:
     seen: list[ModelRequest[Any]] = []
 
     def model(request: ModelRequest[Any]) -> AIMessage:
@@ -86,16 +85,12 @@ async def test_it_has_the_servers_guide_and_no_subagents() -> None:
         return started if len(seen) == 1 else AIMessage("done")
 
     messages = await said(model)
-    system = seen[0].system_message
-    assert system and "You're an agent." in system.text
-    assert "# Writing Switchboard SQL" in system.text
     offered = {getattr(tool, "name", None) for tool in seen[0].tools}
-    assert {"run_statement", "read_traces", "open_pull_request"} <= offered
+    assert {"run_statement", "read_github", "open_pull_request"} <= offered
     assert not {name for name in offered if name and "task" in name}
     assert "no subagents" in messages[-2].text
 
 
-@pytest.mark.usefixtures("url")
 async def test_a_run_that_goes_on_and_on_is_ended() -> None:
     made = 0
 

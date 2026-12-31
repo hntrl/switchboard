@@ -8,7 +8,7 @@ import pytest
 from langchain_core.tools import ToolException
 
 from repos import may_read
-from sandbox import proxy_rules
+from sandbox import github_rules
 from tools.github import MOST_CHARACTERS, read_github
 
 APP = "/repos/acme/app"
@@ -126,8 +126,8 @@ async def test_it_doesnt_follow_a_repo_that_moved(
 
 
 def test_only_a_fetch_gets_the_token_in_the_sandbox() -> None:
-    assert proxy_rules([]) == []
-    [rule] = proxy_rules(["acme/app"])
+    assert github_rules([]) == []
+    [rule] = github_rules(["acme/app"])
     assert rule["match_hosts"] == ["github.com"]
     # Without a wildcard, a path matches only itself.
     assert rule["match_paths"] == [
