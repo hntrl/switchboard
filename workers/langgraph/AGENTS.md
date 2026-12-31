@@ -25,12 +25,13 @@ Postgres.
 - **An interrupt isn't resumed.** The key's next event starts a new run on that thread.
 - **An outage isn't a failed attempt.** Unreachable, 429 and 5xx are retried for five minutes
   before they count as one. Any other refusal, such as an unknown assistant, counts right away.
-- **The API key is `LANGSMITH_API_KEY`**, which `langgraph-sdk` reads by itself. Every target's
-  `deployment_url` is sent it, and anyone who can write to the log can create a target.
+- **The API key is `LANGSMITH_API_KEY`**, which `langgraph-sdk` reads by itself. `DEPLOYMENT_HEADERS`
+  adds headers, as a JSON object. Every target's `deployment_url` is sent both, and anyone who can write to the log can create a target.
 
 `input_map` is a template of the graph's input: `"$*"` is every event of the delivery, `"$name"`
 is a column of the newest one, and anything else is itself. Without it, the input is
-`{"events": [...]}`.
+`{"events": [...]}`. `context` is a template of the run's context in the same way. It has to be an
+object, and it can't replace the token.
 
 ## Tests
 

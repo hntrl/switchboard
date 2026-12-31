@@ -424,9 +424,9 @@ CREATE TARGET TYPE IF NOT EXISTS pi VERSION 1
   TARGET OPTIONS (repo_path TEXT NOT NULL, tools TEXT[], model TEXT)
   SUBSCRIPTION OPTIONS (prompt TEXT NOT NULL, thread_id TEXT);
 
-CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 1
+CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 2
   TARGET OPTIONS (deployment_url TEXT NOT NULL, assistant TEXT NOT NULL)
-  SUBSCRIPTION OPTIONS (input_map JSONB, thread_id TEXT);
+  SUBSCRIPTION OPTIONS (input_map JSONB, context JSONB, thread_id TEXT);
 
 CREATE TARGET langgraph_codex TYPE codex
   OPTIONS (repo_path = '/workspace/langgraph', sandbox = 'workspace-write');
@@ -470,7 +470,7 @@ await serve(layer, deliver, type="codex")
 | `pi` | a Pi session with that id, created if missing | one prompt, with the events and `prompt`, in `repo_path`, using the target's `tools` | the agent starts |
 | `langgraph` | the thread with that id, created if missing | a run on `assistant`, with `multitask_strategy: "enqueue"` | the deployment has created the run |
 
-- **`input_map` is a template of a LangGraph run's input.** `"$*"` stands for all of the delivery's events, and `"$name"` for a column of the newest one. Anything else is itself. Without an `input_map`, the input is `{"events": [...]}`.
+- **`input_map` is a template of a LangGraph run's input.** `"$*"` stands for all of the delivery's events, and `"$name"` for a column of the newest one. Anything else is itself. Without an `input_map`, the input is `{"events": [...]}`. `context` is a template of the run's context in the same way, to which the worker adds the lease's token.
 - **A redelivery can find a run already started**, when a worker died before its ack. The `langgraph` worker checks: each run's metadata has the positions it was given. The other harnesses have nothing to check, so there the run's repeated.
 - **Sessions are worker state.** Where the harness accepts a caller-chosen id, nothing is stored.
 - **There's no result event.** What matters about a run, the agent writes itself as its own events, and they carry `_in_response_to`. Chaining subscribes to those, or to world facts such as the PR push arriving from the attached GitHub server.

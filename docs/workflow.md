@@ -52,7 +52,7 @@ The suite is pinned to a commit in tools/xtask, and the first run gets and build
 ## SDKs and workers
 
 ```sh
-cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex`, `claude`, `pi`, `live-agents` or `board` runs one
+cargo xtask sdks               # every suite; `ts`, `python`, `langgraph`, `codex`, `claude`, `pi`, `live-agents`, `board` or `worker-agent` runs one
 ```
 
 Each test gets a server on its own fresh log. The TypeScript SDK's suite also opens a page in Chrome, or in the browser that `CHROME` names, and leaves that out if there's none. The Python packages are one uv workspace: they share uv.lock, .venv, and the tools and settings in the root pyproject.toml. The TypeScript ones are one pnpm workspace, built in the order they depend on each other and installed without their harnesses' binaries. Before its tests, each TypeScript package is checked with oxfmt and oxlint: `pnpm exec oxlint --fix sdks workers examples` and then `pnpm exec oxfmt sdks workers examples` fix what they can, imports included. The LangGraph worker's suite runs against a stand-in for a deployment, and the Codex and Claude ones replay transcripts recorded from the real binaries. After changing one of these workers, run its suite against the real harness, as workers/*/AGENTS.md says. For Codex and Claude, that also records the transcripts again.
@@ -69,7 +69,7 @@ sites/www publishes docs/spec.md and the pages in docs/guide, docs/reference, do
 
 Every `sql` block in docs/spec.md, skills/switchboard/SKILL.md and the site's pages must parse, which the dialect's drift test checks. A page's `sql` blocks run in order on a fresh log, with the workers' target types already there. A fence can have a title (`sql title="…"`), and `sql error` marks a statement that must not parse.
 
-`swb docs` bundles the same pages, and skills/switchboard/SKILL.md ends with a list of them. After adding, renaming or removing a page, write that list again:
+`swb docs` bundles the same pages, and skills/switchboard/SKILL.md ends with a list of them. The worker agent has a copy of that skill. After adding, renaming or removing a page, or editing the skill, write both again:
 
 ```sh
 UPDATE_SKILL=1 cargo test -p switchboard-cli

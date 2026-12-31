@@ -112,7 +112,7 @@ class Deployment:
 @contextmanager
 def deployment(failures: list[int], keys: list[str | None]) -> Iterator[str]:
     """Serves one, and gives its URL. It answers the next requests with `failures` while there
-    are any, and adds the API key of each request to `keys`."""
+    are any, and adds the API key of each request to `keys`, or its `x-secret`."""
     served = Deployment()
 
     class Handler(BaseHTTPRequestHandler):
@@ -121,7 +121,7 @@ def deployment(failures: list[int], keys: list[str | None]) -> Iterator[str]:
         def do_GET(self) -> None:
             length = int(self.headers.get("content-length", 0))
             body = json.loads(self.rfile.read(length) or "null")
-            keys.append(self.headers.get("x-api-key"))
+            keys.append(self.headers.get("x-secret") or self.headers.get("x-api-key"))
             if failures:
                 status, answer = failures.pop(0), {"detail": "unavailable"}
             else:

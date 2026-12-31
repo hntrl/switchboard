@@ -12,7 +12,7 @@ from langgraph_sdk.errors import InternalServerError, UnprocessableEntityError
 from switchboard_sdk import Delivery, Subscription, Target
 
 import switchboard_langgraph
-from switchboard_langgraph import Worker, run_input
+from switchboard_langgraph import TOKEN, Worker, run_context, run_input
 
 
 @pytest.fixture
@@ -155,6 +155,17 @@ def test_input_map_is_a_template() -> None:
         run_input({"x": "$nope"}, events)
 
 
+def test_context_is_a_template_that_cant_replace_the_token() -> None:
+    events = [{"model": "small"}, {"model": "large"}]
+    template = {"model": "$model", TOKEN: "another"}
+    assert run_context(template, events, "token") == {"model": "large", TOKEN: "token"}
+    assert run_context(None, events, "token") == {TOKEN: "token"}
+    with pytest.raises(ValueError, match="`context` uses `\\$nope`"):
+        run_context({"model": "$nope"}, events, "token")
+    with pytest.raises(ValueError, match="object"):
+        run_context("$model", events, "token")
+
+
 async def test_an_outage_is_waited_out(
     url: str,
     thread: str,
@@ -194,3 +205,10 @@ async def test_the_key_in_the_environment_is_sent(
     monkeypatch.setenv("LANGSMITH_API_KEY", "secret")
     await Worker().deliver(subscription(url), lease(thread, {"n": 1}))
     assert set(keys) == {"secret"}
+
+
+async def test_the_headers_it_is_given_are_sent(
+    url: str, thread: str, keys: list[str | None]
+) -> None:
+    await Worker({"x-secret": "given"}).deliver(subscription(url), lease(thread, {"n": 1}))
+    assert set(keys) == {"given"}
