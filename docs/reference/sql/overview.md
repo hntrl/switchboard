@@ -21,7 +21,7 @@ Switchboard has its own small SQL, which looks like Postgres. If something isn't
 | [`CREATE AGGREGATE`](projections.md#create-aggregate) | define a fold of your own |
 | [`SHOW`](../system-objects.md#views) | list what exists |
 
-You can send several at once, separated by `;`. If any of the text doesn't parse, none of it runs. After that, each statement takes effect on its own, and the first that fails stops the rest. There are no transactions.
+You can send several at once, separated by `;`. Each sees what the ones before it did, and if one fails, none of them take effect. So a [call](../run-statement.md#input) is a transaction, and there's no `BEGIN` or `COMMIT`.
 
 There's no `UPDATE` or `DELETE`, because the log is append-only:
 

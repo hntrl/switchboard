@@ -11,7 +11,13 @@ description: The MCP tool that runs every Switchboard statement, what it returns
 | --- | --- | --- |
 | `sql` | string | one or more statements, separated by `;` |
 
-Nothing runs unless all of the text parses. After that, each statement takes effect on its own, in order, and the first one that fails stops the rest.
+Nothing runs unless all of the text parses. After that they run in order, and each sees what the ones before it did. The call takes effect as a whole: if one statement fails, none of them happened. A call that only reads sees the log at one position throughout.
+
+Three things need a call of their own:
+
+- reading a projection once it has the events you just inserted, with [`MIN_POSITION`](sql/select.md#with-min_position--n). A call that inserts reads projections as they were before it
+- reading a projection that an earlier statement in the call [defines or rebuilds](sql/projections.md#while-one-is-rebuilding)
+- `ATTACH` or `REFRESH` of an MCP server that an earlier statement in the call changes
 
 ## Headers
 
@@ -66,7 +72,7 @@ UPDATE agent.example.note_taken SET body = 'Friday.';
 hint: insert an event that records the change
 ```
 
-When an earlier statement in the same call had already taken effect, the error ends with a line such as `statement 2 failed; the 1 before it took effect`. Those stay.
+When the call had several statements, the error ends with a line such as `statement 2 failed, so nothing in this call took effect`. Fix that one and send them all again.
 
 ## Instructions
 

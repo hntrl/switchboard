@@ -1,6 +1,7 @@
 use std::fmt;
 
 use deadpool_postgres::PoolError;
+use switchboard_dialect::ast::Statement;
 use switchboard_dialect::{Diagnostic, SqlState};
 
 #[derive(Debug)]
@@ -98,3 +99,46 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Why a call failed. Nothing in it took effect.
+#[derive(Debug)]
+pub struct Failure {
+    /// The statement that failed, counted from 1. `None` if it was the call's only one, or none
+    /// of them.
+    pub statement: Option<usize>,
+    pub error: Error,
+}
+
+impl Failure {
+    /// The one at `index` of `statements` failed.
+    pub fn at(statements: &[Statement], index: usize, error: Error) -> Self {
+        Self {
+            statement: (statements.len() > 1).then_some(index + 1),
+            error,
+        }
+    }
+}
+
+impl<E: Into<Error>> From<E> for Failure {
+    fn from(error: E) -> Self {
+        Self {
+            statement: None,
+            error: error.into(),
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)?;
+        match self.statement {
+            Some(n) => write!(
+                f,
+                "\nstatement {n} failed, so nothing in this call took effect"
+            ),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}

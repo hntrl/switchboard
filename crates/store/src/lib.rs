@@ -1,7 +1,7 @@
 //! The Postgres log and everything stored beside it: the single writer and insert path, the
 //! catalog, subscription keys and leases, ticks, and projector state.
 //!
-//! [`Store::execute`] runs one statement. `events` owns the table and knows nothing about
+//! [`Store::run`] runs the statements of a call. `events` owns the table and knows nothing about
 //! subscriptions, leases, targets or MCP.
 
 mod catalog;
@@ -19,18 +19,18 @@ mod subscriptions;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod};
+use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Transaction};
 use switchboard_dialect::catalog::Catalog;
 use tokio::sync::watch;
 use tokio_postgres::{Config, NoTls};
 
-pub use error::{Error, Result};
+pub use error::{Error, Failure, Result};
 pub use events::Appended;
 pub use failures::Outage;
 pub use leases::{Lease, Running};
 pub use listeners::{Arrival, Batch, Listener, Skipped, Status, replace_text};
 pub use live::Live;
-pub use statements::{MAX_ROWS, Outcome};
+pub use statements::{MAX_ROWS, Offers, Outcome};
 
 /// What the compiled SQL expects: UTC, one way to print times and intervals, and quotes as the
 /// only special character in a string.
@@ -83,7 +83,7 @@ impl Store {
 
     pub async fn catalog(&self) -> Result<Arc<Catalog>> {
         let mut client = self.connection().await?;
-        let folded = self.catalog.current(&client.transaction().await?).await?;
+        let folded = self.folded(&client.transaction().await?).await?;
         Ok(folded.catalog.clone())
     }
 
@@ -101,12 +101,19 @@ impl Store {
         self.freed.send_replace(());
     }
 
+    /// Becomes the log's one writer, as `caller`, until `tx` ends.
+    async fn begin<'a>(&self, tx: Transaction<'a>, caller: &'a str) -> Result<events::Writer<'a>> {
+        let writer = events::Writer::begin(tx, caller).await?;
+        self.is_at(writer.head());
+        Ok(writer)
+    }
+
     async fn commit(&self, writer: events::Writer<'_>) -> Result<()> {
         self.is_at(writer.commit().await?);
         Ok(())
     }
 
-    /// Notes that the log has got to `head`.
+    /// Notes that the log has got to `head`, which is committed.
     fn is_at(&self, head: i64) {
         self.appended.send_if_modified(|last| {
             let moved = head > *last;

@@ -102,7 +102,8 @@ Provenance is the last two columns, and both are plain insert-time facts. Follow
 - **NULL in, NULL out,** for every operator and function but `coalesce`, `greatest` and `least`, which skip it, and `nullif(a, b)`, which is `a` unless the two are equal. `||` takes text on at least one side, and writes out a number that isn't a double, or a boolean, on the other.
 - **`round(x)` gives a double,** and takes a half to the even side.
 - **Every function is pure.** There's no clock and no randomness, because a query has to give the same result when it's read again.
-- **Text is run statement by statement.** Nothing runs unless all of it parses. Then each statement takes effect on its own, and the first that fails stops the rest.
+- **A call takes effect as a whole, or not at all.** Nothing runs unless all of the text parses. Then its statements run in order, in one transaction, and each sees what the ones before it did. If one fails, none of them happened, and the error says which one it was. Nobody else sees any of it before the call ends.
+- **A call that only reads has one snapshot.** All its `SELECT`s see the log at the same position, and it never waits for a writer.
 
 ### Grammar
 
@@ -216,14 +217,20 @@ ATTACH MCP SERVER pagerduty URL 'https://mcp.pagerduty.com'
   LISTEN incident.triggered (priority = 'P1'),                  -- SEP-3415 subscription arguments
          incident.resolved
   TOKEN 'a-bearer-token';
+```
 
+```sql
 ALTER MCP SERVER pagerduty REFRESH;             -- re-read events/list: new types, new versions
+```
+
+```sql
 ALTER MCP SERVER pagerduty AUTO REFRESH ON;     -- do that whenever they change
 ALTER MCP SERVER pagerduty TOKEN 'another';     -- reconnect with another token
 DETACH MCP SERVER pagerduty;                    -- stop listening; history stays
 ```
 
 - **It creates events.** There's one `EVENT` per listened type, `<server>.<event>`, with columns from that type's `payloadSchema`. Strings, integers, numbers, booleans and arrays of them get their own types, and anything else is `JSONB`. Every column is nullable. A field with no column is still in the stored payload, so `log` shows it in `data`.
+- **The server is asked before the call starts.** `ATTACH` and `REFRESH` read its list of event types while nothing is locked. So neither can follow another statement about the same server in one call: it's refused, and has to be sent by itself.
 - **The server owns their definitions.** Only a refresh changes them. It adds a version where the `payloadSchema` changed and keeps each listener's cursor. To listen to something else, `DETACH` and attach again.
 - **`AUTO REFRESH ON` refreshes by itself.** It's off by default. The layer opens a `subscriptions/listen` stream and refreshes on `notifications/events/list_changed`, and it also reads `events/list` every 10 minutes, for servers that don't send it. A refresh that changes something is recorded with `mcp:<server>` as its caller, and one that doesn't isn't recorded. One that can't be made changes nothing, and `refresh_error` in `system.mcp_servers` says why until one succeeds. The first of a run of failures is also a `system.error`.
 - **The layer runs the listeners.** Each listener uses whatever delivery mode the server offers (push, poll, or webhook to an endpoint the layer exposes) and appends what arrives. The upstream `eventId` becomes `_id` and the upstream timestamp becomes `_occurred_at`, so replays dedupe. `_appended_by` names the subscription, because an `eventId` is unique only within one.
@@ -521,7 +528,6 @@ CREATE PROJECTION slack_sessions AS
   FROM slack.message.posted
   WINDOW SESSION (30 MINUTES)
   GROUP BY channel, thread_ts;
-
 ```
 
 ```sql
@@ -551,6 +557,7 @@ CREATE AGGREGATE pr_lifecycle(e github.*) (
 - **Perfect memory.** Every row has a `_sources` column holding the positions it was folded from, so `SELECT * FROM log WHERE _position = ANY(row._sources)` returns the exact raw events. `AS OF POSITION` shows what could have been known at any earlier point.
 - **`AS OF POSITION` rereads the log.** It works the rows out from the events up to `n`, by today's definitions, so it's slower than reading the rows kept. A position the log hasn't got to is an error.
 - **`MIN_POSITION` waits.** The read waits until the projections in it have read up to `n` and aren't rebuilding, so a writer sees its own events. After 30 seconds, or if one has stopped, it's an error.
+- **A call that writes reads projections as they were.** A projection reads only what's committed, so it doesn't have the call's own events yet. One that the call defined or rebuilt has read nothing, so it can't be read there at all, and a `MIN_POSITION` that the log hadn't got to when the call started is an error at once. For both, read it in the next call. `AS OF POSITION` reads the log, so it works in the same call and has the call's events.
 - **LLM summaries are events, not projections.** They aren't deterministic. An agent inserts its summary as an event, and projections can join over it.
 
 ### Groups, windows and joins

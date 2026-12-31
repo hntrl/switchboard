@@ -46,7 +46,7 @@ pub async fn grade(task: &Task, answer: &str) -> Result<()> {
             "this should have been refused: {refused}"
         );
     }
-    if let Some(check) = task.check {
+    for check in task.check {
         outcomes = sql::run(&log, "check", None, check).await?;
     }
     let Some(Outcome::Rows { rows, .. }) = outcomes.pop() else {

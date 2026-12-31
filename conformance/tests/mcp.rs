@@ -97,9 +97,13 @@ async fn errors_say_which_statement_failed() {
     assert_eq!(result["isError"], true);
     let text = result["content"][0]["text"].as_str().expect("text");
     assert!(
-        text.ends_with("statement 2 failed; the 1 before it took effect"),
+        text.ends_with("statement 2 failed, so nothing in this call took effect"),
         "{text}"
     );
+
+    // So the type can be created again.
+    let result = sql(&server, None, "CREATE EVENT a.noted VERSION 1 (n INT)").await;
+    assert_eq!(result["isError"], false);
 
     // Nothing runs when any of the text doesn't parse.
     let result = sql(&server, None, "INSERT INTO a.noted (n) VALUES (1); SELEC 1").await;

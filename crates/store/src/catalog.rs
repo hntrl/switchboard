@@ -9,6 +9,7 @@ use switchboard_dialect::ast::{Name, Statement, TargetType};
 use switchboard_dialect::catalog::{Catalog, Change, McpServer, Subscription, Target};
 use switchboard_dialect::parse;
 
+use crate::Store;
 use crate::error::{Error, Result};
 
 const CREATED: &str = "system.event.created";
@@ -67,9 +68,18 @@ pub struct Folded {
 #[derive(Default)]
 pub struct Cache(Mutex<Arc<Folded>>);
 
-impl Cache {
+impl Store {
     /// The catalog as `tx` sees it.
-    pub async fn current(&self, tx: &Transaction<'_>) -> Result<Arc<Folded>> {
+    pub(crate) async fn folded(&self, tx: &Transaction<'_>) -> Result<Arc<Folded>> {
+        let committed = *self.appended.borrow();
+        self.catalog.current(tx, committed).await
+    }
+}
+
+impl Cache {
+    /// The catalog as `tx` sees it. What's after `committed` may still be undone, so it isn't
+    /// kept.
+    async fn current(&self, tx: &Transaction<'_>, committed: i64) -> Result<Arc<Folded>> {
         let cached = self.lock().clone();
         let rows = tx
             .query(
@@ -88,7 +98,7 @@ impl Cache {
         }
         let folded = Arc::new(folded);
         let mut cached = self.lock();
-        if folded.position > cached.position {
+        if folded.position > cached.position && folded.position <= committed {
             *cached = folded.clone();
         }
         Ok(folded)

@@ -153,7 +153,7 @@ impl Store {
         if client.query_opt(sql, &[&LAYER, &id]).await?.is_some() {
             return Ok(());
         }
-        let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
+        let mut writer = self.begin(client.transaction().await?, LAYER).await?;
         record(&mut writer, Some(id), failure).await?;
         self.commit(writer).await
     }

@@ -17,7 +17,7 @@ use switchboard_dialect::bound::{self, View};
 use switchboard_dialect::catalog::{Change, Subscription};
 use switchboard_dialect::{Diagnostic, event_name};
 
-use crate::catalog::{self, Cache};
+use crate::catalog;
 use crate::error::{Error, Result};
 use crate::events::{NewEvent, Writer};
 use crate::failures::{self, Failure};
@@ -89,10 +89,12 @@ pub(crate) async fn create_tables(client: &mut ClientWrapper) -> Result<()> {
 
 impl Store {
     /// Runs a statement about a target type, a target or a subscription.
-    pub(crate) async fn define(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+    pub(crate) async fn define(
+        &self,
+        writer: &mut Writer<'_>,
+        statement: &Statement,
+    ) -> Result<Outcome> {
+        let folded = self.folded(&writer.tx).await?;
         let change = folded.catalog.change(statement)?;
         let (resource, name) = match &change {
             Change::TargetType(ty) | Change::Kept(ty) | Change::DroppedTargetType(ty) => {
@@ -104,18 +106,18 @@ impl Store {
             Change::Subscribed(subscription) | Change::Unsubscribed(subscription) => {
                 ("subscription", subscription.name.clone())
             }
-            _ => unreachable!("Store::execute sends only these"),
+            _ => unreachable!("Store::apply sends only these"),
         };
         let now = Timestamp::now();
         if let Change::Subscribed(_) = change {
             // They come before the definition, so it starts with the next ones.
-            self.append_due(&mut writer, now).await?;
+            self.append_due(writer, now).await?;
         }
         let current = folded.catalog.subscription(&name.as_str().into());
         let altered = match (&change, current) {
             (Change::Subscribed(new), Ok(old)) if new.query != old.query => {
                 // Events up to here are the old query's to match.
-                self.route_all(&mut writer, &old.name).await?;
+                self.route_all(writer, &old.name).await?;
                 Some(new)
             }
             _ => None,
@@ -147,7 +149,7 @@ impl Store {
                 let from = from.unwrap_or(recorded.position);
                 writer.tx.execute(sql, &[&name, &from, &now]).await?;
                 if altered.is_some() {
-                    requeue(&mut writer, &new.bind(&folded.catalog)?, &name).await?;
+                    requeue(writer, &new.bind(&folded.catalog)?, &name).await?;
                 }
             }
             (Change::Unsubscribed(_), _) => {
@@ -161,7 +163,6 @@ impl Store {
             }
             _ => {}
         }
-        self.commit(writer).await?;
         Ok(Outcome::Defined {
             resource,
             name,
@@ -170,7 +171,11 @@ impl Store {
     }
 
     /// Runs a RESUME KEY or a SKIP EVENT.
-    pub(crate) async fn recover(&self, statement: &Statement) -> Result<Outcome> {
+    pub(crate) async fn recover(
+        &self,
+        writer: &mut Writer<'_>,
+        statement: &Statement,
+    ) -> Result<Outcome> {
         let (subscription, key, skipped) = match statement {
             Statement::ResumeKey { subscription, key } => (subscription, key, None),
             Statement::SkipEvent {
@@ -178,15 +183,13 @@ impl Store {
                 key,
                 position,
             } => (subscription, key, Some(position.cast_signed())),
-            _ => unreachable!("Store::execute sends only these"),
+            _ => unreachable!("Store::apply sends only these"),
         };
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
         let name = &subscription.value;
         let printed = event_name(name);
-        let folded = self.catalog.current(&writer.tx).await?;
+        let folded = self.folded(&writer.tx).await?;
         folded.catalog.subscription(subscription)?;
-        self.route_all(&mut writer, name).await?;
+        self.route_all(writer, name).await?;
         let tx = &writer.tx;
         let refused = |message: String| Error::Rejected(Diagnostic::new(message, None));
         let row = tx
@@ -233,9 +236,6 @@ impl Store {
             )
             .await?
             .get(0);
-        self.commit(writer).await?;
-        // A parked key that's free again is work for whoever is waiting.
-        self.wake();
         Ok(Outcome::Key {
             subscription: name.clone(),
             key: key.clone(),
@@ -245,12 +245,7 @@ impl Store {
 
     /// Queues what every subscription hasn't read yet, if `select` reads a view that counts it.
     pub(crate) async fn route_for(&self, select: &ast::Select) -> Result<()> {
-        let counts = [View::Keys, View::Targets, View::Subscriptions];
-        let reads = |source: &Source| {
-            matches!(source, Source::Event { name, .. }
-                if counts.iter().any(|view| view.name() == name.value))
-        };
-        if !select.from.iter().any(reads) {
+        if !counts_keys(select) {
             return Ok(());
         }
         let catalog = self.catalog().await?;
@@ -262,6 +257,22 @@ impl Store {
             if !is_read {
                 self.route_past(&mut client, &subscription.name).await?;
             }
+        }
+        Ok(())
+    }
+
+    /// [`Self::route_for`], in the transaction of `writer`.
+    pub(crate) async fn route_within(
+        &self,
+        writer: &mut Writer<'_>,
+        select: &ast::Select,
+    ) -> Result<()> {
+        if !counts_keys(select) {
+            return Ok(());
+        }
+        let folded = self.folded(&writer.tx).await?;
+        for subscription in folded.catalog.subscriptions() {
+            self.route_all(writer, &subscription.name).await?;
         }
         Ok(())
     }
@@ -292,7 +303,7 @@ impl Store {
     /// that takes.
     pub(crate) async fn route_past(&self, client: &mut ClientWrapper, name: &str) -> Result<()> {
         loop {
-            let mut writer = Writer::begin(client.transaction().await?, LAYER).await?;
+            let mut writer = self.begin(client.transaction().await?, LAYER).await?;
             let has_more = self.route_batch(&mut writer, name).await?;
             self.commit(writer).await?;
             if !has_more {
@@ -331,9 +342,19 @@ impl Store {
 
     /// The query of the subscription `name`, as it is now.
     async fn query(&self, tx: &Transaction<'_>, name: &str) -> Result<bound::Subscription> {
-        let subscription = subscription(&self.catalog, tx, name).await?;
-        Ok(subscription.bind(&self.catalog.current(tx).await?.catalog)?)
+        let subscription = subscription(self, tx, name).await?;
+        Ok(subscription.bind(&self.folded(tx).await?.catalog)?)
     }
+}
+
+/// Whether `select` reads a view that counts what keys have waiting.
+fn counts_keys(select: &ast::Select) -> bool {
+    let counts = [View::Keys, View::Targets, View::Subscriptions];
+    let reads = |source: &Source| {
+        matches!(source, Source::Event { name, .. }
+            if counts.iter().any(|view| view.name() == name.value))
+    };
+    select.from.iter().any(reads)
 }
 
 /// Holds the row of the subscription `name` until `tx` ends, and returns the last position it
@@ -411,11 +432,11 @@ pub(crate) async fn record_failure(
 }
 
 pub(crate) async fn subscription(
-    cache: &Cache,
+    store: &Store,
     tx: &Transaction<'_>,
     name: &str,
 ) -> Result<std::sync::Arc<Subscription>> {
-    let folded = cache.current(tx).await?;
+    let folded = store.folded(tx).await?;
     Ok(folded.catalog.subscription(&name.into())?.clone())
 }
 

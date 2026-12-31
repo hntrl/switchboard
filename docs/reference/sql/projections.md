@@ -62,6 +62,8 @@ After `CREATE` or `ALTER`, a projection's `status` is `rebuilding` until it has 
 
 `system.projections` has its `position` and `lag`.
 
+It's built from what's committed, so the call that defines or rebuilds a projection can't read it, even with `MIN_POSITION`. Read it in the next call.
+
 ## DROP PROJECTION
 
 ```sql title="Remove a projection"

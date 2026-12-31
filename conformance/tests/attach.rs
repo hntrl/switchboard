@@ -145,6 +145,31 @@ async fn a_refresh_adds_versions_and_keeps_its_place() {
 }
 
 #[tokio::test]
+async fn an_attach_is_undone_with_its_call() {
+    let upstream = log("swb_undone_upstream").await;
+    run(&upstream, "CREATE EVENT a.b VERSION 1 (n INT)").await;
+    let (url, _server) = serve(upstream, 0, Vec::new()).await;
+    let log = log("swb_undone_log").await;
+    let attach = format!("ATTACH MCP SERVER up URL '{url}'");
+    for (then, problem) in [
+        ("SELECT m FROM up.a.b", "statement 2 failed"),
+        ("ALTER MCP SERVER up REFRESH", "send this one by itself"),
+    ] {
+        let failed = sql::run(&log, "test", None, &format!("{attach}; {then}")).await;
+        let said = failed.expect_err("fails").to_string();
+        assert!(said.contains(problem), "{said}");
+        assert!(run(&log, "SELECT _event FROM log").await.is_empty());
+        assert!(
+            run(&log, "SELECT event FROM system.mcp_servers")
+                .await
+                .is_empty()
+        );
+    }
+    let events = run(&log, &format!("{attach}; SHOW MCP SERVERS")).await;
+    assert_eq!(events[0]["event"], "up.a.b");
+}
+
+#[tokio::test]
 async fn a_batch_is_stored_without_the_events_that_cant_be() {
     let upstream = log("swb_skip_upstream").await;
     run(&upstream, "CREATE EVENT a.b VERSION 1 (n INT)").await;

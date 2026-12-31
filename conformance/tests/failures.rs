@@ -246,6 +246,35 @@ async fn each_failed_delivery_is_recorded() {
 }
 
 #[tokio::test]
+async fn an_event_skipped_in_a_call_is_recorded_if_the_call_commits() {
+    let log = fresh_log("swb_failures_call").await.expect("a log");
+    run(
+        &log,
+        &format!(
+            "{JOBS} CREATE TARGET TYPE t VERSION 1; CREATE TARGET pool TYPE t;
+             CREATE PROJECTION totals AS SELECT sum(minutes::INT) AS total FROM job.done;
+             CREATE SUBSCRIPTION casts AS SELECT * FROM job.done WHERE minutes::INT > 0
+               DELIVER TO pool"
+        ),
+    )
+    .await;
+    catch_up(log.store()).await;
+    let columns = "name, outcome";
+    let stopped = json!(["totals", "stopped"]);
+    assert_eq!(failures(&log, columns).await, json!([stopped]));
+
+    // The call reads the subscription up to its own event. Undoing that leaves it to be read.
+    let call = "INSERT INTO job.done (minutes) VALUES ('longer'); SELECT key FROM system.keys;";
+    let undone = sql::run(&log, "test", None, &format!("{call} DROP EVENT no.such")).await;
+    undone.expect_err("fails");
+    assert_eq!(failures(&log, columns).await, json!([stopped]));
+
+    run(&log, call).await;
+    let skipped = json!(["casts", "event_skipped"]);
+    assert_eq!(failures(&log, columns).await, json!([stopped, skipped]));
+}
+
+#[tokio::test]
 async fn a_failed_delivery_of_a_failure_isnt_recorded() {
     let log = fresh_log("swb_failures_loop").await.expect("a log");
     run(
@@ -402,17 +431,18 @@ async fn a_loop_that_loses_postgres_is_recorded_once_its_back() {
     let database = "swb_failures_loops";
     let log = fresh_log(database).await.expect("a log");
     let store = log.store().clone();
-    tokio::spawn(switchboard_server::expire_leases(store.clone()));
-    tokio::spawn(switchboard_server::tick(store.clone()));
-    tokio::spawn(switchboard_server::project(store.clone()));
     let admin = admin("postgres").await;
     let allow = async |allowed: bool| {
         let sql = format!("ALTER DATABASE {database} ALLOW_CONNECTIONS {allowed}");
         admin.batch_execute(&sql).await.expect("alters");
     };
     allow(false).await;
-    let kill = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1";
+    let kill = "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $1";
     admin.query(kill, &[&database]).await.expect("runs");
+    // Only now, as a connection that's still opening would outlive that, and they'd share it.
+    tokio::spawn(switchboard_server::expire_leases(store.clone()));
+    tokio::spawn(switchboard_server::tick(store.clone()));
+    tokio::spawn(switchboard_server::project(store.clone()));
     // Long enough for a few rounds.
     tokio::time::sleep(Duration::from_millis(3500)).await;
     allow(true).await;

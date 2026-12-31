@@ -134,25 +134,23 @@ impl Status {
 
 impl Store {
     /// Runs `statement`, an ATTACH or a REFRESH, given the event types its server offers.
-    pub async fn attach(
+    pub(crate) async fn attach(
         &self,
-        caller: &str,
+        writer: &mut Writer<'_>,
         statement: &Statement,
         offers: &[Offer],
     ) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+        let folded = self.folded(&writer.tx).await?;
         let attachment = folded.catalog.attach(statement, offers)?;
         let changes = attachment.events.iter().map(|s| folded.catalog.check(s));
         let changes = changes.collect::<Result<Vec<_>, _>>()?;
         folded.catalog.keeps_dependents(&changes)?;
         for (statement, change) in attachment.events.iter().zip(&changes) {
-            define(&mut writer, &folded, statement, change).await?;
+            define(writer, &folded, statement, change).await?;
         }
         let server = attachment.server;
-        let position = record(&mut writer, statement, &Change::Attached(server.clone())).await?;
-        replan(&writer, &folded.catalog, &changes, position).await?;
+        let position = record(writer, statement, &Change::Attached(server.clone())).await?;
+        replan(writer, &folded.catalog, &changes, position).await?;
         let events = names(&server);
         writer
             .tx
@@ -181,7 +179,6 @@ impl Store {
         {
             keep_token(&writer.tx, &server, token).await?;
         }
-        self.commit(writer).await?;
         Ok(Outcome::McpServer {
             server: server.name.clone(),
             events,
@@ -192,17 +189,15 @@ impl Store {
     /// Runs `statement`, which changes one of its server's settings.
     pub(crate) async fn alter_server(
         &self,
-        caller: &str,
+        writer: &mut Writer<'_>,
         statement: &Statement,
     ) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+        let folded = self.folded(&writer.tx).await?;
         let change = folded.catalog.change(statement)?;
         let Change::Attached(server) = &change else {
             unreachable!("the statement is an ALTER");
         };
-        let position = record(&mut writer, statement, &change).await?;
+        let position = record(writer, statement, &change).await?;
         if let Statement::SetMcpToken { token, .. } = statement {
             keep_token(&writer.tx, server, token).await?;
             // Its listeners start again, with the new token.
@@ -215,7 +210,6 @@ impl Store {
             let sql = "UPDATE mcp_listeners SET refresh_error = NULL WHERE server = $1";
             writer.tx.execute(sql, &[&server.name]).await?;
         }
-        self.commit(writer).await?;
         Ok(Outcome::McpServer {
             server: server.name.clone(),
             events: names(server),
@@ -230,15 +224,17 @@ impl Store {
         token(&tx, server).await
     }
 
-    pub(crate) async fn detach(&self, caller: &str, statement: &Statement) -> Result<Outcome> {
-        let mut client = self.connection().await?;
-        let mut writer = Writer::begin(client.transaction().await?, caller).await?;
-        let folded = self.catalog.current(&writer.tx).await?;
+    pub(crate) async fn detach(
+        &self,
+        writer: &mut Writer<'_>,
+        statement: &Statement,
+    ) -> Result<Outcome> {
+        let folded = self.folded(&writer.tx).await?;
         let change = folded.catalog.change(statement)?;
         let Change::Detached(server) = &change else {
             unreachable!("the statement is a DETACH");
         };
-        let position = record(&mut writer, statement, &change).await?;
+        let position = record(writer, statement, &change).await?;
         writer
             .tx
             .execute(
@@ -248,7 +244,6 @@ impl Store {
             .await?;
         let forget = "DELETE FROM mcp_tokens WHERE server = $1";
         writer.tx.execute(forget, &[&server.name]).await?;
-        self.commit(writer).await?;
         Ok(Outcome::McpServer {
             server: server.name.clone(),
             events: names(server),
@@ -267,7 +262,7 @@ impl Store {
             )
             .await?;
         // Read second, so it has every server the rows name unless one was just detached.
-        let folded = self.catalog.current(&tx).await?;
+        let folded = self.folded(&tx).await?;
         let listeners = rows.into_iter().filter_map(|row| {
             let name: String = row.get(0);
             let server = folded.catalog.server(&name.as_str().into()).ok()?;
@@ -294,14 +289,14 @@ impl Store {
             return Ok(wanted);
         }
         let caller = listener.caller();
-        let mut writer = Writer::begin(tx, &caller).await?;
+        let mut writer = self.begin(tx, &caller).await?;
         if !advance(&writer.tx, listener, &batch).await? {
             return Ok(false);
         }
         if batch.gap {
             record_gap(&mut writer, listener, &batch).await?;
         }
-        let folded = self.catalog.current(&writer.tx).await?;
+        let folded = self.folded(&writer.tx).await?;
         let name = listener.event();
         let version = folded.catalog.event(&name.as_str().into())?.latest();
         let mut appended = false;
@@ -382,7 +377,7 @@ impl Store {
             tx.execute(&sql, params).await?;
             return Ok(tx.commit().await?);
         };
-        let mut writer = Writer::begin(tx, LAYER).await?;
+        let mut writer = self.begin(tx, LAYER).await?;
         let error = quotable(&writer.tx, server, &problem.message).await?;
         // One that keeps breaking off soon after it's opened hasn't recovered in between.
         let known = "SELECT status = 'stopped' AND error = $3, \
@@ -435,7 +430,7 @@ impl Store {
             tx.execute(sql, &[&server.name, &None::<&str>]).await?;
             return Ok(tx.commit().await?);
         };
-        let mut writer = Writer::begin(tx, LAYER).await?;
+        let mut writer = self.begin(tx, LAYER).await?;
         let error = quotable(&writer.tx, server, &problem.message).await?;
         let known = "SELECT coalesce(bool_or(refresh_error IS NOT NULL \
                      OR failing AND status = 'retrying' AND error = $2), TRUE) \

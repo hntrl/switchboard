@@ -1,23 +1,14 @@
 //! Runs the text of a `run_statement` call. Conformance and the evals use this path too.
 
-use std::fmt;
-
 use serde_json::{Value, json};
 use switchboard_dialect::ast::{DeliverTo, Statement};
 use switchboard_dialect::{Diagnostic, parse};
 use switchboard_mcp_events::Listeners;
-use switchboard_store::{Error, Outcome, Running};
+pub use switchboard_store::Failure;
+use switchboard_store::{Outcome, Running};
 
-/// Why a call stopped. The statements before `statement` took effect.
-#[derive(Debug)]
-pub struct Failure {
-    /// 1-based, and 0 when the text didn't parse, so nothing ran.
-    pub statement: usize,
-    pub error: Error,
-}
-
-/// Runs the statements of `text` in order as `caller`, each in its own transaction, and
-/// stops at the first that fails. Nothing runs unless all of `text` parses.
+/// Runs the statements of `text` in order as `caller`, all of them or none. Nothing runs unless
+/// all of `text` parses.
 ///
 /// With a lease's `token` they're its run's: the target is the caller, the inserts respond to
 /// what was delivered, and `CURRENT` is that delivery's key.
@@ -27,17 +18,12 @@ pub async fn run(
     token: Option<&str>,
     text: &str,
 ) -> Result<Vec<Outcome>, Failure> {
-    let failed = |statement, error| Failure { statement, error };
-    let mut statements = parse(text).map_err(|error| failed(0, error.into()))?;
+    let mut statements = parse(text)?;
     if statements.is_empty() {
-        let empty = Diagnostic::new("there's no statement to run", None);
-        return Err(failed(0, empty.into()));
+        return Err(Diagnostic::new("there's no statement to run", None).into());
     }
     let running = match token {
-        Some(token) => {
-            let running = listeners.store().running(token).await;
-            Some(running.map_err(|error| failed(0, error))?)
-        }
+        Some(token) => Some(listeners.store().running(token).await?),
         None => None,
     };
     let caller = running.as_ref().map_or(caller, |running| &running.target);
@@ -46,14 +32,7 @@ pub async fn run(
             attribute(statement, running);
         }
     }
-    let mut outcomes = Vec::with_capacity(statements.len());
-    for (n, statement) in statements.iter().enumerate() {
-        match listeners.execute(caller, statement).await {
-            Ok(outcome) => outcomes.push(outcome),
-            Err(error) => return Err(failed(n + 1, error)),
-        }
-    }
-    Ok(outcomes)
+    listeners.run_call(caller, &statements).await
 }
 
 /// Says in `statement` which run it's from.
@@ -75,22 +54,6 @@ fn attribute(statement: &mut Statement, running: &Running) {
         _ => {}
     }
 }
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.error.fmt(f)?;
-        match self.statement {
-            0 | 1 => Ok(()),
-            n => write!(
-                f,
-                "\nstatement {n} failed; the {} before it took effect",
-                n - 1
-            ),
-        }
-    }
-}
-
-impl std::error::Error for Failure {}
 
 /// What the `run_statement` tool returns for each statement.
 pub fn to_json(outcome: &Outcome) -> Value {
