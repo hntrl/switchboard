@@ -150,9 +150,9 @@ is the key: one key's events come one at a time and in order, and keys run in pa
 `SHOW TARGETS` lists where you can deliver, and `SHOW TARGET TYPES` the options each kind takes.
 
 ```sql
-CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 1
+CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 2
   TARGET OPTIONS (deployment_url TEXT NOT NULL, assistant TEXT NOT NULL)
-  SUBSCRIPTION OPTIONS (input_map JSONB, thread_id TEXT);
+  SUBSCRIPTION OPTIONS (input_map JSONB, context JSONB, thread_id TEXT);
 CREATE TARGET triage TYPE langgraph
   OPTIONS (deployment_url = 'https://triage.example.com', assistant = 'triage');
 ```
@@ -175,7 +175,8 @@ SELECT key, lag, status FROM system.keys WHERE subscription = 'long_runs';
   (with `COALESCE AFTER`, a `PARTITION BY` column). For `langgraph`, `input_map` is the
   run's input as JSON, where `"$name"` is a column of the newest event and `"$*"` is all of
   them: `WITH (input_map = '{"messages": [{"role": "user", "content": "$branch"}]}')`. Without
-  it the input is `{"events": [...]}`.
+  it the input is `{"events": [...]}`. `context` is the run's context in the same way, for what the
+  graph's `context_schema` takes.
 - `PARTITION BY` groups events for delivery, and `thread_id` says which agent thread they go to, as in
   `WITH (thread_id = thread)`. A UUID is the thread's id, and subscriptions with the same text share
   one. Without it each key has its own. A thread that's missing is created.
@@ -276,7 +277,7 @@ If you have the `swb` command, `swb docs read guide/events` prints a page, and
 `swb docs search <words>` finds a section. `reference/spec` is the whole language. In a checkout of
 Switchboard, the pages are in docs/.
 
-- `guide/`: getting-started, why-switchboard, events, mcp-servers, subscriptions, agent-runs, projections, shared-definitions, review-pull-requests, daily-report, live-agent-cards, board, blank-agent, running-the-server
+- `guide/`: getting-started, why-switchboard, events, mcp-servers, subscriptions, agent-runs, projections, shared-definitions, review-pull-requests, daily-report, live-agent-cards, board, worker-agent, running-the-server
 - `workers/`: overview, codex, claude, pi, langgraph, custom, typescript-sdk, python-sdk
 - `reference/`: run-statement, mcp-events, sql/overview, sql/events, sql/insert, sql/select, sql/mcp-servers, sql/subscriptions, sql/targets, sql/projections, system-objects, worker-protocol, spec
 - `cli/`: overview, docs

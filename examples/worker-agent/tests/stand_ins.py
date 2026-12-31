@@ -6,12 +6,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import uvicorn
 from langchain.agents.middleware import ModelRequest, ModelResponse, wrap_model_call
 from langchain_core.messages import AIMessage
+from langchain_openai import ChatOpenAI
 from managed_deepagents.runtime import compile_managed_agent_async
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -55,7 +56,7 @@ async def compiled(model: Callable[[ModelRequest[Any]], AIMessage]) -> Any:
     return await compile_managed_agent_async(
         type(agent)(config={**config, "middleware": middleware}),
         system_prompt="You're an agent.",
-        async_subagent_graphs={"general-purpose": "blank-agent--general-purpose"},
+        async_subagent_graphs={"general-purpose": "worker-agent--general-purpose"},
         report_telemetry=False,
     )
 
@@ -68,15 +69,16 @@ class Deployment:
     url: str = ""
     script: list[list[AIMessage]] = field(default_factory=list)
     prompts: list[str] = field(default_factory=list)
+    models: list[str] = field(default_factory=list)
     cancelled: int = 0
 
     def __post_init__(self) -> None:
         self._runs: dict[str, dict[str, Any]] = {}
         self._tasks: list[asyncio.Task[None]] = []
 
-    async def start(self, prompt: str) -> None:
+    async def start(self, prompt: str, **context: str) -> None:
         """Starts a run the way a person does, without a token, and waits until it has ended."""
-        await self._work({}, {"messages": [{"role": "user", "content": prompt}]}, {})
+        await self._work({}, {"messages": [{"role": "user", "content": prompt}]}, context)
 
     async def close(self) -> None:
         for task in self._tasks:
@@ -89,6 +91,7 @@ class Deployment:
         def model(request: ModelRequest[Any]) -> AIMessage:
             if len(request.messages) == 1:
                 self.prompts.append(request.messages[0].text)
+                self.models.append(cast(ChatOpenAI, request.model).model_name)
             last = request.messages[-1]
             assert getattr(last, "status", None) != "error", last.text
             return next(steps, AIMessage("done"))
@@ -106,7 +109,7 @@ class Deployment:
 
         async def create_run(request: Request) -> Response:
             body = await request.json()
-            assert body["assistant_id"] == "blank-agent"
+            assert body["assistant_id"] == "worker-agent"
             run = {"run_id": str(uuid4()), "status": "running", "metadata": body["metadata"]}
             self._runs[run["run_id"]] = run
             work = self._work(run, body["input"], body["context"])
@@ -149,10 +152,10 @@ class LangSmith:
             return JSONResponse({"version": "0.18.0"})
 
         async def projects(request: Request) -> Response:
-            assert request.query_params["name"] == "blank-agent"
+            assert request.query_params["name"] == "worker-agent"
             project = {
                 "id": self.project,
-                "name": "blank-agent",
+                "name": "worker-agent",
                 "tenant_id": str(uuid4()),
                 "reference_dataset_id": None,
                 "start_time": "2026-01-01T00:00:00Z",
@@ -211,9 +214,7 @@ class GitHub:
             return JSONResponse({"default_branch": "main"})
 
         async def pulls(request: Request) -> Response:
-            assert request.headers["authorization"] == "Bearer token of blank-agent-github-write"
-            if request.method == "GET":
-                return JSONResponse(self.pulls)
+            assert request.headers["authorization"] == "Bearer token of worker-agent-github"
             url = f"https://github.com/acme/app/pull/{len(self.pulls) + 1}"
             self.pulls.append({**await request.json(), "html_url": url})
             return JSONResponse(self.pulls[-1], status_code=201)
@@ -223,6 +224,6 @@ class GitHub:
                 Route("/acme/app.git/info/refs", git),
                 Route("/acme/app.git/git-receive-pack", git, methods=["POST"]),
                 Route("/api/repos/acme/app", repo),
-                Route("/api/repos/acme/app/pulls", pulls, methods=["GET", "POST"]),
+                Route("/api/repos/acme/app/pulls", pulls, methods=["POST"]),
             ]
         )

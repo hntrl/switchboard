@@ -1,5 +1,6 @@
 """What goes around the agent's model."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -14,6 +15,7 @@ from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.messages import SystemMessage, ToolMessage
 from langgraph.types import Command
 
+from models import chat_model
 from tools.switchboard import guide
 
 ModelHandler = Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]]
@@ -27,6 +29,15 @@ SUBAGENT_TOOLS = (
     "cancel_async_task",
     "list_async_tasks",
 )
+
+
+@wrap_model_call
+async def chosen_model(request: ModelRequest[Any], handler: ModelHandler) -> ModelResponse[Any]:
+    """Calls the model that the run's context names, if it names one."""
+    context: Any = request.runtime.context
+    if context and context.model:
+        request = request.override(model=await asyncio.to_thread(chat_model, context.model))
+    return await handler(request)
 
 
 @wrap_model_call

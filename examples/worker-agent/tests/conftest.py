@@ -3,8 +3,10 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from langsmith import utils
 from switchboard_sdk import Switchboard
 
 from tools import github, switchboard
@@ -20,16 +22,16 @@ def connections(monkeypatch: pytest.MonkeyPatch) -> None:
         return f"token of {slug}"
 
     for module in (switchboard, github):
-        monkeypatch.setattr(module.connections, "get", get)
+        monkeypatch.setattr(module, "connections", SimpleNamespace(get=get))
     monkeypatch.setattr(switchboard, "_guide", None)
-    # The model is made, and never called.
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    # The model is made, and never called. It needs no key but this one.
+    monkeypatch.setenv("LANGSMITH_API_KEY", "key")
 
 
 @pytest.fixture
 def url(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     """A Switchboard server on a fresh log. `cargo xtask sdks` builds it."""
-    database = "swb_blank_agent_" + request.node.name[:40].lower()
+    database = "swb_worker_agent_" + request.node.name[:40].lower()
     with subprocess.Popen(
         [SERVER, database], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as server:
@@ -60,7 +62,7 @@ async def deployment(url: str, layer: Switchboard) -> AsyncIterator[Deployment]:
                     await asyncio.sleep(0.05)
             await layer.run_statement(
                 "CREATE TARGET agent TYPE langgraph"
-                f" OPTIONS (deployment_url = '{deployment.url}', assistant = 'blank-agent')"
+                f" OPTIONS (deployment_url = '{deployment.url}', assistant = 'worker-agent')"
             )
             yield deployment
         finally:
@@ -72,10 +74,13 @@ async def deployment(url: str, layer: Switchboard) -> AsyncIterator[Deployment]:
 @pytest.fixture
 async def langsmith(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[LangSmith]:
     langsmith = LangSmith()
+    # It remembers what was in the environment.
+    forget = utils.get_env_var.cache_clear  # type: ignore[attr-defined]
     async with served(langsmith.app()) as url:
         monkeypatch.setenv("LANGSMITH_ENDPOINT", url)
-        monkeypatch.setenv("LANGSMITH_API_KEY", "key")
+        forget()
         yield langsmith
+    forget()
 
 
 @pytest.fixture

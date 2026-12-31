@@ -45,6 +45,7 @@ CREATE SUBSCRIPTION triage_prs AS
 | `deployment_url` | `OPTIONS` | where the deployment is. `langgraph dev` is at `http://127.0.0.1:2024`. Required |
 | `assistant` | `OPTIONS` | a graph's name or an assistant's id. Required |
 | `input_map` | `WITH` | the run's input, as a template |
+| `context` | `WITH` | [the run's context](#set-the-context), as a template |
 | `thread_id` | `WITH` | [the thread](overview.md#threads) to run on. One for each key by default |
 
 ## Shape the input
@@ -59,6 +60,20 @@ CREATE SUBSCRIPTION triage_prs AS
 A placeholder has to be the whole string: `"PR: $title"` stays as it is. Without an `input_map`, the input is `{"events": [...]}`.
 
 With `COALESCE AFTER`, a delivery can hold several events, and `"$title"` sees only the last one. Use `"$*"` there.
+
+### Set the context
+
+`context` is filled in the same way, and has to be an object. It's for what your graph's `context_schema` takes, such as a model:
+
+```sql title="A subscription that chooses a model"
+CREATE SUBSCRIPTION triage_carefully AS
+  SELECT * FROM code.pr.opened WHERE title LIKE '%security%'
+  PARTITION BY repo, number
+  DELIVER TO triage
+  WITH (context = '{"model": "openai:gpt-5"}');
+```
+
+It goes to that run only, and the thread's other runs don't see it. The worker adds [its token](#write-events-from-a-graph).
 
 ## How runs behave
 

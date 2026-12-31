@@ -2,7 +2,7 @@
 # in .python-version, because Managed Deep Agents, which an example uses, needs that one or newer.
 
 [tool.uv.workspace]
-members = ["sdks/python", "workers/langgraph", "examples/blank-agent", "examples/live-agents"]
+members = ["sdks/python", "workers/langgraph", "examples/worker-agent", "examples/live-agents"]
 
 [dependency-groups]
 dev = ["mypy", "pytest>=9", "pytest-asyncio>=1", "ruff"]

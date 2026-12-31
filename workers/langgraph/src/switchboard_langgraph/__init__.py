@@ -16,9 +16,9 @@ logger = logging.getLogger("switchboard_langgraph")
 T = TypeVar("T")
 
 TARGET_TYPE = """
-CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 1
+CREATE TARGET TYPE IF NOT EXISTS langgraph VERSION 2
   TARGET OPTIONS (deployment_url TEXT NOT NULL, assistant TEXT NOT NULL)
-  SUBSCRIPTION OPTIONS (input_map JSONB, thread_id TEXT)
+  SUBSCRIPTION OPTIONS (input_map JSONB, context JSONB, thread_id TEXT)
 """
 
 POSITIONS = "switchboard_positions"
@@ -33,25 +33,31 @@ PATIENCE = 300.0
 
 
 def run_input(input_map: Any, events: list[dict[str, Any]]) -> Any:
-    """The graph's input. `input_map` is a template of it: `"$*"` stands for all of the events,
-    and `"$name"` for a column of the newest one. Without one, the input is `{"events": …}`."""
-    if input_map is None:
-        return {"events": events}
+    """The graph's input: `input_map` filled in, or `{"events": …}` without one."""
+    return {"events": events} if input_map is None else _filled("input_map", input_map, events)
 
-    def fill(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {name: fill(inner) for name, inner in value.items()}
-        if isinstance(value, list):
-            return [fill(inner) for inner in value]
-        if value == "$*":
-            return events
-        if isinstance(value, str) and value.startswith("$"):
-            if value[1:] not in events[-1]:
-                raise ValueError(f"`input_map` uses `{value}`, but the event has no such column")
-            return events[-1][value[1:]]
-        return value
 
-    return fill(input_map)
+def run_context(context: Any, events: list[dict[str, Any]], token: str) -> dict[str, Any]:
+    """The run's context: the option `context` filled in, and the token, which it can't replace."""
+    filled = {} if context is None else _filled("context", context, events)
+    if not isinstance(filled, dict):
+        raise ValueError("`context` has to be a JSON object")
+    return {**filled, TOKEN: token}
+
+
+def _filled(option: str, template: Any, events: list[dict[str, Any]]) -> Any:
+    """`"$*"` stands for all of the events, and `"$name"` for a column of the newest one."""
+    if isinstance(template, dict):
+        return {name: _filled(option, inner, events) for name, inner in template.items()}
+    if isinstance(template, list):
+        return [_filled(option, inner, events) for inner in template]
+    if template == "$*":
+        return events
+    if isinstance(template, str) and template.startswith("$"):
+        if template[1:] not in events[-1]:
+            raise ValueError(f"`{option}` uses `{template}`, but the event has no such column")
+        return events[-1][template[1:]]
+    return template
 
 
 class Worker:
@@ -102,12 +108,13 @@ class Worker:
         ]
         if not left:
             return ids
+        events = [event for _, event in left]
         run = await client.runs.create(
             thread,
             subscription.target.options["assistant"],
-            input=run_input(lease.options["input_map"], [event for _, event in left]),
+            input=run_input(lease.options["input_map"], events),
             metadata={**about, POSITIONS: [position for position, _ in left]},
-            context={TOKEN: lease.token},
+            context=run_context(lease.options.get("context"), events, lease.token),
             multitask_strategy="enqueue",
         )
         return [*ids, run["run_id"]]

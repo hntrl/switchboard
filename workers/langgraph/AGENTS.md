@@ -30,7 +30,8 @@ Postgres.
 
 `input_map` is a template of the graph's input: `"$*"` is every event of the delivery, `"$name"`
 is a column of the newest one, and anything else is itself. Without it, the input is
-`{"events": [...]}`.
+`{"events": [...]}`. `context` is a template of the run's context in the same way. It has to be an
+object, and it can't replace the token.
 
 ## Tests
 

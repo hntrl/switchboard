@@ -4,9 +4,12 @@ from typing import Any
 import pytest
 from langchain.agents.middleware import ModelRequest
 from langchain_core.messages import AIMessage
+from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
 from switchboard_sdk import Switchboard
 
 from agent import MODEL_CALLS
+from models import chat_model
 from stop import stop
 
 from .stand_ins import Deployment, calls, compiled
@@ -17,7 +20,10 @@ CREATE EVENT agent.notes.note_read VERSION 1 (body TEXT NOT NULL);
 CREATE SUBSCRIPTION read_notes AS
   SELECT * FROM agent.notes.note_taken
   DELIVER TO agent
-  WITH (input_map = '{"messages": [{"role": "user", "content": "$body"}]}');
+  WITH (
+    input_map = '{"messages": [{"role": "user", "content": "$body"}]}',
+    context = '{"model": "langsmith:openai/gpt-5.5"}'
+  );
 INSERT INTO agent.notes.note_taken (_id, body) VALUES ('note-1', 'look at this later');
 """
 READ = "INSERT INTO agent.notes.note_read (body) VALUES ('looked')"
@@ -33,6 +39,8 @@ async def test_it_wakes_itself(deployment: Deployment, layer: Switchboard) -> No
     # The second run was given a token, which says what it answers.
     assert read == [{"_appended_by": "agent", "_in_response_to": ["note-1"]}]
     assert deployment.prompts == ["Here you are.", "look at this later"]
+    # Its subscription chose a model, and the person who started it didn't.
+    assert deployment.models == ["anthropic/claude-opus-5-6", "openai/gpt-5.5"]
 
 
 async def test_stopping_it_leaves_nothing_that_starts_it(
@@ -45,6 +53,21 @@ async def test_stopping_it_leaves_nothing_that_starts_it(
     assert deployment.cancelled == 2
     # What it wrote is still there.
     assert await layer.select("SELECT body FROM agent.notes.note_taken")
+
+
+async def test_a_run_can_name_its_model(deployment: Deployment) -> None:
+    await deployment.start("Go.", model="langsmith:moonshotai/kimi-k3")
+    await deployment.start("Go.")
+    assert deployment.models == ["moonshotai/kimi-k3", "anthropic/claude-opus-5-6"]
+    with pytest.raises(ValueError, match="not `openai:gpt-5.5`"):
+        await deployment.start("Go.", model="openai:gpt-5.5")
+
+
+def test_models_are_called_on_the_gateway_with_the_langsmith_key() -> None:
+    model = chat_model("langsmith:openai/gpt-5.5")
+    assert isinstance(model, ChatOpenAI) and isinstance(model.openai_api_key, SecretStr)
+    assert model.openai_api_base == "https://gateway.smith.langchain.com/v1"
+    assert model.openai_api_key.get_secret_value() == "key"
 
 
 async def said(model: Any, prompt: str = "Go.") -> list[Any]:
@@ -79,7 +102,7 @@ async def test_a_run_that_goes_on_and_on_is_ended() -> None:
     def model(_: ModelRequest[Any]) -> AIMessage:
         nonlocal made
         made += 1
-        return calls("run_statement", sql="SHOW EVENTS")
+        return calls("run_statement", sql="SHOW SUBSCRIPTIONS")
 
     await said(model)
     assert made == MODEL_CALLS
@@ -91,3 +114,10 @@ async def test_it_cant_say_where_the_workers_key_goes() -> None:
     answers = iter([calls("run_statement", sql=sql), AIMessage("done")])
     messages = await said(lambda _: next(answers))
     assert messages[-2].status == "error" and "deliver to agent" in messages[-2].text
+
+
+@pytest.mark.usefixtures("url")
+async def test_reporting_an_issue_doesnt_stop_it() -> None:
+    answers = iter([calls("report_issue", description="No clock."), AIMessage("done")])
+    messages = await said(lambda _: next(answers))
+    assert [message.text for message in messages[-2:]] == ["Noted. Carry on.", "done"]

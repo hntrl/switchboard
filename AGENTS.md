@@ -26,7 +26,7 @@ cargo check -p switchboard-<crate>            # while editing
 cargo test -p switchboard-dialect -- name     # inner loop
 cargo insta review                            # accept dialect snapshot changes
 cargo xtask conformance subscriptions/        # .slt scenarios on real Postgres
-cargo xtask sdks langgraph                    # or ts, python, codex, claude, pi, live-agents, board, blank-agent: one suite
+cargo xtask sdks langgraph                    # or ts, python, codex, claude, pi, live-agents, board, worker-agent: one suite
 cargo xtask site                              # build sites/www and check its links
 cargo xtask gate                              # finish: fmt, clippy, boundaries, deny, every suite, the site
 cargo xtask repro <seed>                      # replay a randomized failure (SWITCHBOARD_SEED=<n>)

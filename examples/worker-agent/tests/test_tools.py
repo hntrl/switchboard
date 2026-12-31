@@ -24,7 +24,7 @@ def run_of(project: str) -> dict[str, Any]:
 async def test_it_reads_the_traces_of_its_own_project(
     langsmith: LangSmith, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LANGSMITH_PROJECT", "blank-agent")
+    monkeypatch.setenv("LANGSMITH_PROJECT", "worker-agent")
     langsmith.runs = [run_of(langsmith.project)]
     [run] = json.loads(await read_traces.ainvoke({}))
     assert run["name"] == "agent"
@@ -35,7 +35,7 @@ async def test_it_reads_the_traces_of_its_own_project(
 async def test_it_cant_read_another_projects_traces(
     langsmith: LangSmith, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("LANGSMITH_PROJECT", "blank-agent")
+    monkeypatch.setenv("LANGSMITH_PROJECT", "worker-agent")
     langsmith.runs = [run_of(langsmith.project), run_of(str(uuid4()))]
     with pytest.raises(ToolException, match="another project"):
         await read_traces.ainvoke({"run_id": langsmith.runs[1]["id"]})
@@ -96,19 +96,22 @@ class Clone:
 @pytest.fixture
 def clone(tmp_path: Path, hub: GitHub, monkeypatch: pytest.MonkeyPatch) -> Clone:
     monkeypatch.setenv("GITHUB_WRITES_FOR", "owner")
+    monkeypatch.setenv("GITHUB_REPOS", "acme/App")
     (tmp_path / "clone").mkdir()
     return Clone(tmp_path / "clone", hub)
 
 
-async def test_it_opens_a_draft_and_pushes_more_to_it(clone: Clone) -> None:
+async def test_it_opens_a_draft_from_a_new_branch(clone: Clone) -> None:
     clone.commit("second")
     assert await clone.open() == "Opened https://github.com/acme/app/pull/1"
     [pull] = clone.hub.pulls
     assert pull["draft"] and pull["head"] == "agent/fix-it" and pull["base"] == "main"
+    pushed = clone.git("ls-remote", "origin")
+    assert clone.git("rev-parse", "HEAD") in pushed
     clone.commit("third")
-    assert await clone.open() == "Pushed to https://github.com/acme/app/pull/1"
-    pushed = clone.git("ls-remote", "origin", "agent/fix-it").split()[0]
-    assert pushed == clone.git("rev-parse", "HEAD")
+    with pytest.raises(ToolException, match="name another branch"):
+        await clone.open()
+    assert clone.git("ls-remote", "origin") == pushed
 
 
 async def test_it_writes_nothing_else_to_github(
@@ -119,6 +122,10 @@ async def test_it_writes_nothing_else_to_github(
     for someone in (None, "langsmith:user:someone"):
         with pytest.raises(ToolException, match="API key"):
             await clone.open(by=someone)
+    with monkeypatch.context() as patch:
+        patch.setenv("GITHUB_REPOS", "acme/another")
+        with pytest.raises(ToolException, match="isn't one of the repos"):
+            await clone.open()
     clone.git("switch", "--quiet", "main")
     clone.git("merge", "--quiet", "agent/fix-it")
     with pytest.raises(ToolException, match="not main"):
@@ -127,12 +134,3 @@ async def test_it_writes_nothing_else_to_github(
     with pytest.raises(ToolException, match="read-only"):
         await clone.open()
     assert clone.git("ls-remote", "origin") == before and not clone.hub.pulls
-
-
-async def test_it_doesnt_push_over_what_it_hasnt_seen(clone: Clone) -> None:
-    clone.commit("second")
-    await clone.open()
-    clone.git("reset", "--quiet", "--hard", "main")
-    clone.commit("another")
-    with pytest.raises(ToolException, match="pull them first"):
-        await clone.open()

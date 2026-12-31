@@ -20,9 +20,12 @@ TARGET = "agent"
 
 @dataclass
 class Context:
-    """What the LangGraph worker gives a run."""
+    """What a run is started with."""
 
     __switchboard_token__: str | None = None
+    """The LangGraph worker's, for what a delivery started."""
+    model: str | None = None
+    """The model that answers, if it isn't the default."""
 
 
 @tool
@@ -56,7 +59,7 @@ async def guide() -> str:
 @asynccontextmanager
 async def _connect(token: str | None = None) -> AsyncIterator[Client]:
     url, headers = await asyncio.to_thread(_address)
-    credential = await connections.get("blank-agent-switchboard", {"type": "agent"})
+    credential = await connections.get("worker-agent-switchboard", {"type": "agent"})
     headers |= {"Authorization": f"Bearer {credential}", "Switchboard-Caller": TARGET}
     if token:
         headers["Switchboard-Token"] = token

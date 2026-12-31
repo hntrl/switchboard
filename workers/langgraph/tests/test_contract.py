@@ -12,7 +12,7 @@ from langgraph_sdk.errors import InternalServerError, UnprocessableEntityError
 from switchboard_sdk import Delivery, Subscription, Target
 
 import switchboard_langgraph
-from switchboard_langgraph import Worker, run_input
+from switchboard_langgraph import TOKEN, Worker, run_context, run_input
 
 
 @pytest.fixture
@@ -153,6 +153,17 @@ def test_input_map_is_a_template() -> None:
     assert run_input(None, events) == {"events": events}
     with pytest.raises(ValueError, match="nope"):
         run_input({"x": "$nope"}, events)
+
+
+def test_context_is_a_template_that_cant_replace_the_token() -> None:
+    events = [{"model": "small"}, {"model": "large"}]
+    template = {"model": "$model", TOKEN: "another"}
+    assert run_context(template, events, "token") == {"model": "large", TOKEN: "token"}
+    assert run_context(None, events, "token") == {TOKEN: "token"}
+    with pytest.raises(ValueError, match="`context` uses `\\$nope`"):
+        run_context({"model": "$nope"}, events, "token")
+    with pytest.raises(ValueError, match="object"):
+        run_context("$model", events, "token")
 
 
 async def test_an_outage_is_waited_out(

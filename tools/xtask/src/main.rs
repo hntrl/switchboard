@@ -13,7 +13,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   conformance [filter]  run conformance/slt files
   mcp-conformance       run the MCP conformance suite's events scenarios against /mcp
   sdks [name]           run the suites that aren't Rust: ts, python, langgraph, codex, claude, pi, live-agents,
-                         board, blank-agent
+                         board, worker-agent
   site                  build sites/www from docs/ and check its links
   repro <seed>          replay a failure of the differential suite or the lease checker";
 
@@ -32,7 +32,7 @@ const SDKS: &[&str] = &[
     "pi",
     "live-agents",
     "board",
-    "blank-agent",
+    "worker-agent",
 ];
 
 fn main() -> Result<()> {
@@ -163,7 +163,7 @@ fn sdks(names: &[&str]) -> Result<()> {
                 python(&root, example, example)?;
             }
             "board" => typescript(&root, "examples/board", "@switchboard/board")?,
-            "blank-agent" => python(&root, "examples/blank-agent", "examples/blank-agent")?,
+            "worker-agent" => python(&root, "examples/worker-agent", "examples/worker-agent")?,
             _ => bail!("there's no suite `{name}`\n\n{USAGE}"),
         }
     }
