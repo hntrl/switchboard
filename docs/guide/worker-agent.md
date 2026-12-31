@@ -110,7 +110,9 @@ Anything else in the sandbox, like `curl`, reaches GitHub without a token. `gh` 
 
 ### Let it open pull requests
 
-This is the one thing it can change. Give the token permission to push and to open pull requests, set `GITHUB_WRITES_FOR` in `.env` to your LangSmith user's id, and deploy again. Only runs that your API key started can do it, so give the worker that key. `GIT_NAME` and `GIT_EMAIL` say who its commits are by.
+This is the one thing it can change. Give the token permission to push and to open pull requests, set `GITHUB_WRITES=true` in `.env`, and deploy again. `GIT_NAME` and `GIT_EMAIL` say who its commits are by.
+
+> Anyone who can start a run, or cause an event that a subscription delivers to the agent, can then have it open draft pull requests with that token.
 
 The agent commits in the sandbox. Its tool, outside of it, takes the commits, pushes them to a new `agent/…` branch of a listed repo, and opens a draft.
 

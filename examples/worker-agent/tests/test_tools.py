@@ -53,12 +53,9 @@ class Clone:
         self.git("add", "file")
         self.git("commit", "--quiet", "--message", text)
 
-    async def open(self, by: str | None = "langsmith:user:owner") -> str:
-        principal = by and SimpleNamespace(id=by)
-        runtime = SimpleNamespace(
-            backend=LocalShellBackend("/", virtual_mode=False, inherit_env=True),
-            server_info=SimpleNamespace(principal=principal),
-        )
+    async def open(self) -> str:
+        backend = LocalShellBackend("/", virtual_mode=False, inherit_env=True)
+        runtime = SimpleNamespace(backend=backend)
         opens: Any = open_pull_request
         answer: str = await opens.coroutine(
             path=str(self.directory), title="Fix it", body="It was broken.", runtime=runtime
@@ -68,7 +65,7 @@ class Clone:
 
 @pytest.fixture
 def clone(tmp_path: Path, hub: GitHub, monkeypatch: pytest.MonkeyPatch) -> Clone:
-    monkeypatch.setenv("GITHUB_WRITES_FOR", "owner")
+    monkeypatch.setenv("GITHUB_WRITES", "true")
     monkeypatch.setenv("GITHUB_REPOS", "acme/App")
     (tmp_path / "clone").mkdir()
     return Clone(tmp_path / "clone", hub)
@@ -92,9 +89,11 @@ async def test_it_writes_nothing_else_to_github(
 ) -> None:
     before = clone.git("ls-remote", "origin")
     clone.commit("second")
-    for someone in (None, "langsmith:user:someone"):
-        with pytest.raises(ToolException, match="API key"):
-            await clone.open(by=someone)
+    for off in ("", "false", "1"):
+        with monkeypatch.context() as patch:
+            patch.setenv("GITHUB_WRITES", off)
+            with pytest.raises(ToolException, match="read-only"):
+                await clone.open()
     with monkeypatch.context() as patch:
         patch.setenv("GITHUB_REPOS", "acme/another")
         with pytest.raises(ToolException, match="isn't one of the repos"):
@@ -103,7 +102,8 @@ async def test_it_writes_nothing_else_to_github(
     clone.git("merge", "--quiet", "agent/fix-it")
     with pytest.raises(ToolException, match="not main"):
         await clone.open()
-    monkeypatch.delenv("GITHUB_WRITES_FOR")
+    clone.git("switch", "--quiet", "agent/fix-it")
+    monkeypatch.delenv("GITHUB_WRITES")
     with pytest.raises(ToolException, match="read-only"):
         await clone.open()
     assert clone.git("ls-remote", "origin") == before and not clone.hub.pulls

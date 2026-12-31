@@ -116,7 +116,8 @@ async def open_pull_request(
     It can't be pushed again, so finish the work before. It merges into `base`, or the repo's
     default branch.
     """
-    _require_writes(runtime)
+    if os.environ.get("GITHUB_WRITES") != "true":
+        raise ToolException("opening pull requests isn't switched on, so GitHub is read-only")
     if not runtime.backend:
         raise ToolException("this run has no sandbox to push from")
     checkout = Checkout(runtime.backend, path)
@@ -146,16 +147,6 @@ async def open_pull_request(
 
         new = {"title": title, "body": body, "head": branch, "base": base, "draft": True}
         return f"Opened {_json(await github.post(f'{api}/pulls', json=new))['html_url']}"
-
-
-def _require_writes(runtime: ManagedToolRuntime[Context]) -> None:
-    owner = os.environ.get("GITHUB_WRITES_FOR")
-    if not owner:
-        raise ToolException("opening pull requests isn't switched on, so GitHub is read-only")
-    # Everyone in the LangSmith workspace can start a run, and the token is one person's.
-    principal = getattr(runtime.server_info, "principal", None)
-    if not principal or principal.id != f"langsmith:user:{owner}":
-        raise ToolException("this run wasn't started with the API key of the person who allowed it")
 
 
 class Checkout:
