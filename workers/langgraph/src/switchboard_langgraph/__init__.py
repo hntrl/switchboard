@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 from typing import Any, TypeVar
 
@@ -61,9 +61,10 @@ def _filled(option: str, template: Any, events: list[dict[str, Any]]) -> Any:
 
 
 class Worker:
-    """Delivers leases to deployments. Each is sent the API key in the environment, if any."""
+    """Delivers leases to deployments. Each is sent `headers`, and the environment's API key."""
 
-    def __init__(self) -> None:
+    def __init__(self, headers: Mapping[str, str] | None = None) -> None:
+        self._headers = headers
         self._clients: dict[str, LangGraphClient] = {}
 
     async def deliver(self, subscription: Subscription, lease: Delivery) -> None:
@@ -121,7 +122,7 @@ class Worker:
 
     def _client(self, url: str) -> LangGraphClient:
         if url not in self._clients:
-            self._clients[url] = get_client(url=url)
+            self._clients[url] = get_client(url=url, headers=self._headers)
         return self._clients[url]
 
 

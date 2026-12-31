@@ -205,3 +205,10 @@ async def test_the_key_in_the_environment_is_sent(
     monkeypatch.setenv("LANGSMITH_API_KEY", "secret")
     await Worker().deliver(subscription(url), lease(thread, {"n": 1}))
     assert set(keys) == {"secret"}
+
+
+async def test_the_headers_it_is_given_are_sent(
+    url: str, thread: str, keys: list[str | None]
+) -> None:
+    await Worker({"x-secret": "given"}).deliver(subscription(url), lease(thread, {"n": 1}))
+    assert set(keys) == {"given"}

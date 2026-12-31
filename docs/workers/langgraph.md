@@ -19,9 +19,9 @@ uv run --package switchboard-langgraph switchboard-langgraph --url http://127.0.
 | `--target` | serve only this target. Repeat it for more. All `langgraph` targets by default |
 | `--concurrency` | runs at once for each subscription, 100 by default. Runs waiting in the deployment's queue count |
 
-If your deployment needs an API key, set `LANGSMITH_API_KEY` where the worker runs.
+If your deployment needs an API key, set `LANGSMITH_API_KEY` where the worker runs. For a login of its own, set `DEPLOYMENT_HEADERS` to the headers that it asks for, as a JSON object: `{"Authorization": "Bearer …"}`.
 
-> The key is sent to the `deployment_url` of every target the worker serves, and whoever can write to the log can create a target with any URL. So treat it as shared with everyone who can write there.
+> Both are sent to the `deployment_url` of every target the worker serves, and whoever can write to the log can create a target with any URL. So treat them as shared with everyone who can write there.
 
 ## Create a target
 

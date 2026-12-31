@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import json
 import logging
 import os
 import signal
@@ -31,7 +32,8 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    asyncio.run(_main(args.url, Worker(), args.targets, args.concurrency))
+    headers = json.loads(os.environ.get("DEPLOYMENT_HEADERS") or "{}")
+    asyncio.run(_main(args.url, Worker(headers), args.targets, args.concurrency))
 
 
 async def _main(url: str, worker: Worker, targets: list[str] | None, concurrency: int) -> None:
