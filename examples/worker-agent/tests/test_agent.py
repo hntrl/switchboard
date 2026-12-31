@@ -1,5 +1,7 @@
 import asyncio
+from itertools import chain
 from typing import Any
+from uuid import UUID, uuid4
 
 import pytest
 from langchain.agents.middleware import ModelRequest
@@ -111,8 +113,27 @@ async def test_it_cant_say_where_the_workers_key_goes() -> None:
     assert messages[-2].status == "error" and "deliver to agent" in messages[-2].text
 
 
-@pytest.mark.usefixtures("url")
-async def test_reporting_an_issue_doesnt_stop_it() -> None:
+async def test_what_it_reports_is_in_the_log(layer: Switchboard) -> None:
+    run, texts = str(uuid4()), ["No clock.", "It isn't '; DROP EVENT x; --\n\\"]
+    script = [[calls("report_issue", description=text), AIMessage("done")] for text in texts]
+    answers = chain.from_iterable(script)
+    graph = await compiled(lambda _: next(answers))
+    for _ in texts:
+        config = {"run_id": UUID(run), "configurable": {"thread_id": "a-thread"}}
+        ended = await graph.ainvoke({"messages": "Go."}, config, context={})
+        assert ended["messages"][-2].text == "Noted. Carry on."
+    # As in the guide.
+    query = """SELECT data ->> 'description' AS description,
+      data ->> 'thread_id' AS thread_id, data ->> 'run_id' AS run_id
+    FROM log WHERE _event = 'agent.worker.issue_reported' ORDER BY _position"""
+    about = {"thread_id": "a-thread", "run_id": run}
+    assert await layer.select(query) == [{"description": text, **about} for text in texts]
+
+
+async def test_a_report_that_isnt_stored_doesnt_end_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SWITCHBOARD_URL", "http://127.0.0.1:9")
     answers = iter([calls("report_issue", description="No clock."), AIMessage("done")])
     messages = await said(lambda _: next(answers))
-    assert [message.text for message in messages[-2:]] == ["Noted. Carry on.", "done"]
+    assert "didn't store this" in messages[-2].text and messages[-1].text == "done"

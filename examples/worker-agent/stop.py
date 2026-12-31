@@ -4,6 +4,7 @@ Its events and projections stay, and so do the definitions of the subscriptions,
 """
 
 import asyncio
+import json
 import os
 
 from langgraph_sdk import get_client
@@ -14,7 +15,8 @@ TARGET = "agent"
 
 
 async def stop(switchboard: Switchboard, deployment: str) -> None:
-    async with get_client(url=deployment) as client:
+    headers = json.loads(os.environ.get("DEPLOYMENT_HEADERS") or "{}")
+    async with get_client(url=deployment, headers=headers) as client:
         while True:
             try:
                 await client.runs.cancel_many(status="all")

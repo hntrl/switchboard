@@ -109,6 +109,7 @@ class Deployment:
 
         async def create_run(request: Request) -> Response:
             body = await request.json()
+            assert request.headers["x-mda-ingress-secret"] == "secret"
             assert body["assistant_id"] == "worker-agent"
             run = {"run_id": str(uuid4()), "status": "running", "metadata": body["metadata"]}
             self._runs[run["run_id"]] = run
@@ -123,6 +124,7 @@ class Deployment:
             return JSONResponse(self._runs[request.path_params["run"]])
 
         async def cancel(request: Request) -> Response:
+            assert request.headers["x-mda-ingress-secret"] == "secret"
             assert await request.json() == {"status": "all"}
             self.cancelled += 1
             return JSONResponse({"detail": "No runs found to cancel."}, status_code=404)

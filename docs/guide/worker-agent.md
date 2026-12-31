@@ -17,7 +17,7 @@ It's a [Managed Deep Agent](https://docs.langchain.com/langsmith/python/managed-
 | the [LangSmith CLI](https://github.com/langchain-ai/langsmith-cli) in a sandbox with a shell, to read its traces | change a trace. It can read those of the whole workspace |
 | [the repos you list](#let-it-read-github): it reads their API, and clones them in the sandbox | read another repo with your token, or see the token |
 | draft pull requests in those repos, if you switch them on | push to a branch that exists or isn't `agent/…`, merge or comment |
-| `report_issue`, to say that something is in its way | get an answer. [You read it in the traces](#watch-it) |
+| `report_issue`, to say that something is in its way | get an answer. [You read it in the log](#watch-it) |
 
 It learns the SQL from [the `switchboard` skill](../../skills/switchboard/SKILL.md). The rest of what it's told is in [instructions.md](../../examples/worker-agent/instructions.md).
 
@@ -28,7 +28,7 @@ It learns the SQL from [the `switchboard` skill](../../skills/switchboard/SKILL.
 You need [uv](https://docs.astral.sh/uv/), and a LangSmith account with the [LLM Gateway](https://docs.langchain.com/langsmith/llm-gateway-admin-setup) set up. It calls the models, with the providers' keys that your workspace has there.
 
 1. **Put Switchboard where the deployment can reach it.** It has no login, so put a proxy in front of its `/mcp` that asks for `Authorization: Bearer <token>`, and passes `Switchboard-Token` on. In a LangSmith sandbox, the agent asks for the [service URL](https://docs.langchain.com/langsmith/sandbox-service-urls) and its token itself, and renews it.
-2. **Fill in the settings.** In `examples/worker-agent`, copy `.env.example` to `.env`. Set `SWITCHBOARD_SANDBOX` to the sandbox's name, or `SWITCHBOARD_URL` to an address. `DEFAULT_MODEL` is [the model](#choose-the-model).
+2. **Fill in the settings.** In `examples/worker-agent`, copy `.env.example` to `.env`. Set `SWITCHBOARD_SANDBOX` to the sandbox's name, or `SWITCHBOARD_URL` to an address. `DEFAULT_MODEL` is [the model](#choose-the-model). `MDA_INGRESS_SECRET` is a random string, such as what `openssl rand -hex 32` prints. [Only who has it can start runs](#who-can-start-it).
 3. **Deploy it:**
 
    ```sh
@@ -46,10 +46,11 @@ You need [uv](https://docs.astral.sh/uv/), and a LangSmith account with the [LLM
 
    If you have custom roles, a narrower one is enough: `projects:read`, `runs:read`, `runs:read-inputs` and `runs:read-outputs`.
 
-5. **Start the worker** next to Switchboard, with a LangSmith API key that can start runs:
+5. **Start the worker** next to Switchboard, with the headers that let it start runs:
 
    ```sh
-   LANGSMITH_API_KEY=… uv run --package switchboard-langgraph switchboard-langgraph --target agent --concurrency 2
+   export DEPLOYMENT_HEADERS='{"x-mda-ingress-secret": "…", "x-mda-user-id": "switchboard"}'
+   uv run --package switchboard-langgraph switchboard-langgraph --target agent --concurrency 2
    ```
 
 6. **Create the target**, with your deployment's address. It's called `agent`, which is the name the agent knows:
@@ -59,13 +60,42 @@ You need [uv](https://docs.astral.sh/uv/), and a LangSmith account with the [LLM
      OPTIONS (deployment_url = 'https://worker-agent.example.com', assistant = 'worker-agent');
    ```
 
-Then open the deployment in LangSmith's Studio and say something to it. From there on, a run starts when you write to it again, or when a subscription it made gets an event.
+Then write to it, through the log. Each message is a run on the same thread, and only the last statement is needed for the next one:
+
+```sql title="Say something to it"
+CREATE EVENT person.worker.message_sent VERSION 1 (body TEXT NOT NULL);
+
+CREATE SUBSCRIPTION messages AS
+  SELECT * FROM person.worker.message_sent
+  DELIVER TO agent
+  WITH (input_map = '{"messages": [{"role": "user", "content": "$body"}]}');
+
+INSERT INTO person.worker.message_sent (body) VALUES ('Look around.');
+```
+
+From there on, a run starts when you write to it again, or when a subscription it made gets an event.
+
+### Who can start it
+
+Only who sends `MDA_INGRESS_SECRET`, which is the worker. A LangSmith key isn't enough, and LangSmith's Studio doesn't get in either, so you watch it in the traces. The requests that read or cancel its runs need the secret too.
+
+You can start a run without Switchboard. Keep `x-mda-user-id` as it is, since a thread belongs to the user that made it:
+
+```sh
+curl https://worker-agent.example.com/runs \
+  -H "x-mda-ingress-secret: $MDA_INGRESS_SECRET" -H "x-mda-user-id: switchboard" \
+  -H "Content-Type: application/json" \
+  -d '{"assistant_id": "worker-agent", "input": {"messages": [{"role": "user", "content": "Look around."}]}}'
+```
+
+> Anyone who can write to the log can start it too, by adding an event that it subscribed to. And the deployment's own LangSmith key works like the secret, if it's sent with an `x-mda-user-id`.
 
 ### Choose the model
 
-A run's context can name its model, as `langsmith:<provider>/<model>`. In Studio, that's `model` in the run's context. From code:
+A run's context can name its model, as `langsmith:<provider>/<model>`. From code, with the same headers:
 
 ```py title="A run with a model of its own"
+client = get_client(url=url, headers=headers)
 await client.runs.create(
     thread_id,
     "worker-agent",
@@ -132,22 +162,28 @@ ORDER BY _position DESC
 LIMIT 50;
 ```
 
-Its runs are in the deployment's tracing project. A run that fails isn't started again, so look there when it goes quiet. What it reported is there as well, as calls of the tool `report_issue`:
+Its runs are in the deployment's tracing project. A run that fails isn't started again, so look there when it goes quiet. What it said with `report_issue` is in the log, with the thread and the run to look for:
 
-```sh
-langsmith run list --project <its project> --run-type tool --name report_issue --include-io --last-n-minutes 10080 --format json
+```sql title="What's in its way"
+SELECT _recorded_at, data ->> 'description' AS description,
+  data ->> 'thread_id' AS thread_id, data ->> 'run_id' AS run_id
+FROM log
+WHERE _event = 'agent.worker.issue_reported'
+ORDER BY _position DESC;
 ```
+
+If Switchboard couldn't be reached, the report is only in the trace, as a call of that tool.
 
 ## Stop it
 
-This ends its runs, those that wait included, and drops every subscription that delivers to it:
+This ends its runs, those that wait included, and drops every subscription that delivers to it, yours included. It takes the same `DEPLOYMENT_HEADERS` as the worker:
 
 ```sh
-LANGSMITH_API_KEY=… DEPLOYMENT_URL=https://worker-agent.example.com SWITCHBOARD_URL=http://127.0.0.1:7922 \
+DEPLOYMENT_URL=https://worker-agent.example.com SWITCHBOARD_URL=http://127.0.0.1:7922 \
   uv run --all-packages examples/worker-agent/stop.py
 ```
 
-It prints the subscriptions it drops. The events and projections stay. After that, only a message from you starts it.
+It prints the subscriptions it drops. The events and projections stay. After that, only a request with the secret starts it.
 
 Until you do that, these hold it back:
 

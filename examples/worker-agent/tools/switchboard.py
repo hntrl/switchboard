@@ -31,11 +31,15 @@ class Context:
 @tool
 async def run_statement(sql: str, runtime: ToolRuntime[Context]) -> str:
     """Runs one or more Switchboard statements, separated by `;`, and gives a result for each."""
-    # The worker sends its LangSmith key to its target's URL, so that isn't the model's to change.
+    # The worker sends the secret that starts runs to its target's URL, so it can't change.
     if "deployment_url" in sql.lower():
         raise ToolException(f"targets can't be created or moved from here: deliver to {TARGET}")
+    return await run(sql, runtime.context)
+
+
+async def run(sql: str, context: Context | None) -> str:
     # Runs that no delivery started have no token.
-    token = runtime.context.__switchboard_token__ if runtime.context else None
+    token = context.__switchboard_token__ if context else None
     async with _connect(token) as switchboard:
         result = await switchboard.call_tool("run_statement", {"sql": sql})
     text = "\n".join(block.text for block in result.content if block.type == "text")

@@ -48,8 +48,11 @@ async def layer(url: str) -> AsyncIterator[Switchboard]:
 
 
 @pytest.fixture
-async def deployment(url: str, layer: Switchboard) -> AsyncIterator[Deployment]:
+async def deployment(
+    url: str, layer: Switchboard, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Deployment]:
     """A deployment of the agent, the target that starts it, and the real worker."""
+    monkeypatch.setenv("DEPLOYMENT_HEADERS", '{"x-mda-ingress-secret": "secret"}')
     deployment = Deployment()
     async with served(deployment.app()) as deployment.url:
         worker = await asyncio.create_subprocess_exec(

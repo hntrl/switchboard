@@ -10,6 +10,7 @@ It's a [Managed Deep Agent](https://docs.langchain.com/langsmith/python/managed-
 - `tools/github.py` reads GitHub, and opens draft pull requests if you switch that on
 - `tools/issues.py` lets it say that something is in its way
 - `repos.py` says which repos and paths those can use
+- `identity.py` lets in only who has its secret
 - `sandbox/` has its shell, with the LangSmith CLI, and the proxy rules that give `git` and the CLI access
 - `middleware.py` calls the model a run names, and takes its subagents away
 - `stop.py` stops it
